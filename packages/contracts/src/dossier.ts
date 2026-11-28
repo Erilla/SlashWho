@@ -503,7 +503,20 @@ export const dossierKilledWithMarkSchema = z
                 })
                 .strict()
             ),
-            log: z.enum(["read", "not_read", "none"])
+            log: z.enum(["read", "not_read", "none"]),
+            /**
+             * Raider.IO's public page for its log of the kill (#926), only
+             * where that log was read, its roster can be shown, and the
+             * character's own Raider.IO id was found on it. Exactly the
+             * permalink form: a host check alone lets userinfo, a port, a
+             * query or another path through.
+             */
+            logUrl: z
+              .url({ protocol: /^https$/, hostname: /^raider\.io$/ })
+              .regex(
+                /^https:\/\/raider\.io\/raid-logged-encounters\/[a-z0-9]+(?:-[a-z0-9]+)*\/[1-9][0-9]*$/
+              )
+              .optional()
           })
           .strict()
       )

@@ -45,6 +45,8 @@ it("renders an upstream-proven historic kill without WCL logs while preserving i
         historicWorldRank: null,
         encounter: {
           state: "read",
+          loggedEncounterId: 700_001,
+          presenceChecked: true,
           encounter: {
             pulledAt: "2022-05-20T20:00:00.000Z",
             defeatedAt: "2022-05-20T20:10:00.000Z",

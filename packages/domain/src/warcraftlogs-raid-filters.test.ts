@@ -1,0 +1,202 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  lookupRaidBossByName,
+  lookupRaidByName,
+  supportedRaidCatalogue
+} from "./raid-catalogue";
+import {
+  createWarcraftLogsRaidFilter,
+  warcraftLogsRaidFilter
+} from "./warcraftlogs-raid-filters";
+import snapshot from "./warcraftlogs-zones.generated.json";
+
+function boss(raidName: string, bossName: string) {
+  const encounter = lookupRaidBossByName(raidName, bossName);
+  if (!encounter) throw new Error(`${raidName} / ${bossName} not catalogued`);
+  return encounter;
+}
+
+function raidId(raidName: string): string {
+  const raid = lookupRaidByName(raidName);
+  if (!raid) throw new Error(`${raidName} not catalogued`);
+  return raid.raidId;
+}
+
+describe("warcraftLogsRaidFilter", () => {
+  // Pinned by name, from the Warcraft Logs character page selectors read on
+  // 2026-11-28: a structural check passes over transposed ids.
+  it.each([
+    ["The Voidspire", "Imperator Averzian", 46, 3176],
+    ["The Voidspire", "Vorasius", 46, 3177],
+    ["The Venomous Abyss", "Nek'zali the Soulcoiler", 53, 3470],
+    ["The Tidebound Grotto", "Nymrissa Wavecaller", 53, 3379],
+    ["Sporefall", "Rotmire", 50, 3159],
+    ["Manaforge Omega", "Plexus Sentinel", 44, 3129],
+    ["Liberation of Undermine", "Vexie and the Geargrinders", 42, 3009],
+    ["Nerub-ar Palace", "Ulgrax the Devourer", 38, 2902]
+  ])(
+    "places %s / %s in zone %i as encounter %i",
+    (raidName, bossName, zoneId, encounterId) => {
+      const encounter = boss(raidName, bossName);
+      expect(
+        warcraftLogsRaidFilter(encounter.raidId, encounter.bossId)
+      ).toEqual({ zoneId, encounterId });
+    }
+  );
+
+  // Break caught: Warcraft Logs also lists Ky'veza twice under "Delves"
+  // (zone 41, encounters 3325 and 3326). Without the preference for the zone
+  // named after her raid the boss is ambiguous; reversed, it opens a Delve.
+  it("prefers the zone named after the boss's own raid", () => {
+    const kyveza = boss("Nerub-ar Palace", "Nexus-Princess Ky'veza");
+    expect(warcraftLogsRaidFilter(kyveza.raidId, kyveza.bossId)).toEqual({
+      zoneId: 38,
+      encounterId: 2920
+    });
+  });
+
+  // The curated pre-Legion raids are matched by name like any other: a boss
+  // whose Warcraft Logs name the evidence join cannot place stays bare.
+  it("leaves an unplaced pre-Legion boss unmapped", () => {
+    const protectors = boss("Siege of Orgrimmar", "The Fallen Protectors");
+    expect(
+      warcraftLogsRaidFilter(protectors.raidId, protectors.bossId)
+    ).toBeNull();
+  });
+
+  // Warcraft Logs names the zone "Ny'alotha", which names no catalogued raid.
+  it("gives a raid with no zone of its own no raid-only filter", () => {
+    expect(
+      warcraftLogsRaidFilter(raidId("Ny'alotha, the Waking City"))
+    ).toBeNull();
+  });
+
+  it("gives a raid of its own zone a raid-only filter", () => {
+    expect(warcraftLogsRaidFilter(raidId("Nerub-ar Palace"))).toEqual({
+      zoneId: 38,
+      encounterId: null
+    });
+    expect(warcraftLogsRaidFilter(raidId("Sporefall"))).toEqual({
+      zoneId: 50,
+      encounterId: null
+    });
+  });
+
+  // Break caught: zone 46 shows The Voidspire, The Dreamrift and March on
+  // Quel'Danas together, and zone 53 is named after The Venomous Abyss but
+  // also holds two other raids. Neither is any one raid's view.
+  it("gives a raid in a shared zone no raid-only filter", () => {
+    expect(warcraftLogsRaidFilter(raidId("The Voidspire"))).toBeNull();
+    expect(warcraftLogsRaidFilter(raidId("The Venomous Abyss"))).toBeNull();
+    expect(warcraftLogsRaidFilter(raidId("The Tidebound Grotto"))).toBeNull();
+  });
+
+  // Warcraft Logs reports both Journal Grongs as one encounter, which the
+  // evidence join cannot place either: no filter rather than the wrong one.
+  it("leaves a boss the evidence join cannot place unmapped", () => {
+    const grong = boss("Battle of Dazar'alor", "Grong, the Revenant");
+    expect(warcraftLogsRaidFilter(grong.raidId, grong.bossId)).toBeNull();
+  });
+
+  it("refuses a boss outside the raid it is asked for", () => {
+    const averzian = boss("The Voidspire", "Imperator Averzian");
+    expect(
+      warcraftLogsRaidFilter(raidId("Nerub-ar Palace"), averzian.bossId)
+    ).toBeNull();
+  });
+
+  it("refuses an unknown raid or boss", () => {
+    expect(warcraftLogsRaidFilter("999999")).toBeNull();
+    expect(
+      warcraftLogsRaidFilter(raidId("Nerub-ar Palace"), "999999")
+    ).toBeNull();
+  });
+
+  // Not a census: a drifted snapshot or join would silently drop links, so a
+  // large fall in coverage should fail here and be looked at.
+  it("places nearly every catalogued boss", () => {
+    const encounters = supportedRaidCatalogue().flatMap((raid) =>
+      raid.encounters.map((encounter) =>
+        warcraftLogsRaidFilter(raid.raidId, encounter.bossId)
+      )
+    );
+    const placed = encounters.filter((filter) => filter !== null).length;
+    expect(placed / encounters.length).toBeGreaterThan(0.9);
+  });
+
+  it("never maps two bosses of one raid to the same encounter", () => {
+    for (const raid of supportedRaidCatalogue()) {
+      const ids = raid.encounters
+        .map((encounter) =>
+          warcraftLogsRaidFilter(raid.raidId, encounter.bossId)
+        )
+        .filter((filter) => filter !== null)
+        .map((filter) => `${filter.zoneId}:${filter.encounterId}`);
+      expect(new Set(ids).size, raid.raidName).toBe(ids.length);
+    }
+  });
+
+  // Break caught: the real snapshot has no boss that stays ambiguous, so these
+  // fixtures are the only cover for refusing to pick one of several pairs.
+  describe("with a fixture snapshot", () => {
+    const ulgrax = boss("Nerub-ar Palace", "Ulgrax the Devourer");
+
+    it("leaves a boss in two zones that name no raid unmapped", () => {
+      const resolve = createWarcraftLogsRaidFilter({
+        zones: [
+          {
+            id: 900,
+            name: "Delves",
+            encounters: [{ id: 9001, name: "Ulgrax the Devourer" }]
+          },
+          {
+            id: 901,
+            name: "Mythic+ Season 1",
+            encounters: [{ id: 9002, name: "Ulgrax the Devourer" }]
+          }
+        ]
+      });
+      expect(resolve(ulgrax.raidId, ulgrax.bossId)).toBeNull();
+    });
+
+    it("leaves a boss in two zones that both name its raid unmapped", () => {
+      const resolve = createWarcraftLogsRaidFilter({
+        zones: [
+          {
+            id: 900,
+            name: "Nerub-ar Palace",
+            encounters: [{ id: 9001, name: "Ulgrax the Devourer" }]
+          },
+          {
+            id: 901,
+            name: "Nerub-ar Palace",
+            encounters: [{ id: 9002, name: "Ulgrax the Devourer" }]
+          }
+        ]
+      });
+      expect(resolve(ulgrax.raidId, ulgrax.bossId)).toBeNull();
+      expect(resolve(ulgrax.raidId)).toBeNull();
+    });
+
+    it("maps a boss listed once in a zone that names no raid", () => {
+      const resolve = createWarcraftLogsRaidFilter({
+        zones: [
+          {
+            id: 900,
+            name: "Delves",
+            encounters: [{ id: 9001, name: "Ulgrax the Devourer" }]
+          }
+        ]
+      });
+      expect(resolve(ulgrax.raidId, ulgrax.bossId)).toEqual({
+        zoneId: 900,
+        encounterId: 9001
+      });
+    });
+  });
+
+  it("comes from the generated Warcraft Logs zone snapshot", () => {
+    expect(snapshot.source).toBe("warcraftlogs-world-data-zones");
+  });
+});

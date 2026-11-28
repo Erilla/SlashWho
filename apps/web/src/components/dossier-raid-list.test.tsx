@@ -1856,3 +1856,151 @@ it("says the roster is unavailable inside the disclosure", () => {
     screen.getByText("The guild has hidden this raid's roster on Raider.IO.")
   ).toBeInTheDocument();
 });
+
+it("opens a raid section's character links on that boss's Mythic view", async () => {
+  // Catalogue ids for The Voidspire / Imperator Averzian; Warcraft Logs files
+  // the boss as encounter 3176 in zone 46.
+  const scoped =
+    "https://www.warcraftlogs.com/character/eu/silvermoon/ryii?zone=46&boss=3176&difficulty=5";
+  const rancour = { name: "Rancour", region: "eu", realm: "draenor" } as const;
+  renderWithDossierCharacters(
+    <DossierRaidList
+      raids={
+        [
+          {
+            raidId: "1307",
+            raidName: "The Voidspire",
+            imageUrl: null,
+            cuttingEdge: null,
+            bosses: [
+              {
+                ...boss,
+                bossId: "2733",
+                bossName: "Imperator Averzian",
+                bossOrder: 1,
+                firstKill: { ...boss.firstKill, guild: rancour }
+              }
+            ]
+          }
+        ] satisfies ApplicantDossier["raids"]
+      }
+    />
+  );
+
+  const heading = screen.getByText(/^First kill:/);
+  expect(
+    within(heading).getByRole("link", {
+      name: "View Ryii on Warcraft Logs (opens in a new tab)"
+    })
+  ).toHaveAttribute("href", scoped);
+  expect(
+    within(heading).getByRole("link", {
+      name: "View Ryii on Raider.IO (opens in a new tab)"
+    })
+  ).toHaveAttribute("href", "https://raider.io/characters/eu/silvermoon/ryii");
+
+  await userEvent.setup().click(screen.getByText("View kill evidence"));
+  const evidence = screen.getByRole("region", { name: "Kill evidence" });
+  expect(
+    within(evidence).getByRole("link", {
+      name: "View Ryii on Warcraft Logs (opens in a new tab)"
+    })
+  ).toHaveAttribute("href", scoped);
+  // Neither provider's guild page takes a raid filter.
+  expect(
+    within(evidence).getByRole("link", {
+      name: "View Rancour on Warcraft Logs (opens in a new tab)"
+    })
+  ).toHaveAttribute(
+    "href",
+    "https://www.warcraftlogs.com/guild/eu/draenor/Rancour"
+  );
+  expect(
+    within(evidence).getByRole("link", {
+      name: "View Rancour on Raider.IO (opens in a new tab)"
+    })
+  ).toHaveAttribute("href", "https://raider.io/guilds/eu/draenor/Rancour");
+});
+
+it("scopes a wipe-only boss's character links too", async () => {
+  const scoped =
+    "https://www.warcraftlogs.com/character/eu/silvermoon/ryii?zone=46&boss=3176&difficulty=5";
+  renderWithDossierCharacters(
+    <DossierRaidList
+      raids={
+        [
+          {
+            raidId: "1307",
+            raidName: "The Voidspire",
+            imageUrl: null,
+            cuttingEdge: null,
+            bosses: [
+              {
+                bossId: "2733",
+                bossName: "Imperator Averzian",
+                bossOrder: 1,
+                imageUrl: null,
+                state: "wipe",
+                wipe: {
+                  attemptedAt: "2026-03-20T20:00:00.000Z",
+                  reportUrl: "https://www.warcraftlogs.com/reports/wipe",
+                  characters: [ryii]
+                },
+                wipes: [
+                  {
+                    attemptedAt: "2026-03-20T20:00:00.000Z",
+                    reportUrl: "https://www.warcraftlogs.com/reports/wipe",
+                    characters: [ryii]
+                  }
+                ]
+              }
+            ]
+          }
+        ] satisfies ApplicantDossier["raids"]
+      }
+    />
+  );
+
+  expect(
+    within(screen.getByText(/^Wipe found:/)).getByRole("link", {
+      name: "View Ryii on Warcraft Logs (opens in a new tab)"
+    })
+  ).toHaveAttribute("href", scoped);
+
+  await userEvent.setup().click(screen.getByText("View wipe evidence"));
+  expect(
+    within(screen.getByRole("region", { name: "Wipe evidence" })).getByRole(
+      "link",
+      { name: "View Ryii on Warcraft Logs (opens in a new tab)" }
+    )
+  ).toHaveAttribute("href", scoped);
+});
+
+// Break caught: a raid the generated snapshot cannot place must not get a
+// guessed or half-filled filter.
+it("keeps bare character links in a raid the snapshot cannot place", () => {
+  renderWithDossierCharacters(
+    <DossierRaidList
+      raids={
+        [
+          {
+            raidId: "guild-label",
+            raidName: "Uncatalogued Raid",
+            imageUrl: null,
+            cuttingEdge: null,
+            bosses: [boss]
+          }
+        ] satisfies ApplicantDossier["raids"]
+      }
+    />
+  );
+
+  expect(
+    within(screen.getByText(/^First kill:/)).getByRole("link", {
+      name: "View Ryii on Warcraft Logs (opens in a new tab)"
+    })
+  ).toHaveAttribute(
+    "href",
+    "https://www.warcraftlogs.com/character/eu/silvermoon/ryii"
+  );
+});

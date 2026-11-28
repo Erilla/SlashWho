@@ -107,6 +107,8 @@ describe("bot client v1 fixture", () => {
         ]
       }).success
     ).toBe(false);
+    // Nor does the fixture carry a Raider.IO log link (#926) anywhere.
+    expect(JSON.stringify(fixture)).not.toContain("raid-logged-encounters");
   });
 });
 

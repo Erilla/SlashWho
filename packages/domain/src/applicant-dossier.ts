@@ -170,7 +170,22 @@ export type DossierRaiderIoFirstKill = Readonly<{
   guild: DossierKillEvidence["guild"];
   historicWorldRank: number | null;
   encounter:
-    | Readonly<{ state: "read"; encounter: DossierLoggedEncounter }>
+    | Readonly<{
+        state: "read";
+        /**
+         * Raider.IO's id for the log, which names its public page (#926).
+         * It is the log of the boss's first kill, which the character may not
+         * be on, so it is linked only beside a roster that can be shown.
+         */
+        loggedEncounterId: number;
+        /**
+         * Whether a shown roster held the character's own Raider.IO id. False
+         * where the kill stands on Raider.IO's attribution alone; such a kill
+         * is shown but never linked (#926).
+         */
+        presenceChecked: boolean;
+        encounter: DossierLoggedEncounter;
+      }>
     | Readonly<{ state: "not_read" }>
     | Readonly<{ state: "none" }>;
 }>;

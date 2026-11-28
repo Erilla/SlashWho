@@ -9,6 +9,7 @@
     "generate:dungeon-catalogue": "tsx scripts/generate-dungeon-catalogue.mts",
     "generate:raid-catalogue": "tsx scripts/generate-raid-catalogue.mts",
     "generate:raid-current-content-windows": "tsx scripts/generate-raid-current-content-windows.mts",
+    "generate:warcraftlogs-zones": "tsx scripts/generate-warcraftlogs-zones.mts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "pnpm --filter @slashwho/web typegen && eslint .",
