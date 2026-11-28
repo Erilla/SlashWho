@@ -44,7 +44,19 @@ export const throttleFields: readonly string[] = Object.values(
  */
 type Slot = { readonly unit: ThrottleUnit; scope: MeasurementScope | null };
 
-const slots = new AsyncLocalStorage<Slot>();
+const slotsKey = Symbol.for("slashwho.measurement.attribution");
+
+/**
+ * One store per process, not per copy of this module. Next bundles the proxy
+ * and the routes as separate layers, each with its own copy, while the
+ * container (and so the upstream clients and the database pool) is shared
+ * between them. A per-copy store would leave a client built by one layer
+ * reading a store that the other layer's requests never open, so throttles
+ * and pool timeouts would go uncounted (#819).
+ */
+const slots: AsyncLocalStorage<Slot> = ((
+  globalThis as Record<symbol, AsyncLocalStorage<Slot> | undefined>
+)[slotsKey] ??= new AsyncLocalStorage<Slot>());
 
 /**
  * Runs `work` as `unit`: any upstream throttle it encounters names the unit

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DatabasePoolExhaustedError,
@@ -37,5 +37,33 @@ describe("pool exhaustion classification", () => {
     expect(isDatabasePoolExhausted(wrapped)).toBe(true);
     expect(isDatabasePoolExhausted(new Error("other"))).toBe(false);
     expect(isDatabasePoolExhausted(undefined)).toBe(false);
+  });
+});
+
+describe("pool exhaustion across copies of this module (#819)", () => {
+  it("recognises an error thrown by another copy's class", async () => {
+    // Break caught: with `instanceof`, a container built by the proxy's copy
+    // threw an error the routes' copy did not know, so the reader got a 500
+    // and the timeout went uncounted.
+    vi.resetModules();
+    const proxy = await import("./pool-exhaustion");
+    vi.resetModules();
+    const routes = await import("./pool-exhaustion");
+    expect(proxy.DatabasePoolExhaustedError).not.toBe(
+      routes.DatabasePoolExhaustedError
+    );
+    const error = new proxy.DatabasePoolExhaustedError();
+    expect(error).not.toBeInstanceOf(routes.DatabasePoolExhaustedError);
+    expect(routes.isDatabasePoolExhausted(error)).toBe(true);
+    expect(
+      routes.isDatabasePoolExhausted(new Error("outer", { cause: error }))
+    ).toBe(true);
+  });
+
+  it("does not take a lookalike name without the closed code", () => {
+    const lookalike = Object.assign(new Error("x"), {
+      name: "DatabasePoolExhaustedError"
+    });
+    expect(isDatabasePoolExhausted(lookalike)).toBe(false);
   });
 });

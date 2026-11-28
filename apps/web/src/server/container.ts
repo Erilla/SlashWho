@@ -319,6 +319,9 @@ const sharedContainerKey = Symbol.for("slashwho.web.container");
  * would give that copy a second container: a second pool and pg-boss queue,
  * which the connection budget does not count, and a second migration run.
  * Keyed on `globalThis` through `Symbol.for`, every copy shares one (#819).
+ *
+ * In `next dev` the slot also outlives a hot reload, so the container built
+ * before an edit to its wiring keeps serving until the dev server restarts.
  */
 export function sharedContainerSlot(
   target: object = globalThis

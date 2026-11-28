@@ -24,10 +24,21 @@ export function isPoolAcquisitionTimeout(error: unknown): boolean {
   );
 }
 
-/** True for the typed error, wherever it sits in a `cause` chain. */
+/**
+ * True for the typed error, wherever it sits in a `cause` chain. Matched on
+ * its name and code, never `instanceof`: Next bundles the proxy and the
+ * routes as separate layers, each with its own copy of this module, and the
+ * container they share may have been built by either. An error from one
+ * copy's class must still be recognised by the other (#819).
+ */
 export function isDatabasePoolExhausted(error: unknown): boolean {
   for (let current = error, depth = 0; depth < 8; depth++) {
-    if (current instanceof DatabasePoolExhaustedError) return true;
+    if (
+      current instanceof Error &&
+      current.name === "DatabasePoolExhaustedError" &&
+      (current as { code?: unknown }).code === "db_pool_exhausted"
+    )
+      return true;
     if (!(current instanceof Error) || current.cause === undefined)
       return false;
     current = current.cause;
