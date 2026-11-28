@@ -13,12 +13,12 @@ Nothing here was taken from memory.
 `https://www.warcraftlogs.com/character/{region}/{realm}/{name}` honours these
 query parameters, and the page's own selectors write them:
 
-| Parameter    | Values seen                                                         |
-| ------------ | ------------------------------------------------------------------- |
+| Parameter    | Values seen                                                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `zone`       | Warcraft Logs zone id: `38` Nerub-ar Palace, `42` Liberation of Undermine, `44` Manaforge Omega, `46` VS / DR / MQD, `50` Sporefall |
-| `boss`       | Warcraft Logs encounter id: `3176` Imperator Averzian, `3177` Vorasius, `3129` Plexus Sentinel |
-| `difficulty` | `5` Mythic, `4` Heroic, `3` Normal, `1` LFR                          |
-| `metric`     | `dps` (default), `hps`, `bossdps`, `playerspeed`                     |
+| `boss`       | Warcraft Logs encounter id: `3176` Imperator Averzian, `3177` Vorasius, `3129` Plexus Sentinel                                      |
+| `difficulty` | `5` Mythic, `4` Heroic, `3` Normal, `1` LFR                                                                                         |
+| `metric`     | `dps` (default), `hps`, `bossdps`, `playerspeed`                                                                                    |
 
 Examples:
 
@@ -89,12 +89,12 @@ filtered profile. **Guild links stay bare.**
 
 ## Result
 
-| Link                  | Raid-section context                                               |
-| --------------------- | ------------------------------------------------------------------ |
+| Link                    | Raid-section context                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------- |
 | Warcraft Logs character | `?zone={zone}&boss={encounter}&difficulty={5\|4\|3\|1}`, from the generated zone snapshot |
-| Warcraft Logs guild   | bare                                                               |
-| Raider.IO character   | bare (tier-only filter exists, but the tier number has no generated source) |
-| Raider.IO guild       | bare                                                               |
+| Warcraft Logs guild     | bare                                                                                      |
+| Raider.IO character     | bare (tier-only filter exists, but the tier number has no generated source)               |
+| Raider.IO guild         | bare                                                                                      |
 
 Every raid-section link on the dossier sits on a boss: the boss heading's
 first-kill names and each kill evidence row. The dossier's raid evidence is
