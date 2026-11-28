@@ -5,7 +5,10 @@ import {
   lookupRaidByName,
   supportedRaidCatalogue
 } from "./raid-catalogue";
-import { warcraftLogsRaidFilter } from "./warcraftlogs-raid-filters";
+import {
+  createWarcraftLogsRaidFilter,
+  warcraftLogsRaidFilter
+} from "./warcraftlogs-raid-filters";
 import snapshot from "./warcraftlogs-zones.generated.json";
 
 function boss(raidName: string, bossName: string) {
@@ -132,6 +135,65 @@ describe("warcraftLogsRaidFilter", () => {
         .map((filter) => `${filter.zoneId}:${filter.encounterId}`);
       expect(new Set(ids).size, raid.raidName).toBe(ids.length);
     }
+  });
+
+  // Break caught: the real snapshot has no boss that stays ambiguous, so these
+  // fixtures are the only cover for refusing to pick one of several pairs.
+  describe("with a fixture snapshot", () => {
+    const ulgrax = boss("Nerub-ar Palace", "Ulgrax the Devourer");
+
+    it("leaves a boss in two zones that name no raid unmapped", () => {
+      const resolve = createWarcraftLogsRaidFilter({
+        zones: [
+          {
+            id: 900,
+            name: "Delves",
+            encounters: [{ id: 9001, name: "Ulgrax the Devourer" }]
+          },
+          {
+            id: 901,
+            name: "Mythic+ Season 1",
+            encounters: [{ id: 9002, name: "Ulgrax the Devourer" }]
+          }
+        ]
+      });
+      expect(resolve(ulgrax.raidId, ulgrax.bossId)).toBeNull();
+    });
+
+    it("leaves a boss in two zones that both name its raid unmapped", () => {
+      const resolve = createWarcraftLogsRaidFilter({
+        zones: [
+          {
+            id: 900,
+            name: "Nerub-ar Palace",
+            encounters: [{ id: 9001, name: "Ulgrax the Devourer" }]
+          },
+          {
+            id: 901,
+            name: "Nerub-ar Palace",
+            encounters: [{ id: 9002, name: "Ulgrax the Devourer" }]
+          }
+        ]
+      });
+      expect(resolve(ulgrax.raidId, ulgrax.bossId)).toBeNull();
+      expect(resolve(ulgrax.raidId)).toBeNull();
+    });
+
+    it("maps a boss listed once in a zone that names no raid", () => {
+      const resolve = createWarcraftLogsRaidFilter({
+        zones: [
+          {
+            id: 900,
+            name: "Delves",
+            encounters: [{ id: 9001, name: "Ulgrax the Devourer" }]
+          }
+        ]
+      });
+      expect(resolve(ulgrax.raidId, ulgrax.bossId)).toEqual({
+        zoneId: 900,
+        encounterId: 9001
+      });
+    });
   });
 
   it("comes from the generated Warcraft Logs zone snapshot", () => {
