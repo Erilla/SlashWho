@@ -48,7 +48,7 @@ Some findings that affect the mapping:
 
 `https://www.warcraftlogs.com/guild/{region}/{realm}/{name}` is a profile
 landing page. `?zone=46&boss=3176&difficulty=5` is accepted and ignored. The
-filtered guild views (`/guild/rankings/486913/latest`, `/guild/progress/486913`)
+filtered guild views (`/guild/rankings/{guildId}/latest`, `/guild/progress/{guildId}`)
 are addressed by a numeric guild id, which the dossier does not hold. **Guild
 links stay bare.**
 
