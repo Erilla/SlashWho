@@ -35,9 +35,15 @@ character falls back to a full run before the week is out.
 ### Reading the columns
 
 - `points_spent` is the run's own delta. **Null means unavailable** — the
-  allowance could not be read — and is never a zero. A run that genuinely
-  spent nothing reads `0`. Do not `coalesce` the two together; every query
-  below counts the measured rows separately for this reason.
+  allowance could not be read, or the attempt outlasted the hourly reset (see
+  [Within a row: the reset](#within-a-row-the-reset)) — and is never a zero. A
+  run that genuinely spent nothing reads `0`. Do not `coalesce` the two
+  together; every query below counts the measured rows separately for this
+  reason.
+- `points_reset_in_seconds_before` is the opening reading's countdown to the
+  hourly reset (#888). Null when the allowance could not be read, and on every
+  row recorded before #888 — whose `points_spent` was never checked against
+  the reset and may be negative or understated.
 - `request_cap_used` and `parse_request_cap_used` are the caps the run was
   _given_, which since #320 are not the caps that are configured: the scan cap
   scales to the reported allowance. These two plus `credentials` are the
@@ -76,7 +82,17 @@ SELECT credentials,
                  points_spent
                  - (points_remaining_before - points_remaining_after)
                ) > 0.01
-       ) AS window_moved
+       ) AS window_moved,
+       count(*) FILTER (
+         WHERE points_spent IS NULL
+           AND points_remaining_before IS NOT NULL
+           AND points_remaining_after IS NOT NULL
+           AND points_reset_in_seconds_before IS NOT NULL
+       ) AS reset_crossed,
+       count(*) FILTER (
+         WHERE points_spent IS NOT NULL
+           AND points_reset_in_seconds_before IS NULL
+       ) AS reset_unchecked
 FROM character_evidence_run_costs
 WHERE recorded_at >= now() - interval '1 day'
 GROUP BY credentials, request_cap_used, parse_request_cap_used,
@@ -90,8 +106,12 @@ PostgreSQL's ordered-set aggregates skip nulls — which is the behaviour wanted
 here, and the reason the two counts are reported side by side rather than one
 being inferred from the other.
 
-`window_moved` is explained below; a group with a non-zero count there is not
-a clean sample.
+`window_moved`, `reset_crossed` and `reset_unchecked` are explained below. A
+group with a non-zero `window_moved` or `reset_unchecked` is not a clean
+sample. `reset_crossed` rows are already out of `measured` and the
+percentiles; the count says how many expensive, long attempts the sample is
+missing, which matters because they are the ones most likely to outlast the
+hour.
 
 ## Why three spend columns, not one
 
@@ -103,24 +123,56 @@ the arithmetic does not work. That has already produced three wrong numbers —
 a 63.13-point per-page scan cost, a 2,998-point scan estimate, and the reserve
 sample taken under a parse cap of 48.
 
-The two checks are different, and the difference matters when deciding whether
-to throw a sample away.
+The checks are different, and the difference matters when deciding whether to
+throw a sample away.
 
-### Within a row: the window moved
+### Within a row: the limit changed
 
 `points_spent` is the delta of the account's `pointsSpentThisHour`;
 `points_remaining_*` is `limitPerHour - pointsSpentThisHour` at each end. So
 `points_spent = points_remaining_before - points_remaining_after` holds **by
 construction**, as long as the reported limit is the same at both readings.
 
-A non-zero residual therefore means the limit itself moved between them: the
-hourly window reset mid-run, or the account's allowance changed. Either way the
-two readings are not measuring the same hour and that row's spend is not a
-clean sample of anything. That is the `window_moved` column above.
+A non-zero residual therefore means the account's limit changed between them.
+That is the `window_moved` column above, and it is **all** it detects. The
+spend itself is still the run's — the counter did not move — but the run was
+capped against a different allowance from the one it finished under, so it is
+not a sample of the configuration it is grouped by.
 
-Note what this check does **not** catch: another run spending against the same
-counter inflates both readings equally, so the residual stays zero. For that,
-use the next one.
+Before #888 this section said the residual also caught the hourly reset. It
+cannot: the reset moves `pointsSpentThisHour`, and the remaining readings are
+derived from the same counter, so they move with it and the residual stays
+zero. On `test` in the week to 2026-09-30 it read zero on all 976 rows while
+seven rows held negative spend totalling −52,047 points.
+
+Note what this check does **not** catch either: another run spending against
+the same counter inflates both readings equally, so the residual stays zero.
+For that, use [Across rows](#across-rows-something-else-spent).
+
+### Within a row: the reset
+
+`pointsSpentThisHour` restarts at the hourly reset, so a delta taken across it
+is the new hour's spend minus the old hour's: negative when the old hour had
+spent more, and positive but **understated** otherwise. The second case looks
+exactly like a clean row, which is why the readings alone cannot be trusted to
+catch it.
+
+Since #888 the handler checks time instead. It stores the opening reading's
+countdown as `points_reset_in_seconds_before`, and records `points_spent` as
+null — unavailable, never a negative number or a zero — when the time from
+just before the opening read to just after the closing read reaches that
+countdown less one second. The second covers upstream reporting whole seconds
+without saying how it rounds; the clock is started early and stopped late for
+the same reason. Both err towards an unmeasured row rather than a corrupt one.
+
+That is the `reset_crossed` column: both readings present, the countdown
+present, and no spend. `reset_unchecked` is a measured row with no countdown —
+a row from before #888, whose spend may be negative or understated. Settle
+nothing from a window that still holds those.
+
+`duration_ms` is not a substitute for re-deriving the check: it spans the whole
+attempt, including the publish after the closing read, so a row with
+`duration_ms` past the countdown can still be a clean measurement.
 
 ### Across rows: something else spent
 
@@ -194,9 +246,9 @@ and failed to measure, not an outsider. Check the distribution query's
 `attempts` against `measured` for the same window before concluding anything
 else.
 
-Settle the reserve from a window whose `window_moved` is zero and whose
-`unaccounted_spend` is clean. A sample that fails either check describes
-something other than what one run costs.
+Settle the reserve from a window whose `window_moved` and `reset_unchecked`
+are zero and whose `unaccounted_spend` is clean. A sample that fails any of
+these checks describes something other than what one run costs.
 
 ## What one request costs
 
@@ -844,8 +896,11 @@ GROUP BY origin
 ORDER BY points_spent DESC NULLS LAST;
 ```
 
-`unmeasured` counts the attempts whose allowance could not be read. Their
-spend is unknown, not zero, so `points_spent` leaves them out.
+`unmeasured` counts the attempts whose allowance could not be read, or whose
+attempt outlasted the hourly reset (#888). Their spend is unknown, not zero,
+so `points_spent` leaves them out, and the sum is a floor rather than the
+origin's whole spend. Rows from before #888 may still carry a negative or
+understated spend; the distribution query's `reset_unchecked` counts them.
 
 ## Which search it serves
 

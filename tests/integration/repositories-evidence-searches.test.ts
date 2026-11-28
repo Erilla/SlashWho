@@ -1410,6 +1410,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         pointsLimitPerHour: 18_000,
         pointsRemainingBefore: 17_000,
         pointsRemainingAfter: 16_239.75,
+        pointsResetInSecondsBefore: 3_000,
         requestCapUsed: 300,
         parseRequestCapUsed: 24,
         requests: {
@@ -2171,24 +2172,108 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         ]);
       });
 
-      it("flags a row whose hourly window moved under it", async () => {
+      it("flags a row whose limit changed under it", async () => {
         // `points_spent` is the delta of the same counter the remaining
         // readings are derived from, so the two agree by construction -- until
-        // the reported limit changes between them. Then the row is measuring
-        // two different hours and its spend is not a sample of anything.
+        // the reported limit changes between them. 18,000 to 3,600 with 1,000
+        // spent before and 1,500 after leaves 17,000 and 2,100 remaining.
         const runId = await reserveRun(rootKey, new Date());
         await repositories.evidence.recordRunCost(
           cost(runId, {
             pointsSpent: 500,
+            pointsLimitPerHour: 3_600,
             pointsRemainingBefore: 17_000,
-            pointsRemainingAfter: 17_800
+            pointsRemainingAfter: 2_100
           })
         );
 
         const result = await pool.query(queries[0] as string);
 
         expect(result.rows).toEqual([
-          expect.objectContaining({ attempts: "1", window_moved: "1" })
+          expect.objectContaining({
+            attempts: "1",
+            window_moved: "1",
+            reset_crossed: "0",
+            reset_unchecked: "0"
+          })
+        ]);
+      });
+
+      it("counts an attempt that crossed the reset apart from one never read", async () => {
+        // Break caught (#888): a delta across the reset reads as negative or
+        // understated spend, and the old residual cannot see it -- 0 of 976
+        // rows on test, against seven negative ones. Since #888 such a row has
+        // both readings and the countdown, and no spend.
+        const runId = await reserveRun(rootKey, new Date());
+        await repositories.evidence.recordRunCost(
+          cost(runId, {
+            pointsSpent: null,
+            pointsRemainingBefore: 3_000,
+            pointsRemainingAfter: 17_800,
+            pointsResetInSecondsBefore: 600
+          })
+        );
+        await repositories.evidence.recordRunCost(
+          cost(runId, {
+            attempt: 2,
+            pointsSpent: null,
+            pointsLimitPerHour: null,
+            pointsRemainingBefore: null,
+            pointsRemainingAfter: null,
+            pointsResetInSecondsBefore: null
+          })
+        );
+
+        const result = await pool.query(queries[0] as string);
+
+        expect(result.rows).toEqual([
+          expect.objectContaining({
+            attempts: "2",
+            measured: "0",
+            window_moved: "0",
+            reset_crossed: "1",
+            reset_unchecked: "0"
+          })
+        ]);
+        const stored = await pool.query<{
+          points_spent: number | null;
+          points_reset_in_seconds_before: number | null;
+        }>(
+          `SELECT points_spent, points_reset_in_seconds_before
+             FROM character_evidence_run_costs
+            WHERE run_id = $1 ORDER BY attempt`,
+          [runId]
+        );
+        expect(stored.rows).toEqual([
+          { points_spent: null, points_reset_in_seconds_before: 600 },
+          { points_spent: null, points_reset_in_seconds_before: null }
+        ]);
+      });
+
+      it("flags measured spend that was never checked against the reset", async () => {
+        // A row from before #888: its spend may be negative or understated,
+        // and nothing in the row says which.
+        const runId = await reserveRun(rootKey, new Date());
+        await repositories.evidence.recordRunCost(
+          cost(runId, {
+            pointsSpent: -14_800,
+            pointsRemainingBefore: 3_000,
+            pointsRemainingAfter: 17_800,
+            pointsResetInSecondsBefore: null
+          })
+        );
+
+        const result = await pool.query(queries[0] as string);
+
+        expect(result.rows).toEqual([
+          expect.objectContaining({
+            attempts: "1",
+            measured: "1",
+            // The residual is zero across a reset: what #888 found.
+            window_moved: "0",
+            reset_crossed: "0",
+            reset_unchecked: "1"
+          })
         ]);
       });
 
