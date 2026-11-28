@@ -282,19 +282,35 @@ describe("Raider.IO log links (#926)", () => {
         KilledWithRaiderIoKill["encounter"],
         { state: "read" }
       >["encounter"]["roster"]
-    > = shown
+    > = shown,
+    // Every other case confirms presence, so each tests its own condition.
+    presenceChecked: boolean | "absent" = true
   ): KilledWithRaiderIoKill["encounter"] => ({
     state: "read",
     ...(loggedEncounterId === undefined ? {} : { loggedEncounterId }),
+    ...(presenceChecked === "absent" ? {} : { presenceChecked }),
     encounter: { guild: method, roster }
   });
   const logUrl = (kill: KilledWithRaiderIoKill) =>
     collectKilledWithMarks([], [kill])[0]!.kills[0]!.logUrl;
 
-  it("links a read log whose roster is shown to its Raider.IO page", () => {
+  it("links a read log whose shown roster holds the character to its Raider.IO page", () => {
     expect(logUrl(raiderIo({ encounter: read(700_001) }))).toBe(
       "https://raider.io/raid-logged-encounters/tier-mn-1/700001"
     );
+  });
+
+  it("links no log the character was not confirmed on (#926)", () => {
+    // Raider.IO's logged encounter is the boss's first kill, which can be
+    // another team's. A kill taken on Raider.IO's attribution alone, with
+    // the character's own Raider.IO id never found on the roster, is shown
+    // but never linked.
+    expect(
+      logUrl(raiderIo({ encounter: read(700_001, shown, false) }))
+    ).toBeUndefined();
+    expect(
+      logUrl(raiderIo({ encounter: read(700_001, shown, "absent") }))
+    ).toBeUndefined();
   });
 
   it("links no private roster, nor one left with nobody to name", () => {
@@ -325,6 +341,7 @@ describe("Raider.IO log links (#926)", () => {
           encounter: {
             state: "read",
             loggedEncounterId: 700_001,
+            presenceChecked: true,
             encounter: { guild: method }
           }
         })
@@ -338,14 +355,12 @@ describe("Raider.IO log links (#926)", () => {
     expect(raiderIoLoggedEncounterUrl("../tier-mn-1", 700_001)).toBeNull();
     expect(raiderIoLoggedEncounterUrl("tier-mn-1", -1)).toBeNull();
     expect(raiderIoLoggedEncounterUrl("tier-mn-1", 1.5)).toBeNull();
-    expect(
-      raiderIoLoggedEncounterUrl("sanctum-of-domination", 12_399_369)
-    ).toBe(
-      "https://raider.io/raid-logged-encounters/sanctum-of-domination/12399369"
+    expect(raiderIoLoggedEncounterUrl("sanctum-of-domination", 700_009)).toBe(
+      "https://raider.io/raid-logged-encounters/sanctum-of-domination/700009"
     );
   });
 
-  it("links a shared kill to its earliest shown log, whatever the order", () => {
+  it("links a shared kill to its earliest shown, confirmed log, whatever the order", () => {
     const kills = [
       raiderIo({
         killedAt: "2026-07-20T17:30:00.000Z",
@@ -354,6 +369,12 @@ describe("Raider.IO log links (#926)", () => {
       raiderIo({
         character: ryii,
         encounter: read(700_002, { state: "private" })
+      }),
+      // Earliest of all, but nobody found the character on it.
+      raiderIo({
+        character: { ...ryii, name: "unconfirmed" },
+        killedAt: "2026-07-20T17:20:00.000Z",
+        encounter: read(700_005, shown, false)
       }),
       raiderIo({
         character: { ...ryii, name: "other" },

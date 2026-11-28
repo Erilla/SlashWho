@@ -1154,64 +1154,81 @@ describe("applicant dossier service", () => {
     }
   );
 
-  it("links a Raider.IO-logged first kill's mark to its log when the roster is shown (#926)", async () => {
-    const killGuild = {
-      name: "Fixture Guild Alfa",
-      realm: "twisting-nether",
-      region: "eu"
-    };
-    const result = await fixture({
-      includeCachedKills: false,
-      raiderIoFirstKills: [
-        {
-          raidSlug: "tier-mn-1",
-          bossSlug: "midnight-falls",
-          killedAt: "2026-07-20T17:25:57.301Z",
-          guild: killGuild,
-          loggedEncounterId: 700_001,
-          encounterState: "read",
-          encounterLimitationCode: null,
-          historicWorldRank: null,
-          historicRankCheckedAt: null,
-          encounter: {
-            loggedEncounterId: 700_001,
+  it.each([
+    [
+      "links",
+      "confirmed on the shown roster",
+      { presenceChecked: true },
+      "https://raider.io/raid-logged-encounters/tier-mn-1/700001"
+    ],
+    [
+      "does not link",
+      "taken on Raider.IO's attribution alone",
+      { presenceChecked: false },
+      undefined
+    ],
+    ["does not link", "never checked", {}, undefined]
+  ])(
+    "%s a Raider.IO-logged first kill's mark to its log when the character is %s (#926)",
+    async (_, __, presence, logUrl) => {
+      const killGuild = {
+        name: "Fixture Guild Alfa",
+        realm: "twisting-nether",
+        region: "eu"
+      };
+      const result = await fixture({
+        includeCachedKills: false,
+        raiderIoFirstKills: [
+          {
             raidSlug: "tier-mn-1",
             bossSlug: "midnight-falls",
-            pulledAt: "2026-07-20T17:17:29.977Z",
-            defeatedAt: "2026-07-20T17:25:57.301Z",
-            durationMs: 507_324,
+            killedAt: "2026-07-20T17:25:57.301Z",
             guild: killGuild,
-            itemLevel: { average: 290.312, min: 284.938, max: 293.062 },
-            deathCount: 2,
-            vantusCount: 16,
-            shareRaidUntil: null,
-            rosterState: "available",
-            members: [
-              {
-                raiderIoCharacterId: 424_242,
-                name: "Alfa",
-                realm: "draenor",
-                region: "eu",
-                className: "Demon Hunter",
-                specName: "Havoc",
-                role: "dps",
-                itemLevel: 290.5
-              }
-            ],
-            roleCounts: { tank: 2, healer: 4, dps: 14 },
-            readAt: "2026-09-28T12:00:00.000Z"
+            loggedEncounterId: 700_001,
+            encounterState: "read",
+            encounterLimitationCode: null,
+            ...presence,
+            historicWorldRank: null,
+            historicRankCheckedAt: null,
+            encounter: {
+              loggedEncounterId: 700_001,
+              raidSlug: "tier-mn-1",
+              bossSlug: "midnight-falls",
+              pulledAt: "2026-07-20T17:17:29.977Z",
+              defeatedAt: "2026-07-20T17:25:57.301Z",
+              durationMs: 507_324,
+              guild: killGuild,
+              itemLevel: { average: 290.312, min: 284.938, max: 293.062 },
+              deathCount: 2,
+              vantusCount: 16,
+              shareRaidUntil: null,
+              rosterState: "available",
+              members: [
+                {
+                  raiderIoCharacterId: 424_242,
+                  name: "Alfa",
+                  realm: "draenor",
+                  region: "eu",
+                  className: "Demon Hunter",
+                  specName: "Havoc",
+                  role: "dps",
+                  itemLevel: 290.5
+                }
+              ],
+              roleCounts: { tank: 2, healer: 4, dps: 14 },
+              readAt: "2026-09-28T12:00:00.000Z"
+            }
           }
-        }
-      ]
-    }).dossiers.read(root);
-    if (result.kind !== "ready") throw new Error("dossier_not_ready");
+        ]
+      }).dossiers.read(root);
+      if (result.kind !== "ready") throw new Error("dossier_not_ready");
 
-    expect(result.dossier.killedWith?.[0]?.kills[0]).toMatchObject({
-      bossName: "Midnight Falls",
-      log: "read",
-      logUrl: "https://raider.io/raid-logged-encounters/tier-mn-1/700001"
-    });
-  });
+      const kill = result.dossier.killedWith?.[0]?.kills[0];
+      // The kill is shown either way; only the link waits on presence.
+      expect(kill).toMatchObject({ bossName: "Midnight Falls", log: "read" });
+      expect(kill?.logUrl).toBe(logUrl);
+    }
+  );
 
   it("shows a stored Raider.IO-logged first kill as the boss's kill, with its roster", async () => {
     const killGuild = {

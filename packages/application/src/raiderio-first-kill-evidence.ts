@@ -86,6 +86,8 @@ export function dossierRaiderIoFirstKill(
           ? {
               state: "read",
               loggedEncounterId: kill.loggedEncounterId,
+              // Stored only where the check passed; absent reads as false.
+              presenceChecked: kill.presenceChecked === true,
               encounter: dossierEncounter(kill.encounter)
             }
           : { state: "not_read" }

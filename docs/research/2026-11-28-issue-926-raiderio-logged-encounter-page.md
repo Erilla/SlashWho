@@ -56,11 +56,14 @@ by it, so we treat the format as stable.
   `rosterState: "private"`. Neither gets a link. A roster left with nobody to
   name once suppressed raiders are taken off reads as private in the dossier
   (`isRosterShown`), so it gets no link either.
-- **First kill, not the character's.** Raider.IO's `loggedEncounterId` points
-  at the log of the boss's first kill, and the character may not be on it
-  (see the `raiderio-logged-encounter-is-the-first-kill` lesson). The link
-  is shown only where the log was read, and the id is still checked as
-  present.
+- **Link only on confirmed presence (user decision, 2026-11-28).**
+  Raider.IO's `loggedEncounterId` points at the log of the boss's first
+  kill, which can be another team's log, and the character may not be on
+  it. So a kill is linked only where its stored `presenceChecked` is true:
+  a shown roster held the character's own Raider.IO id. A kill accepted on
+  Raider.IO's attribution alone (no Raider.IO id for the character, or a
+  check that never ran) is still shown, but gets no link. The id is still
+  checked as present too.
 - **What the page shows.** The permalink page shows Raider.IO's full roster.
   A character suppressed in SlashWho is never named by the dossier, but
   Raider.IO's own page is outside our control, as a Warcraft Logs report

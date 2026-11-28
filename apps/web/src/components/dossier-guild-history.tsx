@@ -169,7 +169,8 @@ function listed(names: readonly string[]): string {
 }
 
 // The kills whose Raider.IO log can be opened (#926). The contract only
-// carries a link where the log was read and its roster can be shown.
+// carries a link where the log was read, its roster can be shown, and the
+// character was confirmed on it.
 function linkedKills(mark: KilledWithMark): KilledWithKill[] {
   return mark.kills.filter((kill) => kill.logUrl !== undefined);
 }

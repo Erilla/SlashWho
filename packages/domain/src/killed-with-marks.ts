@@ -20,6 +20,11 @@ export type KilledWithRaiderIoKill = Readonly<{
         state: "read";
         /** Raider.IO's id for the log; without it the kill gets no link. */
         loggedEncounterId?: number;
+        /**
+         * Whether the character's own Raider.IO id was found on the shown
+         * roster. Unless it was, the kill gets no link (#926).
+         */
+        presenceChecked?: boolean;
         encounter: Readonly<{
           guild: CharacterGuild | null;
           /** Without a roster to judge, the kill gets no link. */
@@ -74,8 +79,11 @@ export type DossierKilledWithKill = Readonly<{
   log: "read" | "not_read" | "none";
   /**
    * Raider.IO's public page for its log of the kill (#926). Present only
-   * where that log was read and its roster can be shown: a private roster,
-   * or one left with nobody to name, is never linked.
+   * where that log was read, its roster can be shown, and the character's
+   * own Raider.IO id was found on it. A private roster, one left with
+   * nobody to name, and a kill taken on Raider.IO's attribution alone are
+   * never linked: the log is the boss's first kill, which can be another
+   * team's.
    */
   logUrl?: string;
 }>;
@@ -114,12 +122,16 @@ export function raiderIoLoggedEncounterUrl(
 
 type LogLink = Readonly<{ at: number; id: number; url: string }>;
 
-/** The link a kill lends its mark: only a read log whose roster is shown. */
+/**
+ * The link a kill lends its mark: only a read log whose roster is shown and
+ * holds the character.
+ */
 function logLink(kill: KilledWithRaiderIoKill, at: number): LogLink | null {
   if (kill.encounter.state !== "read") return null;
-  const { loggedEncounterId: id, encounter } = kill.encounter;
+  const { loggedEncounterId: id, presenceChecked, encounter } = kill.encounter;
   if (
     id === undefined ||
+    presenceChecked !== true ||
     encounter.roster?.state !== "available" ||
     !isRosterShown(true, encounter.roster.members)
   )

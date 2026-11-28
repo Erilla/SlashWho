@@ -178,6 +178,12 @@ export type DossierRaiderIoFirstKill = Readonly<{
          * be on, so it is linked only beside a roster that can be shown.
          */
         loggedEncounterId: number;
+        /**
+         * Whether a shown roster held the character's own Raider.IO id. False
+         * where the kill stands on Raider.IO's attribution alone; such a kill
+         * is shown but never linked (#926).
+         */
+        presenceChecked: boolean;
         encounter: DossierLoggedEncounter;
       }>
     | Readonly<{ state: "not_read" }>
