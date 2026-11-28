@@ -238,7 +238,8 @@ describe("database migrations", () => {
       { idx: 71, tag: "0072_fingerprint_delivery" },
       { idx: 72, tag: "0073_roster_profile_resolutions" },
       { idx: 73, tag: "0074_applicant_applications" },
-      { idx: 74, tag: "0075_bot_dossier_connections" }
+      { idx: 74, tag: "0075_bot_dossier_connections" },
+      { idx: 75, tag: "0076_evidence_run_points_reset" }
     ]);
   });
 

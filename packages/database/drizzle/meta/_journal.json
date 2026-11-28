@@ -526,6 +526,13 @@
       "when": 1792184400000,
       "tag": "0075_bot_dossier_connections",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1792270800000,
+      "tag": "0076_evidence_run_points_reset",
+      "breakpoints": true
     }
   ]
 }

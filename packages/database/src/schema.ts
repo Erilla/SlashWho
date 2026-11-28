@@ -1368,6 +1368,14 @@ export const characterEvidenceRunCosts = pgTable(
     pointsRemainingBefore: doublePrecision("points_remaining_before"),
     pointsRemainingAfter: doublePrecision("points_remaining_after"),
     /**
+     * The opening reading's `pointsResetIn`: seconds until the hourly window
+     * reset. `points_spent` is null on an attempt whose elapsed time reached
+     * it, because a delta across the reset is negative or understated and the
+     * two readings cannot tell which (#888). Null when the allowance could not
+     * be read, and on every row recorded before #888.
+     */
+    pointsResetInSecondsBefore: integer("points_reset_in_seconds_before"),
+    /**
      * The caps the run was actually given, not the ones configured: #320 made
      * the effective scan cap a function of the reported allowance, and a
      * record naming the configured value describes a budget the run may never

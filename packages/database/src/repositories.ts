@@ -1028,6 +1028,12 @@ export type EvidenceRunCost = Readonly<{
   pointsLimitPerHour: number | null;
   pointsRemainingBefore: number | null;
   pointsRemainingAfter: number | null;
+  /**
+   * The opening reading's countdown to the hourly reset, in seconds. Null when
+   * the allowance could not be read; absent is null. `pointsSpent` is null on
+   * a row whose attempt outlasted it (#888).
+   */
+  pointsResetInSecondsBefore?: number | null;
   /** The caps the run was given, which since #320 are not the configured ones. */
   requestCapUsed: number;
   parseRequestCapUsed: number;
