@@ -42,6 +42,33 @@ describe("warcraftLogsRaidFilter", () => {
     }
   );
 
+  // Break caught: Warcraft Logs also lists Ky'veza twice under "Delves"
+  // (zone 41, encounters 3325 and 3326). Without the preference for the zone
+  // named after her raid the boss is ambiguous; reversed, it opens a Delve.
+  it("prefers the zone named after the boss's own raid", () => {
+    const kyveza = boss("Nerub-ar Palace", "Nexus-Princess Ky'veza");
+    expect(warcraftLogsRaidFilter(kyveza.raidId, kyveza.bossId)).toEqual({
+      zoneId: 38,
+      encounterId: 2920
+    });
+  });
+
+  // The curated pre-Legion raids are matched by name like any other: a boss
+  // whose Warcraft Logs name the evidence join cannot place stays bare.
+  it("leaves an unplaced pre-Legion boss unmapped", () => {
+    const protectors = boss("Siege of Orgrimmar", "The Fallen Protectors");
+    expect(
+      warcraftLogsRaidFilter(protectors.raidId, protectors.bossId)
+    ).toBeNull();
+  });
+
+  // Warcraft Logs names the zone "Ny'alotha", which names no catalogued raid.
+  it("gives a raid with no zone of its own no raid-only filter", () => {
+    expect(
+      warcraftLogsRaidFilter(raidId("Ny'alotha, the Waking City"))
+    ).toBeNull();
+  });
+
   it("gives a raid of its own zone a raid-only filter", () => {
     expect(warcraftLogsRaidFilter(raidId("Nerub-ar Palace"))).toEqual({
       zoneId: 38,
