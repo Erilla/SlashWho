@@ -1,9 +1,17 @@
 import { BLIZZARD_WEB_REQUEST_LIMITS } from "@slashwho/application";
 import { createBlizzardClient, type BlizzardGateway } from "@slashwho/blizzard";
-import type { DiscoveryQueue, Repositories } from "@slashwho/database";
+import {
+  WEB_POOL_MAX,
+  type DiscoveryQueue,
+  type Repositories
+} from "@slashwho/database";
 import { expect, it, vi } from "vitest";
 
-import { createWebContainer } from "./container";
+import {
+  createWebContainer,
+  WEB_POOL_CONNECTION_TIMEOUT_MS,
+  webPoolConfig
+} from "./container";
 import { createContainerProvider } from "./container";
 import {
   accountAuthFixture,
@@ -17,6 +25,17 @@ import {
 // untouched since this only replaces the module inside this test file.
 vi.mock("./logger", () => ({ webLogger: { info: vi.fn() } }));
 const { webLogger } = await import("./logger");
+
+it("bounds the web pool by the connection budget and its checkout wait", () => {
+  // Break caught: pg's defaults, 10 clients and an unlimited wait, let a
+  // burst of large dossiers queue every later request with no bound (#819).
+  expect(webPoolConfig("postgres://db")).toEqual({
+    connectionString: "postgres://db",
+    max: WEB_POOL_MAX,
+    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+  });
+  expect(WEB_POOL_CONNECTION_TIMEOUT_MS).toBe(5_000);
+});
 
 it("migrates and initializes the durable queue before serving searches", async () => {
   // Break caught: a route could run against an old schema or an uninitialized queue.

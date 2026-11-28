@@ -3,6 +3,7 @@ import {
   createApplicantDossierService,
   createBotDossierService,
   createSearchService,
+  recordDatabasePoolExhaustion,
   throttleReporter,
   type ApplicantDossierService,
   type ApplicationConfig,
@@ -11,7 +12,9 @@ import {
 } from "@slashwho/application";
 import {
   createDiscoveryQueue,
+  createExhaustionAwarePool,
   createPostgresRepositories,
+  WEB_POOL_MAX,
   runMigrations,
   type DiscoveryQueue,
   type Repositories
@@ -26,7 +29,7 @@ import {
   createWarcraftLogsClient,
   type WarcraftLogsGateway
 } from "@slashwho/warcraftlogs";
-import { Pool } from "pg";
+import type { Pool, PoolConfig } from "pg";
 import { createAccountTokens } from "./account-tokens";
 import { createAccountCredentials } from "./account-credentials";
 
@@ -46,6 +49,29 @@ type WebPool = {
   query(text: string): Promise<unknown>;
   end(): Promise<void>;
 };
+
+/**
+ * How long a request waits for a database client before its read fails whole
+ * with `db_pool_exhausted` (#819). pg's default of 0 waits forever, so a burst
+ * of large dossiers would queue every later request behind them with no
+ * bound. Five seconds is two orders of magnitude above a 14-character
+ * gather (52 ms p50 on test), so it trips on real saturation, not on a slow
+ * read.
+ */
+export const WEB_POOL_CONNECTION_TIMEOUT_MS = 5_000;
+
+/**
+ * The web pool's settings. `max` is sized in `@slashwho/database`'s
+ * connection budget, against the PostgreSQL connection limit the web shares
+ * with the worker and both pg-boss queues, through a deployment overlap.
+ */
+export function webPoolConfig(connectionString: string): PoolConfig {
+  return {
+    connectionString,
+    max: WEB_POOL_MAX,
+    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+  };
+}
 
 export type WebContainer = Readonly<{
   searches: SearchService;
@@ -124,7 +150,11 @@ export type WebContainerDependencies = Readonly<{
 }>;
 
 const defaultDependencies: WebContainerDependencies = {
-  createPool: (connectionString) => new Pool({ connectionString }),
+  createPool: (connectionString) =>
+    createExhaustionAwarePool(
+      webPoolConfig(connectionString),
+      recordDatabasePoolExhaustion
+    ),
   runMigrations: (pool) => runMigrations(pool as Pool),
   createRepositories: (pool) => createPostgresRepositories(pool as Pool),
   createQueue: (connectionString) => createDiscoveryQueue({ connectionString }),

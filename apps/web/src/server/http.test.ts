@@ -1,6 +1,10 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { upstreamThrottleRecord } from "@slashwho/application";
+import {
+  recordDatabasePoolExhaustion,
+  upstreamThrottleRecord
+} from "@slashwho/application";
+import { DatabasePoolExhaustedError } from "@slashwho/database";
 import { describe, expect, it, vi } from "vitest";
 
 import { dossierStartResponseSchema } from "@slashwho/contracts";
@@ -559,6 +563,112 @@ it("returns a retryable no-store response when a web transaction times out on a 
   expect(response.headers.get("retry-after")).toBe("5");
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(await errorCode(response)).toBe("upstream_unavailable");
+});
+
+describe("database pool exhaustion (#819)", () => {
+  function capture() {
+    const records: Record<string, unknown>[] = [];
+    return {
+      records,
+      logger: { info: (r: Record<string, unknown>) => void records.push(r) }
+    };
+  }
+
+  it("fails the whole request as a retryable no-store 503 and counts it", async () => {
+    const { records, logger } = capture();
+    const response = await withHttpRequest(
+      "dossier",
+      async () => {
+        // The pool counts its own timed-out checkout, then the read rejects.
+        recordDatabasePoolExhaustion();
+        throw new DatabasePoolExhaustedError();
+      },
+      logger
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(await errorCode(response)).toBe("upstream_unavailable");
+    expect(records[0]).toMatchObject({
+      status: 503,
+      errorName: "DatabasePoolExhaustedError",
+      errorCode: "db_pool_exhausted",
+      dbPoolExhausted: 1
+    });
+  });
+
+  it("recognises the typed error as a cause and counts a rejection the pool did not count here", async () => {
+    // A read shared with another request rejects without this request's
+    // own checkout having timed out, so nothing was counted on its scope.
+    const { records, logger } = capture();
+    const response = await withHttpRequest(
+      "dossier",
+      async () => {
+        throw new Error("evidence_read_failed", {
+          cause: new DatabasePoolExhaustedError()
+        });
+      },
+      logger
+    );
+    expect(response.status).toBe(503);
+    expect(records[0]).toMatchObject({
+      errorCode: "db_pool_exhausted",
+      dbPoolExhausted: 1
+    });
+  });
+
+  it("fails a whole read whose timed-out checkout was swallowed, never sending what is left", async () => {
+    const { records, logger } = capture();
+    const response = await withHttpRequest(
+      "dossier",
+      async () => {
+        recordDatabasePoolExhaustion();
+        recordDatabasePoolExhaustion();
+        // A tolerant step fell back, so the read would otherwise succeed.
+        return Response.json({ partial: true });
+      },
+      logger,
+      undefined,
+      { wholeRead: true }
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await errorCode(response)).toBe("upstream_unavailable");
+    expect(records[0]).toMatchObject({
+      status: 503,
+      errorCode: "db_pool_exhausted",
+      dbPoolExhausted: 2
+    });
+  });
+
+  it("still counts a swallowed timeout on a request that is not a whole read", async () => {
+    const { records, logger } = capture();
+    const response = await withHttpRequest(
+      "dossier_recent_searches",
+      async () => {
+        recordDatabasePoolExhaustion();
+        return Response.json({ items: [] });
+      },
+      logger
+    );
+    expect(response.status).toBe(200);
+    expect(records[0]).toMatchObject({ status: 200, dbPoolExhausted: 1 });
+    expect(records[0]).not.toHaveProperty("errorCode");
+  });
+
+  it("leaves the counter off a request that never waited out the pool", async () => {
+    const { records, logger } = capture();
+    await withHttpRequest(
+      "dossier",
+      async () => Response.json({}),
+      logger,
+      undefined,
+      {
+        wholeRead: true
+      }
+    );
+    expect(records[0]).not.toHaveProperty("dbPoolExhausted");
+  });
 });
 
 it("logs the explicit name and registered code of a renamed constructor", async () => {

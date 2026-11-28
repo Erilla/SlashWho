@@ -7,6 +7,16 @@ export type {
   RosterProfileResolutionRepository
 } from "./roster-profile-resolutions";
 export { StaleFingerprintDeliveryError } from "./fingerprint-delivery-error";
+export {
+  DatabasePoolExhaustedError,
+  createExhaustionAwarePool,
+  isDatabasePoolExhausted
+} from "./pool-exhaustion";
+export {
+  QUEUE_POOL_MAX,
+  WEB_POOL_MAX,
+  WORKER_POOL_MAX
+} from "./connection-budget";
 export { createPostgresRepositories } from "./postgres-repositories";
 export type { GroupRead, GroupReadRepository } from "./group-reads";
 export type { CharacterGroupMerge } from "./repositories";

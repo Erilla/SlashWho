@@ -87,6 +87,28 @@ export function recordThrottle(
 }
 
 /**
+ * The request-record field counting checkouts that timed out because every
+ * database client was in use. Exported so the web logger's allowlist is
+ * checked against it rather than against a copy.
+ */
+export const DB_POOL_EXHAUSTED_FIELD = "dbPoolExhausted";
+
+/**
+ * Counts a database pool acquisition timeout on the enclosing unit's scope.
+ * The pool is a process-wide singleton, like the upstream clients, so the
+ * unit it belongs to is recovered the same way. A no-op outside any unit.
+ */
+export function recordDatabasePoolExhaustion(): void {
+  slots.getStore()?.scope?.increment(DB_POOL_EXHAUSTED_FIELD);
+}
+
+/** How many acquisition timeouts `scope` has counted. */
+export function databasePoolExhaustions(scope: MeasurementScope): number {
+  const value = scope.totals()[DB_POOL_EXHAUSTED_FIELD];
+  return typeof value === "number" ? value : 0;
+}
+
+/**
  * The `upstream_throttle` log record for one throttled response, counting it
  * on the enclosing unit of work as a side effect. The line is kept alongside
  * the per-record counts because a throttle outside any unit would otherwise

@@ -1,6 +1,8 @@
 import type { CharacterKey } from "@slashwho/domain";
 import { PgBoss } from "pg-boss";
 
+import { QUEUE_POOL_MAX } from "./connection-budget";
+
 export const discoverCharacterQueueName = "discover-character";
 export const maintenanceCleanupQueueName = "maintenance-cleanup";
 export const fingerprintAdmissionQueueName = "fingerprint-admission";
@@ -233,6 +235,8 @@ export function createDiscoveryQueue(
 ): DiscoveryQueue {
   const boss = new PgBoss({
     connectionString: options.connectionString,
+    // Stated, not left to pg's default, so the connection budget counts it.
+    max: QUEUE_POOL_MAX,
     ...(options.applicationName
       ? { application_name: options.applicationName }
       : {})

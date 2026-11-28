@@ -3,6 +3,8 @@ import {
   BLIZZARD_FAST_CALL_MS,
   bindThrottleScope,
   createMeasurementScope,
+  databasePoolExhaustions,
+  DB_POOL_EXHAUSTED_FIELD,
   type CreateSearchResult,
   type MeasurementScope,
   type PublicReadAuthorizationResult
@@ -14,6 +16,7 @@ import {
   safeApiErrorSchema,
   type PublicErrorCode
 } from "@slashwho/contracts";
+import { isDatabasePoolExhausted } from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
 import { randomUUID, createHash } from "node:crypto";
 
@@ -215,7 +218,28 @@ export type HttpRequestOptions = Readonly<{
    * after the action, so a gate that cannot be read counts as off.
    */
   serverTiming?: () => boolean;
+  /**
+   * Whether the response is one read that must be whole or not sent (#819).
+   * Some reads behind a dossier tolerate their own failure (a tier-search
+   * listing falls back to none), so a pool checkout that timed out under one
+   * of them would otherwise come back as a 200 missing that part. With this
+   * set, any acquisition timeout the request counted fails the whole request.
+   */
+  wholeRead?: boolean;
 }>;
+
+/**
+ * Every database client was in use for the pool's whole acquisition timeout.
+ * Transient, like a lock timeout, so the caller is told to retry shortly; the
+ * closed code goes to the log, never the public body.
+ */
+const poolExhausted: ErrorFields = {
+  errorName: "DatabasePoolExhaustedError",
+  errorCode: "db_pool_exhausted"
+};
+function poolExhaustedResponse(): Response {
+  return apiError("upstream_unavailable", { retryAfterSeconds: 5 });
+}
 
 function serverTimingAllowed(options: HttpRequestOptions): boolean {
   try {
@@ -248,14 +272,32 @@ export async function withHttpRequest(
     });
   } catch (error) {
     failure = errorFields(error);
+    if (isDatabasePoolExhausted(error)) {
+      // A read shared with another request rejects here without this
+      // request's own checkout having timed out, so count it at least once.
+      if (databasePoolExhaustions(scope) === 0)
+        scope.increment(DB_POOL_EXHAUSTED_FIELD);
+      failure = poolExhausted;
+    }
     const lockTimedOut =
       error !== null &&
       typeof error === "object" &&
       "code" in error &&
       error.code === "55P03";
-    response = lockTimedOut
-      ? apiError("upstream_unavailable", { retryAfterSeconds: 5 })
-      : apiError("search_failed");
+    response =
+      failure === poolExhausted
+        ? poolExhaustedResponse()
+        : lockTimedOut
+          ? apiError("upstream_unavailable", { retryAfterSeconds: 5 })
+          : apiError("search_failed");
+  }
+  if (
+    failure === undefined &&
+    options.wholeRead === true &&
+    databasePoolExhaustions(scope) > 0
+  ) {
+    failure = poolExhausted;
+    response = poolExhaustedResponse();
   }
   // Every response this wraps is private to its caller, so one that names no
   // caching policy gets the safe one rather than whatever a proxy assumes.
@@ -304,6 +346,7 @@ export function withTimedHttpRequest(
   action: (scope: MeasurementScope, correlationId: string) => Promise<Response>
 ): Promise<Response> {
   return withHttpRequest(endpoint, action, webLogger, undefined, {
-    serverTiming: () => loadWebConfig().serverTimingEnabled === true
+    serverTiming: () => loadWebConfig().serverTimingEnabled === true,
+    wholeRead: true
   });
 }
