@@ -833,11 +833,10 @@ export function DossierGuildHistory({
                           onMouseEnter={() =>
                             showTooltip(lines, x - 8, cy + 12)
                           }
-                          role="img"
                           tabIndex={0}
                           // A skull with a Raider.IO log to give opens it
-                          // as a bar opens its guild: a tooltip is never
-                          // clickable (#926).
+                          // as a bar opens its guild, since a tooltip is
+                          // never clickable (#926); one without is an image.
                           {...(linkedKills(mark).length > 0
                             ? menuTrigger(
                                 `skull-${mark.date}`,
@@ -846,7 +845,7 @@ export function DossierGuildHistory({
                                 x + 6,
                                 cy + 12
                               )
-                            : {})}
+                            : { role: "img" })}
                         >
                           <SkullIcon x={x} y={cy} />
                         </g>
