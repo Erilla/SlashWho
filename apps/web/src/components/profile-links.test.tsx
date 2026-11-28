@@ -61,3 +61,32 @@ it("uses the same source icons for guild profiles", () => {
       .querySelector(".upstream-link-icon--warcraft-logs")
   ).toBeInTheDocument();
 });
+
+it("filters only the Warcraft Logs character link to the raid context", () => {
+  // The Voidspire (1307) / Imperator Averzian (2733) in the Journal catalogue.
+  render(
+    <CharacterProfileLinks
+      character={{
+        key: { region: "eu", realm: "silvermoon", name: "ryii" },
+        displayName: "Ryii"
+      }}
+      context={{ raidId: "1307", bossId: "2733", difficulty: "mythic" }}
+    />
+  );
+
+  expect(
+    screen.getByRole("link", {
+      name: "View Ryii on Warcraft Logs (opens in a new tab)"
+    })
+  ).toHaveAttribute(
+    "href",
+    "https://www.warcraftlogs.com/character/eu/silvermoon/ryii?zone=46&boss=3176&difficulty=5"
+  );
+  // Raider.IO filters a character only by a tier number no generated source
+  // carries, so its link stays the profile.
+  expect(
+    screen.getByRole("link", {
+      name: "View Ryii on Raider.IO (opens in a new tab)"
+    })
+  ).toHaveAttribute("href", "https://raider.io/characters/eu/silvermoon/ryii");
+});

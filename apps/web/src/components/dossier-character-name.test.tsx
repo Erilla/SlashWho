@@ -275,6 +275,30 @@ it("renders keyed character lists as individually styled names", () => {
   expect(names[1]).toHaveClass("dossier-character-name--priest");
 });
 
+// Outside a raid section, names carry no raid context, and their profile links
+// must stay byte-for-byte the bare profiles (#925).
+it("keeps bare profile links when no raid context is given", () => {
+  render(
+    <DossierCharacterProvider characters={[mage]}>
+      <DossierCharacterNames characters={[mage.key]} />
+    </DossierCharacterProvider>
+  );
+
+  expect(
+    screen.getByRole("link", {
+      name: "View Ryii on Warcraft Logs (opens in a new tab)"
+    })
+  ).toHaveAttribute(
+    "href",
+    "https://www.warcraftlogs.com/character/eu/silvermoon/ryii"
+  );
+  expect(
+    screen.getByRole("link", {
+      name: "View Ryii on Raider.IO (opens in a new tab)"
+    })
+  ).toHaveAttribute("href", "https://raider.io/characters/eu/silvermoon/ryii");
+});
+
 const guilded: DossierCharacter = {
   ...mage,
   guild: { name: "Rancour", region: "eu", realm: "draenor" }
