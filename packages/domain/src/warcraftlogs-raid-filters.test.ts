@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  lookupRaidBossByName,
+  lookupRaidByName,
+  supportedRaidCatalogue
+} from "./raid-catalogue";
+import { warcraftLogsRaidFilter } from "./warcraftlogs-raid-filters";
+import snapshot from "./warcraftlogs-zones.generated.json";
+
+function boss(raidName: string, bossName: string) {
+  const encounter = lookupRaidBossByName(raidName, bossName);
+  if (!encounter) throw new Error(`${raidName} / ${bossName} not catalogued`);
+  return encounter;
+}
+
+function raidId(raidName: string): string {
+  const raid = lookupRaidByName(raidName);
+  if (!raid) throw new Error(`${raidName} not catalogued`);
+  return raid.raidId;
+}
+
+describe("warcraftLogsRaidFilter", () => {
+  // Pinned by name, from the Warcraft Logs character page selectors read on
+  // 2026-11-28: a structural check passes over transposed ids.
+  it.each([
+    ["The Voidspire", "Imperator Averzian", 46, 3176],
+    ["The Voidspire", "Vorasius", 46, 3177],
+    ["The Venomous Abyss", "Nek'zali the Soulcoiler", 53, 3470],
+    ["The Tidebound Grotto", "Nymrissa Wavecaller", 53, 3379],
+    ["Sporefall", "Rotmire", 50, 3159],
+    ["Manaforge Omega", "Plexus Sentinel", 44, 3129],
+    ["Liberation of Undermine", "Vexie and the Geargrinders", 42, 3009],
+    ["Nerub-ar Palace", "Ulgrax the Devourer", 38, 2902]
+  ])(
+    "places %s / %s in zone %i as encounter %i",
+    (raidName, bossName, zoneId, encounterId) => {
+      const encounter = boss(raidName, bossName);
+      expect(
+        warcraftLogsRaidFilter(encounter.raidId, encounter.bossId)
+      ).toEqual({ zoneId, encounterId });
+    }
+  );
+
+  it("gives a raid of its own zone a raid-only filter", () => {
+    expect(warcraftLogsRaidFilter(raidId("Nerub-ar Palace"))).toEqual({
+      zoneId: 38,
+      encounterId: null
+    });
+    expect(warcraftLogsRaidFilter(raidId("Sporefall"))).toEqual({
+      zoneId: 50,
+      encounterId: null
+    });
+  });
+
+  // Break caught: zone 46 shows The Voidspire, The Dreamrift and March on
+  // Quel'Danas together, and zone 53 is named after The Venomous Abyss but
+  // also holds two other raids. Neither is any one raid's view.
+  it("gives a raid in a shared zone no raid-only filter", () => {
+    expect(warcraftLogsRaidFilter(raidId("The Voidspire"))).toBeNull();
+    expect(warcraftLogsRaidFilter(raidId("The Venomous Abyss"))).toBeNull();
+    expect(warcraftLogsRaidFilter(raidId("The Tidebound Grotto"))).toBeNull();
+  });
+
+  // Warcraft Logs reports both Journal Grongs as one encounter, which the
+  // evidence join cannot place either: no filter rather than the wrong one.
+  it("leaves a boss the evidence join cannot place unmapped", () => {
+    const grong = boss("Battle of Dazar'alor", "Grong, the Revenant");
+    expect(warcraftLogsRaidFilter(grong.raidId, grong.bossId)).toBeNull();
+  });
+
+  it("refuses a boss outside the raid it is asked for", () => {
+    const averzian = boss("The Voidspire", "Imperator Averzian");
+    expect(
+      warcraftLogsRaidFilter(raidId("Nerub-ar Palace"), averzian.bossId)
+    ).toBeNull();
+  });
+
+  it("refuses an unknown raid or boss", () => {
+    expect(warcraftLogsRaidFilter("999999")).toBeNull();
+    expect(
+      warcraftLogsRaidFilter(raidId("Nerub-ar Palace"), "999999")
+    ).toBeNull();
+  });
+
+  // Not a census: a drifted snapshot or join would silently drop links, so a
+  // large fall in coverage should fail here and be looked at.
+  it("places nearly every catalogued boss", () => {
+    const encounters = supportedRaidCatalogue().flatMap((raid) =>
+      raid.encounters.map((encounter) =>
+        warcraftLogsRaidFilter(raid.raidId, encounter.bossId)
+      )
+    );
+    const placed = encounters.filter((filter) => filter !== null).length;
+    expect(placed / encounters.length).toBeGreaterThan(0.9);
+  });
+
+  it("never maps two bosses of one raid to the same encounter", () => {
+    for (const raid of supportedRaidCatalogue()) {
+      const ids = raid.encounters
+        .map((encounter) =>
+          warcraftLogsRaidFilter(raid.raidId, encounter.bossId)
+        )
+        .filter((filter) => filter !== null)
+        .map((filter) => `${filter.zoneId}:${filter.encounterId}`);
+      expect(new Set(ids).size, raid.raidName).toBe(ids.length);
+    }
+  });
+
+  it("comes from the generated Warcraft Logs zone snapshot", () => {
+    expect(snapshot.source).toBe("warcraftlogs-world-data-zones");
+  });
+});
