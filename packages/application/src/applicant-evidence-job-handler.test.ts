@@ -2241,16 +2241,22 @@ describe("applicant evidence job handler", () => {
       }>,
       closing: Readonly<{ limitPerHour?: number; spent: number }>,
       clock: { now: number },
-      elapsedMs: number
+      elapsedMs: number,
+      // Time the opening read itself takes, so a clock started after it
+      // instead of before shows up as a shorter elapsed time.
+      openingReadMs = 0
     ) {
       return {
         getRateLimit: vi
           .fn()
-          .mockResolvedValueOnce({
-            kind: "rate_limit",
-            limitPerHour: opening.limitPerHour ?? 18_000,
-            pointsSpentThisHour: opening.spent,
-            pointsResetInSeconds: opening.resetIn
+          .mockImplementationOnce(async () => {
+            clock.now += openingReadMs;
+            return {
+              kind: "rate_limit",
+              limitPerHour: opening.limitPerHour ?? 18_000,
+              pointsSpentThisHour: opening.spent,
+              pointsResetInSeconds: opening.resetIn
+            };
           })
           .mockImplementationOnce(async () => {
             clock.now += elapsedMs;
@@ -2354,6 +2360,68 @@ describe("applicant evidence job handler", () => {
         pointsResetInSecondsBefore: 600
       });
       expect(cost).toMatchObject({ pointsSpent: 2_500.5 });
+    });
+
+    // The margin's band: with R = 600 the window closes at 599 s, not 600 s.
+    // Break caught: a margin of 0, or -1 (a corrupt row a second late), keeps
+    // the delta at 599.5 s; `>` in place of `>=` keeps it at exactly 599 s.
+    it.each([
+      ["inside the margin", 599_500],
+      ["at exactly the window's end", 599_000]
+    ])(
+      "records a run that ended %s as unavailable",
+      async (_label, elapsedMs) => {
+        const clock = { now: 0 };
+        const { record, cost } = await runWith(
+          resetGateway(
+            { spent: 1_000, resetIn: 600 },
+            { spent: 3_500.5 },
+            clock,
+            elapsedMs
+          ),
+          clock
+        );
+
+        expect(record).toMatchObject({ pointsSpentByRun: null });
+        expect(cost).toMatchObject({ pointsSpent: null });
+      }
+    );
+
+    it("records a negative delta well inside the window as unavailable", async () => {
+      // Break caught: the elapsed check alone lets a negative spend through
+      // whenever it fires inside the window -- #888's own symptom.
+      const clock = { now: 0 };
+      const { record, cost } = await runWith(
+        resetGateway(
+          { spent: 1_000, resetIn: 3_000 },
+          { spent: 900 },
+          clock,
+          60_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({ pointsSpentByRun: null });
+      expect(cost).toMatchObject({ pointsSpent: null });
+    });
+
+    it("starts the clock before the opening read, not after it", async () => {
+      // Break caught: started after the opening response, the clock misses
+      // the 2 s the read took, sees 597.5 s against a 599 s window, and keeps
+      // a delta from an attempt that had run 599.5 s since it asked.
+      const clock = { now: 0 };
+      const { record } = await runWith(
+        resetGateway(
+          { spent: 1_000, resetIn: 600 },
+          { spent: 3_500.5 },
+          clock,
+          597_500,
+          2_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({ pointsSpentByRun: null });
     });
 
     it("keeps the spend of a run whose limit changed within the window", async () => {
