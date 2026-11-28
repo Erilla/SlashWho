@@ -1118,3 +1118,112 @@ it("draws the skull row alone when no guild has more than one raid night", () =>
     )[0]
   ).toBe("2021");
 });
+
+// Raider.IO's permalink for a logged encounter (#926); sanitised fixture ids.
+const midnightFallsLog =
+  "https://raider.io/raid-logged-encounters/tier-mn-1/700001";
+const linkedKillWith: NonNullable<ApplicantDossier["killedWith"]> = [
+  {
+    date: "2025-07-20",
+    kills: [
+      { ...killedWith[0]!.kills[0]!, logUrl: midnightFallsLog },
+      killedWith[0]!.kills[1]!
+    ]
+  }
+];
+
+it("links a skull to Raider.IO's log of a kill whose roster is shown", () => {
+  render(
+    <DossierGuildHistory
+      characters={characters}
+      guildHistory={guildHistory}
+      killedWith={linkedKillWith}
+      today="2026-09-26"
+    />
+  );
+  const skull = screen.getByRole("button", { name: /^Raider\.IO kills/ });
+  expect(skull).toHaveAttribute("tabindex", "0");
+  expect(skull).toHaveAttribute("aria-haspopup", "menu");
+  expect(skull).toHaveAttribute(
+    "aria-label",
+    "Raider.IO kills on 20 Jul 2025. Midnight Falls with Method: Ryii. Vaelgor & Ezzorak with SeriouslyCasual: Ryii, Ryun. The guild bars don't show this kill for these characters. Links to Raider.IO's log of Midnight Falls"
+  );
+  fireEvent.focus(skull);
+  const tooltip = document.querySelector(".dossier-guild-timeline-tooltip");
+  expect(tooltip?.textContent).toContain(
+    "Click for Raider.IO's log of Midnight Falls"
+  );
+  expect(
+    screen.getByText(/Click a skull for Raider\.IO's log/)
+  ).toBeInTheDocument();
+
+  fireEvent.click(skull);
+  const menu = screen.getByRole("menu", {
+    name: "Raider.IO logs for 20 Jul 2025"
+  });
+  // Only the kill with a link to give: the other has no item, never a
+  // broken one.
+  const [item, ...rest] = within(menu).getAllByRole("menuitem");
+  expect(rest).toEqual([]);
+  expect(item).toHaveAccessibleName(
+    "View Midnight Falls log on Raider.IO, killed with Method (opens in a new tab)"
+  );
+  expect(item).toHaveTextContent("View Midnight Falls log on Raider.IO");
+  expect(item).toHaveAttribute("href", midnightFallsLog);
+  expect(item).toHaveAttribute("target", "_blank");
+  expect(item).toHaveAttribute("rel", "noopener noreferrer");
+  expect(item).toHaveFocus();
+  fireEvent.keyDown(item!, { key: "Escape" });
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(skull).toHaveFocus();
+});
+
+it("links no skull whose kills have no log to give", () => {
+  // A private roster, a log not read or none, and a missing id all reach the
+  // page the same way: a kill with no logUrl.
+  render(
+    <DossierGuildHistory
+      characters={characters}
+      guildHistory={guildHistory}
+      killedWith={[
+        {
+          date: "2025-07-20",
+          kills: [
+            { ...killedWith[0]!.kills[0]!, log: "read" },
+            { ...killedWith[0]!.kills[1]!, log: "not_read" }
+          ]
+        }
+      ]}
+      today="2026-09-26"
+    />
+  );
+  const [skull] = skulls();
+  expect(skull).not.toHaveAttribute("aria-haspopup");
+  expect(skull!.getAttribute("aria-label")).not.toContain("Links to");
+  fireEvent.focus(skull!);
+  expect(
+    document.querySelector(".dossier-guild-timeline-tooltip")?.textContent
+  ).not.toContain("Click for");
+  fireEvent.click(skull!);
+  fireEvent.keyDown(skull!, { key: "Enter" });
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Click a skull/)).toBeNull();
+  expect(
+    document.querySelector('a[href*="raid-logged-encounters"]')
+  ).toBeNull();
+});
+
+it("drops a hidden character's kill's link with the kill", () => {
+  render(
+    <DossierGuildHistory
+      characters={characters}
+      filter={evidenceFilter(characters, new Set(["eu/silvermoon/ryii"]))}
+      guildHistory={guildHistory}
+      killedWith={linkedKillWith}
+      today="2026-09-26"
+    />
+  );
+  const [skull] = skulls();
+  expect(skull).not.toHaveAttribute("aria-haspopup");
+  expect(skull!.getAttribute("aria-label")).not.toContain("Midnight Falls");
+});

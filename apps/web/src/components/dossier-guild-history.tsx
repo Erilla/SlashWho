@@ -161,7 +161,25 @@ const KILLED_WITH_LOG: Readonly<Record<KilledWithKill["log"], string | null>> =
 const KILLED_WITH_NOTE =
   "The guild bars don't show this kill for these characters";
 
+// "A", "A and B", "A, B and C".
+function listed(names: readonly string[]): string {
+  return names.length < 2
+    ? (names[0] ?? "")
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`;
+}
+
+// The kills whose Raider.IO log can be opened (#926). The contract only
+// carries a link where the log was read and its roster can be shown.
+function linkedKills(mark: KilledWithMark): KilledWithKill[] {
+  return mark.kills.filter((kill) => kill.logUrl !== undefined);
+}
+
+function linkedBosses(mark: KilledWithMark): string {
+  return listed([...new Set(linkedKills(mark).map((kill) => kill.bossName))]);
+}
+
 function killedWithLabel(mark: KilledWithMark): string {
+  const linked = linkedKills(mark).length > 0;
   return [
     `Raider.IO ${mark.kills.length === 1 ? "kill" : "kills"} on ${formatDay(mark.date)}`,
     ...mark.kills.map((kill) =>
@@ -172,7 +190,8 @@ function killedWithLabel(mark: KilledWithMark): string {
         ...(KILLED_WITH_LOG[kill.log] ? [KILLED_WITH_LOG[kill.log]] : [])
       ].join(", ")
     ),
-    KILLED_WITH_NOTE
+    KILLED_WITH_NOTE,
+    ...(linked ? [`Links to Raider.IO's log of ${linkedBosses(mark)}`] : [])
   ].join(". ");
 }
 
@@ -186,7 +205,10 @@ function killedWithTooltipLines(mark: KilledWithMark): ReactNode[] {
         {KILLED_WITH_LOG[kill.log] ? ` (${KILLED_WITH_LOG[kill.log]})` : null}
       </>
     )),
-    KILLED_WITH_NOTE
+    KILLED_WITH_NOTE,
+    ...(linkedKills(mark).length > 0
+      ? [`Click for Raider.IO's log of ${linkedBosses(mark)}`]
+      : [])
   ];
 }
 
@@ -202,18 +224,67 @@ type Tooltip = Readonly<{
   focused: boolean;
 }>;
 
-/** The menu a bar or ring opens: its guild's pages upstream. */
-type GuildMenu = Readonly<{
-  guild: GuildTimelineBar["guild"];
-  /** Which bar or ring opened it, so a second click there closes it. */
-  id: string;
-  /** Where it is drawn, against what is scrolled into view. */
-  x: number;
-  /** Just below what opened it. */
-  y: number;
-  /** What opened it, which takes focus back when the menu closes. */
-  trigger: SVGGElement;
+type MenuLink = Readonly<{
+  key: string;
+  source: "raiderio" | "warcraft_logs";
+  text: string;
+  label: string;
+  href: string;
 }>;
+
+/** What a menu lists, and what it is called. */
+type MenuContent = Readonly<{ label: string; items: readonly MenuLink[] }>;
+
+/** A bar's or ring's menu: its guild's pages upstream. */
+function guildMenu(guild: GuildTimelineBar["guild"]): MenuContent {
+  return {
+    label: `Links for ${guild.name}`,
+    items: (
+      [
+        ["raiderio", "Raider.IO", raiderIoGuildUrl(guild)],
+        ["warcraft_logs", "Warcraft Logs", warcraftLogsGuildUrl(guild)]
+      ] as const
+    ).map(([source, site, href]) => ({
+      key: source,
+      source,
+      text: `View on ${site}`,
+      label: `View ${guild.name} on ${site} (opens in a new tab)`,
+      href
+    }))
+  };
+}
+
+/** A skull's menu: Raider.IO's log of each kill that has one to give (#926). */
+function killedWithMenu(mark: KilledWithMark): MenuContent {
+  return {
+    label: `Raider.IO logs for ${formatDay(mark.date)}`,
+    // The visible text leads the accessible name, so a spoken command
+    // naming what is on screen finds the link.
+    items: linkedKills(mark).map((kill, index) => {
+      const text = `View ${kill.bossName} log on Raider.IO`;
+      return {
+        key: `${index}`,
+        source: "raiderio" as const,
+        text,
+        label: `${text}${kill.guild ? `, killed with ${kill.guild.name}` : ""} (opens in a new tab)`,
+        href: kill.logUrl!
+      };
+    })
+  };
+}
+
+/** The menu a bar, ring or skull opens. */
+type TimelineMenu = MenuContent &
+  Readonly<{
+    /** Which bar, ring or skull opened it, so a second click there closes it. */
+    id: string;
+    /** Where it is drawn, against what is scrolled into view. */
+    x: number;
+    /** Just below what opened it. */
+    y: number;
+    /** What opened it, which takes focus back when the menu closes. */
+    trigger: SVGGElement;
+  }>;
 
 export function DossierGuildHistory({
   guildHistory,
@@ -230,12 +301,12 @@ export function DossierGuildHistory({
   const frameRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [tooltipBelow, setTooltipBelow] = useState(false);
-  const [menu, setMenuState] = useState<GuildMenu | null>(null);
+  const [menu, setMenuState] = useState<TimelineMenu | null>(null);
   // The open menu as of now, not as of the last render: closing it hands
   // focus back to its bar in the same handler, and the bar's focus tooltip
   // must already see it closed.
-  const openMenu = useRef<GuildMenu | null>(null);
-  const setMenu = (next: GuildMenu | null) => {
+  const openMenu = useRef<TimelineMenu | null>(null);
+  const setMenu = (next: TimelineMenu | null) => {
     openMenu.current = next;
     setMenuState(next);
   };
@@ -482,12 +553,12 @@ export function DossierGuildHistory({
     );
     setMenu(null);
   };
-  // What a bar or ring needs to open its guild's menu: a click, a right
-  // click, or Enter or Space. The menu opens at the pointer, kept to the
+  // What a bar, ring or linked skull needs to open its menu: a click, a
+  // right click, or Enter or Space. The menu opens at the pointer, kept to the
   // span from `from` to `to`; from the keyboard, at `from`.
   const menuTrigger = (
     id: string,
-    guild: GuildMenu["guild"],
+    content: MenuContent,
     from: number,
     to: number,
     y: number
@@ -500,7 +571,7 @@ export function DossierGuildHistory({
             (trigger.ownerSVGElement?.getBoundingClientRect().left ?? 0);
       setTooltip(null);
       setMenu({
-        guild,
+        ...content,
         id,
         x: place(Math.max(from, Math.min(pointer, to))),
         y,
@@ -541,6 +612,9 @@ export function DossierGuildHistory({
         on Raider.IO and Warcraft Logs.
         {marks.length > 0
           ? " A skull on the bottom row is a kill Raider.IO logged that the guild bars don't show for those characters: who they killed with, not guild membership."
+          : null}
+        {marks.some((mark) => linkedKills(mark).length > 0)
+          ? " Click a skull for Raider.IO's log of the kill, where it has one to show."
           : null}
       </p>
       {spans.length === 0 ? (
@@ -656,7 +730,7 @@ export function DossierGuildHistory({
                       tabIndex={0}
                       {...menuTrigger(
                         `bar-${id}`,
-                        bar.guild,
+                        guildMenu(bar.guild),
                         bar.x,
                         bar.x + bar.width,
                         y + BAR_HEIGHT + 4
@@ -712,7 +786,7 @@ export function DossierGuildHistory({
                       tabIndex={0}
                       {...menuTrigger(
                         `ring-${guildId}`,
-                        guild,
+                        guildMenu(guild),
                         x - 5,
                         x + 5,
                         cy + 12
@@ -761,6 +835,18 @@ export function DossierGuildHistory({
                           }
                           role="img"
                           tabIndex={0}
+                          // A skull with a Raider.IO log to give opens it
+                          // as a bar opens its guild: a tooltip is never
+                          // clickable (#926).
+                          {...(linkedKills(mark).length > 0
+                            ? menuTrigger(
+                                `skull-${mark.date}`,
+                                killedWithMenu(mark),
+                                x - 6,
+                                x + 6,
+                                cy + 12
+                              )
+                            : {})}
                         >
                           <SkullIcon x={x} y={cy} />
                         </g>
@@ -795,7 +881,7 @@ export function DossierGuildHistory({
           ) : null}
           {menu ? (
             <div
-              aria-label={`Links for ${menu.guild.name}`}
+              aria-label={menu.label}
               className="dossier-character-menu-items dossier-guild-timeline-menu"
               onKeyDown={(event) => {
                 if (event.key === "Escape" || event.key === "Tab") {
@@ -811,21 +897,12 @@ export function DossierGuildHistory({
               role="menu"
               style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
             >
-              {(
-                [
-                  ["raiderio", "Raider.IO", raiderIoGuildUrl(menu.guild)],
-                  [
-                    "warcraft_logs",
-                    "Warcraft Logs",
-                    warcraftLogsGuildUrl(menu.guild)
-                  ]
-                ] as const
-              ).map(([source, site, href]) => (
+              {menu.items.map((item) => (
                 <a
-                  aria-label={`View ${menu.guild.name} on ${site} (opens in a new tab)`}
+                  aria-label={item.label}
                   className="dossier-character-menu-item dossier-guild-timeline-menu-item"
-                  href={href}
-                  key={source}
+                  href={item.href}
+                  key={item.key}
                   // Enter on a link is a click with no pointer, detail 0,
                   // and returns focus to the bar as Escape does.
                   onClick={(event) => closeMenu(event.detail === 0)}
@@ -833,8 +910,8 @@ export function DossierGuildHistory({
                   role="menuitem"
                   target="_blank"
                 >
-                  <UpstreamIcon source={source} />
-                  View on {site}
+                  <UpstreamIcon source={item.source} />
+                  {item.text}
                 </a>
               ))}
             </div>
