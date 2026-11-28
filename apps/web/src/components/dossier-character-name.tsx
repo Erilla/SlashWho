@@ -14,7 +14,7 @@ import {
   useState
 } from "react";
 
-import { dossierPath } from "../lib/dossier-path";
+import { dossierPath, type RaidLinkContext } from "../lib/dossier-path";
 import { CharacterProfileLinks } from "./profile-links";
 
 type CharacterReference = DossierCharacter | CharacterKey;
@@ -359,8 +359,14 @@ export function DossierCharacterLabels({
 
 export function DossierCharacterNames({
   characters,
-  empty = "—"
-}: Readonly<{ characters: readonly CharacterKey[]; empty?: string }>) {
+  empty = "—",
+  linkContext
+}: Readonly<{
+  characters: readonly CharacterKey[];
+  empty?: string;
+  /** The raid and boss these names sit under, for their profile links. */
+  linkContext?: RaidLinkContext | undefined;
+}>) {
   const dossierCharacters = useContext(DossierCharactersContext);
   if (characters.length === 0) return <>{empty}</>;
 
@@ -378,6 +384,7 @@ export function DossierCharacterNames({
               displayName: resolveCharacter(character, dossierCharacters)
                 .displayName
             }}
+            context={linkContext}
           />
         </Fragment>
       ))}

@@ -11,6 +11,7 @@ import {
   type VisibleBoss
 } from "../lib/character-visibility";
 import { formatUtcDate } from "../lib/date-format";
+import type { RaidLinkContext } from "../lib/dossier-path";
 import { reportKey, sortWipes } from "../lib/dossier-wipes";
 import { BossArtwork } from "./boss-artwork";
 import { DossierCharacterNames } from "./dossier-character-name";
@@ -323,9 +324,11 @@ function StatusIcon({ state }: { state: "kill" | "wipe" | "no_logs" }) {
 }
 
 function WipeEvidenceList({
-  wipes
+  wipes,
+  linkContext
 }: {
   wipes: readonly WipeEvidence[] | undefined;
+  linkContext: RaidLinkContext;
 }) {
   return (
     <>
@@ -360,7 +363,10 @@ function WipeEvidenceList({
             <div>
               <dt>Characters present</dt>
               <dd>
-                <DossierCharacterNames characters={wipe.characters} />
+                <DossierCharacterNames
+                  characters={wipe.characters}
+                  linkContext={linkContext}
+                />
               </dd>
             </div>
           </dl>
@@ -463,7 +469,15 @@ function LazyDetails({
 
 const NO_PUBLIC_LOGS = "No public logs found";
 
-function KillEvidence({ boss, loading }: { boss: KillBoss; loading: boolean }) {
+function KillEvidence({
+  boss,
+  loading,
+  linkContext
+}: {
+  boss: KillBoss;
+  loading: boolean;
+  linkContext: RaidLinkContext;
+}) {
   const firstKills = [...(boss.firstKills ?? [boss.firstKill])].sort(
     (a, b) =>
       a.killedAt.localeCompare(b.killedAt) ||
@@ -504,7 +518,10 @@ function KillEvidence({ boss, loading }: { boss: KillBoss; loading: boolean }) {
           </h4>
           <p className="dossier-boss-first-kill">
             First kill: {formatUtcDate(firstKill.killedAt)} ·{" "}
-            <DossierCharacterNames characters={firstKill.characters} />
+            <DossierCharacterNames
+              characters={firstKill.characters}
+              linkContext={linkContext}
+            />
           </p>
           <p className="dossier-boss-rank">
             {firstKill.historicWorldRank === null
@@ -582,6 +599,7 @@ function KillEvidence({ boss, loading }: { boss: KillBoss; loading: boolean }) {
                       <dd>
                         <DossierCharacterNames
                           characters={evidence.characters}
+                          linkContext={linkContext}
                         />
                       </dd>
                     </div>
@@ -622,15 +640,26 @@ function KillEvidence({ boss, loading }: { boss: KillBoss; loading: boolean }) {
 }
 
 function BossEvidence({
+  raidId,
   boss,
   loading
 }: {
+  raidId: string;
   boss: VisibleBoss;
   loading: boolean;
 }) {
+  // Every raid section is Mythic evidence, so its profile links open the
+  // providers on this boss's Mythic view where they can (#925).
+  const linkContext: RaidLinkContext = {
+    raidId,
+    bossId: boss.bossId,
+    difficulty: "mythic"
+  };
   switch (boss.state) {
     case "kill":
-      return <KillEvidence boss={boss} loading={loading} />;
+      return (
+        <KillEvidence boss={boss} linkContext={linkContext} loading={loading} />
+      );
     case "wipe":
       return (
         <>
@@ -643,7 +672,10 @@ function BossEvidence({
               </h4>
               <p className="dossier-boss-first-kill">
                 Wipe found: {formatUtcDate(boss.wipe.attemptedAt)} ·{" "}
-                <DossierCharacterNames characters={boss.wipe.characters} />
+                <DossierCharacterNames
+                  characters={boss.wipe.characters}
+                  linkContext={linkContext}
+                />
               </p>
             </div>
           </div>
@@ -652,7 +684,10 @@ function BossEvidence({
               aria-label="Wipe evidence"
               className="dossier-evidence-list"
             >
-              <WipeEvidenceList wipes={sortWipes(boss.wipes ?? [boss.wipe])} />
+              <WipeEvidenceList
+                linkContext={linkContext}
+                wipes={sortWipes(boss.wipes ?? [boss.wipe])}
+              />
             </section>
           </LazyDetails>
         </>
@@ -820,7 +855,11 @@ export function DossierRaidList({
                       key={boss.bossId}
                       role="group"
                     >
-                      <BossEvidence boss={boss} loading={loading} />
+                      <BossEvidence
+                        boss={boss}
+                        loading={loading}
+                        raidId={raid.raidId}
+                      />
                     </article>
                   ))}
                 </div>

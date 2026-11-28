@@ -1,6 +1,7 @@
 import type { CharacterKey } from "@slashwho/contracts";
 
 import {
+  type RaidLinkContext,
   raiderIoCharacterUrl,
   raiderIoGuildUrl,
   warcraftLogsCharacterUrl,
@@ -19,9 +20,18 @@ type ProfileGuild = Readonly<{
   realm: string;
 }>;
 
+/**
+ * A character's provider profiles. Inside a raid section, `context` opens each
+ * provider already filtered to that raid and boss where the provider supports
+ * it; everywhere else it is left out and the links are the bare profiles.
+ */
 export function CharacterProfileLinks({
-  character
-}: Readonly<{ character: ProfileCharacter }>) {
+  character,
+  context
+}: Readonly<{
+  character: ProfileCharacter;
+  context?: RaidLinkContext | undefined;
+}>) {
   const { key, displayName } = character;
   return (
     <span className="profile-links">
@@ -31,7 +41,7 @@ export function CharacterProfileLinks({
         source="raiderio"
       />
       <UpstreamIconLink
-        href={warcraftLogsCharacterUrl(key)}
+        href={warcraftLogsCharacterUrl(key, context)}
         label={`View ${displayName} on Warcraft Logs`}
         source="warcraft_logs"
       />
@@ -39,6 +49,11 @@ export function CharacterProfileLinks({
   );
 }
 
+/**
+ * A guild's provider profiles. These take no raid context: neither provider's
+ * guild page honours a raid filter (#925), so a raid section's guild links are
+ * the bare profiles too.
+ */
 export function GuildProfileLinks({
   guild
 }: Readonly<{ guild: ProfileGuild }>) {
