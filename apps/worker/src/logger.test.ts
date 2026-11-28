@@ -339,6 +339,7 @@ describe("worker logger", () => {
         parseRequestCapUsed: 20,
         pointsLimitPerHour: null,
         pointsRemainingBefore: null,
+        pointsResetInSecondsBefore: null,
         pointsSpentByRun: null,
         pointsRemainingAfter: null,
         errorName: null,
