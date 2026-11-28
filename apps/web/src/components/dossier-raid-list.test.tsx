@@ -1922,7 +1922,9 @@ it("opens a raid section's character links on that boss's Mythic view", async ()
   ).toHaveAttribute("href", "https://raider.io/guilds/eu/draenor/Rancour");
 });
 
-it("scopes a wipe-only boss's character links too", () => {
+it("scopes a wipe-only boss's character links too", async () => {
+  const scoped =
+    "https://www.warcraftlogs.com/character/eu/silvermoon/ryii?zone=46&boss=3176&difficulty=5";
   renderWithDossierCharacters(
     <DossierRaidList
       raids={
@@ -1943,7 +1945,14 @@ it("scopes a wipe-only boss's character links too", () => {
                   attemptedAt: "2026-03-20T20:00:00.000Z",
                   reportUrl: "https://www.warcraftlogs.com/reports/wipe",
                   characters: [ryii]
-                }
+                },
+                wipes: [
+                  {
+                    attemptedAt: "2026-03-20T20:00:00.000Z",
+                    reportUrl: "https://www.warcraftlogs.com/reports/wipe",
+                    characters: [ryii]
+                  }
+                ]
               }
             ]
           }
@@ -1956,10 +1965,15 @@ it("scopes a wipe-only boss's character links too", () => {
     within(screen.getByText(/^Wipe found:/)).getByRole("link", {
       name: "View Ryii on Warcraft Logs (opens in a new tab)"
     })
-  ).toHaveAttribute(
-    "href",
-    "https://www.warcraftlogs.com/character/eu/silvermoon/ryii?zone=46&boss=3176&difficulty=5"
-  );
+  ).toHaveAttribute("href", scoped);
+
+  await userEvent.setup().click(screen.getByText("View wipe evidence"));
+  expect(
+    within(screen.getByRole("region", { name: "Wipe evidence" })).getByRole(
+      "link",
+      { name: "View Ryii on Warcraft Logs (opens in a new tab)" }
+    )
+  ).toHaveAttribute("href", scoped);
 });
 
 // Break caught: a raid the generated snapshot cannot place must not get a
