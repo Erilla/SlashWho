@@ -2226,6 +2226,228 @@ describe("applicant evidence job handler", () => {
       pointsRemainingAfter: 16_049.25
     });
   });
+
+  describe("spend across the hourly reset (#888)", () => {
+    // `pointsSpentThisHour` drops to the new hour's spend at the reset, so a
+    // delta taken across it is the new hour's spend minus the old one's: a
+    // negative number, or a positive one smaller than what the run spent.
+    // Remaining is `limitPerHour - pointsSpentThisHour`, so the old
+    // remaining-before/after residual moves with it and never flagged either.
+    function resetGateway(
+      opening: Readonly<{
+        limitPerHour?: number;
+        spent: number;
+        resetIn: number;
+      }>,
+      closing: Readonly<{ limitPerHour?: number; spent: number }>,
+      clock: { now: number },
+      elapsedMs: number,
+      // Time the opening read itself takes, so a clock started after it
+      // instead of before shows up as a shorter elapsed time.
+      openingReadMs = 0
+    ) {
+      return {
+        getRateLimit: vi
+          .fn()
+          .mockImplementationOnce(async () => {
+            clock.now += openingReadMs;
+            return {
+              kind: "rate_limit",
+              limitPerHour: opening.limitPerHour ?? 18_000,
+              pointsSpentThisHour: opening.spent,
+              pointsResetInSeconds: opening.resetIn
+            };
+          })
+          .mockImplementationOnce(async () => {
+            clock.now += elapsedMs;
+            return {
+              kind: "rate_limit",
+              limitPerHour: closing.limitPerHour ?? 18_000,
+              pointsSpentThisHour: closing.spent,
+              pointsResetInSeconds: 3_600
+            };
+          }),
+        getFirstKillReports: vi.fn(async () => ({
+          kind: "evidence" as const,
+          parsedFightUrls: [],
+          troubledRaidIds: { parses: [], tierBests: [] },
+          kills: [],
+          wipes: [],
+          tierBests: []
+        }))
+      } as unknown as Pick<
+        WarcraftLogsGateway,
+        "getFirstKillReports" | "getRateLimit"
+      >;
+    }
+
+    async function runWith(
+      warcraftLogs: ReturnType<typeof resetGateway>,
+      clock: { now: number }
+    ) {
+      const evidence = store();
+      const infos: Array<Record<string, unknown>> = [];
+      const handler = handlerFor({
+        evidence,
+        warcraftLogs,
+        monotonic: () => clock.now,
+        logger: { info: (value) => infos.push(value) }
+      });
+      await handler.execute(run.id);
+      return { record: infos.at(-1), cost: evidence.costs.at(-1) };
+    }
+
+    it("records a run that crossed the reset as unavailable, not negative", async () => {
+      // Break caught: 7 rows on test totalled -52,047 points in a week, and
+      // fed the reserve, cap and retry-ceiling decisions as clean spend.
+      const clock = { now: 0 };
+      const { record, cost } = await runWith(
+        resetGateway(
+          { spent: 15_000, resetIn: 600 },
+          { spent: 200 },
+          clock,
+          601_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({
+        pointsSpentByRun: null,
+        pointsResetInSecondsBefore: 600,
+        pointsRemainingBefore: 3_000,
+        pointsRemainingAfter: 17_800
+      });
+      expect(cost).toMatchObject({
+        pointsSpent: null,
+        pointsResetInSecondsBefore: 600
+      });
+    });
+
+    it("records an understated positive spend across the reset as unavailable", async () => {
+      // Break caught: a positive delta across the reset looks clean, and is
+      // only the part of the run's spend that fell after the reset.
+      const clock = { now: 0 };
+      const { record, cost } = await runWith(
+        resetGateway(
+          { spent: 100, resetIn: 600 },
+          { spent: 500 },
+          clock,
+          700_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({ pointsSpentByRun: null });
+      expect(cost).toMatchObject({ pointsSpent: null });
+    });
+
+    it("keeps the spend of a run that finished just inside the window", async () => {
+      // Break caught: nulling every long run would throw away the expensive
+      // samples the reserve is set from.
+      const clock = { now: 0 };
+      const { record, cost } = await runWith(
+        resetGateway(
+          { spent: 1_000, resetIn: 600 },
+          { spent: 3_500.5 },
+          clock,
+          598_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({
+        pointsSpentByRun: 2_500.5,
+        pointsResetInSecondsBefore: 600
+      });
+      expect(cost).toMatchObject({ pointsSpent: 2_500.5 });
+    });
+
+    // The margin's band: with R = 600 the window closes at 599 s, not 600 s.
+    // Break caught: a margin of 0, or -1 (a corrupt row a second late), keeps
+    // the delta at 599.5 s; `>` in place of `>=` keeps it at exactly 599 s.
+    it.each([
+      ["inside the margin", 599_500],
+      ["at exactly the window's end", 599_000]
+    ])(
+      "records a run that ended %s as unavailable",
+      async (_label, elapsedMs) => {
+        const clock = { now: 0 };
+        const { record, cost } = await runWith(
+          resetGateway(
+            { spent: 1_000, resetIn: 600 },
+            { spent: 3_500.5 },
+            clock,
+            elapsedMs
+          ),
+          clock
+        );
+
+        expect(record).toMatchObject({ pointsSpentByRun: null });
+        expect(cost).toMatchObject({ pointsSpent: null });
+      }
+    );
+
+    it("records a negative delta well inside the window as unavailable", async () => {
+      // Break caught: the elapsed check alone lets a negative spend through
+      // whenever it fires inside the window -- #888's own symptom.
+      const clock = { now: 0 };
+      const { record, cost } = await runWith(
+        resetGateway(
+          { spent: 1_000, resetIn: 3_000 },
+          { spent: 900 },
+          clock,
+          60_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({ pointsSpentByRun: null });
+      expect(cost).toMatchObject({ pointsSpent: null });
+    });
+
+    it("starts the clock before the opening read, not after it", async () => {
+      // Break caught: started after the opening response, the clock misses
+      // the 2 s the read took, sees 597.5 s against a 599 s window, and keeps
+      // a delta from an attempt that had run 599.5 s since it asked.
+      const clock = { now: 0 };
+      const { record } = await runWith(
+        resetGateway(
+          { spent: 1_000, resetIn: 600 },
+          { spent: 3_500.5 },
+          clock,
+          597_500,
+          2_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({ pointsSpentByRun: null });
+    });
+
+    it("keeps the spend of a run whose limit changed within the window", async () => {
+      // A limit change moves `points_remaining_*` but not the spent counter,
+      // so the delta is still the run's spend; `window_moved` is what flags
+      // the row for the reserve query.
+      const clock = { now: 0 };
+      const { record, cost } = await runWith(
+        resetGateway(
+          { limitPerHour: 18_000, spent: 1_000, resetIn: 3_000 },
+          { limitPerHour: 3_600, spent: 1_400 },
+          clock,
+          60_000
+        ),
+        clock
+      );
+
+      expect(record).toMatchObject({
+        pointsSpentByRun: 400,
+        pointsRemainingBefore: 17_000,
+        pointsRemainingAfter: 2_200
+      });
+      expect(cost).toMatchObject({ pointsSpent: 400 });
+    });
+  });
+
   describe("retry policy", () => {
     // #292: one run, five attempts, the same throw each time, ~8,600 Warcraft
     // Logs points spent and nothing published. These are the tests that keep
@@ -3213,6 +3435,8 @@ describe("applicant evidence job handler", () => {
             pointsLimitPerHour: 18_000,
             pointsRemainingBefore: 16_999.75,
             pointsRemainingAfter: 16_049.25,
+            // The opening reading's countdown, which the reset check reads.
+            pointsResetInSecondsBefore: 949,
             // The cap the run was given, not the configured 500: since #320
             // the scan scales to the reported allowance.
             requestCapUsed: 300,

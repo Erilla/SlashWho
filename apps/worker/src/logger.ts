@@ -62,6 +62,7 @@ const allowlist = new Set([
   "parseRequestCapUsed",
   "pointsLimitPerHour",
   "pointsRemainingBefore",
+  "pointsResetInSecondsBefore",
   "pointsSpentByRun",
   "pointsRemainingAfter",
   "retryDecision",

@@ -56,6 +56,7 @@ import {
   belowReserve,
   evidenceRunBudget,
   parseOnlyRequestCap,
+  pointsSpentWithinWindow,
   remainingPoints
 } from "./evidence-run-budget";
 import {
@@ -734,6 +735,12 @@ type EvidenceJobRecord = {
   parseRequestCapUsed: number;
   pointsLimitPerHour: number | null;
   pointsRemainingBefore: number | null;
+  /**
+   * The opening reading's countdown to the hourly reset. A run whose elapsed
+   * time reaches it has no spend reading (#888), and this is what lets a
+   * query tell that null from an allowance that could not be read.
+   */
+  pointsResetInSecondsBefore: number | null;
   pointsSpentByRun: number | null;
   pointsRemainingAfter: number | null;
   errorName: string | null;
@@ -757,6 +764,13 @@ type AttemptState = {
   /** The store wrapped in the attempt's measurement scope. */
   readonly evidence: ApplicantEvidenceStore;
   readonly record: EvidenceJobRecord;
+  /** The attempt's clock, the same one its duration is measured on. */
+  readonly monotonic: () => number;
+  /**
+   * When the opening allowance read was sent, so the closing read can tell
+   * whether the hourly window may have reset in between (#888).
+   */
+  openingReadAt?: number;
   /**
    * Set once the run is claimed, and the sole gate on announcing: a run this
    * execution never owned is neither started nor finished.
@@ -863,6 +877,7 @@ export function createApplicantEvidenceJobHandler(
       parseRequestCapUsed: options.parseRequestCap,
       pointsLimitPerHour: null,
       pointsRemainingBefore: null,
+      pointsResetInSecondsBefore: null,
       pointsSpentByRun: null,
       pointsRemainingAfter: null,
       // Present on every record so the shape does not change with the
@@ -1001,6 +1016,10 @@ export function createApplicantEvidenceJobHandler(
     }>
   > {
     const { context, evidence, record } = state;
+    // Before the request, not after: the countdown is relative to when
+    // upstream answered, and an earlier start only overstates the elapsed
+    // time, which errs towards an unmeasured row rather than a corrupt one.
+    state.openingReadAt = state.monotonic();
     const combined = gateway.getRateLimitWithIdentity
       ? await gateway.getRateLimitWithIdentity(run.key, context.signal)
       : undefined;
@@ -1012,6 +1031,7 @@ export function createApplicantEvidenceJobHandler(
     }
     record.pointsLimitPerHour = budgetBefore.limitPerHour;
     record.pointsRemainingBefore = remainingPoints(budgetBefore);
+    record.pointsResetInSecondsBefore = budgetBefore.pointsResetInSeconds;
     if (!belowReserve(budgetBefore, options.pointsReserve)) {
       return { openingBudget: budgetBefore, identity };
     }
@@ -1056,10 +1076,14 @@ export function createApplicantEvidenceJobHandler(
         const budgetAfter = await gateway.getRateLimit(context.signal);
         if (budgetAfter.kind === "rate_limit") {
           record.pointsRemainingAfter = remainingPoints(budgetAfter);
-          if (openingBudget) {
-            record.pointsSpentByRun =
-              budgetAfter.pointsSpentThisHour -
-              openingBudget.pointsSpentThisHour;
+          if (openingBudget && state.openingReadAt !== undefined) {
+            // Null, not the delta, once the hourly window may have reset:
+            // the delta is then negative or understated (#888).
+            record.pointsSpentByRun = pointsSpentWithinWindow(
+              openingBudget,
+              budgetAfter,
+              state.monotonic() - state.openingReadAt
+            );
           }
         }
       });
@@ -1258,6 +1282,7 @@ export function createApplicantEvidenceJobHandler(
           pointsLimitPerHour: record.pointsLimitPerHour,
           pointsRemainingBefore: record.pointsRemainingBefore,
           pointsRemainingAfter: record.pointsRemainingAfter,
+          pointsResetInSecondsBefore: record.pointsResetInSecondsBefore,
           requestCapUsed: record.requestCapUsed,
           parseRequestCapUsed: record.parseRequestCapUsed,
           mode: tierSearchRaidId === undefined ? "full" : "tier_search",
@@ -1373,6 +1398,7 @@ export function createApplicantEvidenceJobHandler(
         scope,
         evidence,
         record,
+        monotonic,
         tierSearchStarved: false,
         collectionBegan: false,
         credentials: "own"
@@ -2115,8 +2141,8 @@ export function createApplicantEvidenceJobHandler(
 
         // What the run actually cost. This is the measurement that replaces the
         // guessed reserve with evidence, so it is sampled even when the run was
-        // limited. A negative `pointsSpentByRun` means the hourly window reset
-        // mid-run; it is logged as observed rather than clamped away.
+        // limited. A run that crossed the hourly reset records null, never a
+        // negative or understated delta (#888).
         // Never at the cost of the collection it is measuring. This is an extra
         // round trip standing between a finished scan and its publish, and the
         // gateway rethrows the abort reason -- a graceful shutdown landing in

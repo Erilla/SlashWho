@@ -12,6 +12,44 @@ export function remainingPoints(budget: WarcraftLogsRateLimit): number {
 }
 
 /**
+ * Upstream reports `pointsResetIn` as whole seconds, and nothing says whether
+ * it rounds down or up. Treating a run as crossed one second early costs one
+ * unmeasured row; treating it as clean one second late records a corrupt one.
+ */
+export const POINTS_RESET_MARGIN_SECONDS = 1;
+
+/**
+ * What a run spent between two readings of the allowance, or null when the
+ * readings cannot say (#888).
+ *
+ * `pointsSpentThisHour` restarts at the hourly reset, so a delta taken across
+ * it is the new hour's spend minus the old one's: negative, or positive and
+ * understated, and nothing in the two readings alone tells which. Remaining is
+ * derived from the same counter, so comparing remaining before and after moves
+ * with it and cannot catch it either. Only time can: once the elapsed time
+ * reaches the opening reading's reset countdown, the window may have turned
+ * over, and the delta is not this run's spend.
+ *
+ * `elapsedMs` must span at least the two readings. A clock started before the
+ * opening request and stopped after the closing response only overstates it,
+ * which errs towards null.
+ *
+ * A negative delta inside the window is impossible by the arithmetic above,
+ * so it is unavailable too rather than a spend no run ever had.
+ */
+export function pointsSpentWithinWindow(
+  opening: WarcraftLogsRateLimit,
+  closing: WarcraftLogsRateLimit,
+  elapsedMs: number
+): number | null {
+  const windowMs =
+    (opening.pointsResetInSeconds - POINTS_RESET_MARGIN_SECONDS) * 1000;
+  if (!(elapsedMs < windowMs)) return null;
+  const spent = closing.pointsSpentThisHour - opening.pointsSpentThisHour;
+  return spent < 0 ? null : spent;
+}
+
+/**
  * The configured reserve is sized for the worker's own allowance, but a run may
  * carry a visitor's credentials, and their account's limit is its own -- 3600
  * by default against the worker's 18000. Applied flat, a worker-sized reserve
