@@ -7,11 +7,13 @@
 
 /**
  * `max_connections` on Railway's PostgreSQL (the postgres-ssl:18 template),
- * read on test on 2026-11-28. PostgreSQL's own default, which the template
- * does not change.
+ * read on the **test** environment on 2026-11-28; it is PostgreSQL's own
+ * default. Production's value has not been read. It runs the same template,
+ * but until someone reads it (`SHOW max_connections;`, read-only), this
+ * budget passing is evidence about test, not production.
  */
 export const POSTGRES_MAX_CONNECTIONS = 100;
-/** `superuser_reserved_connections` on the same server, read the same day. */
+/** `superuser_reserved_connections` on test, read the same day; production unread. */
 export const POSTGRES_SUPERUSER_RESERVED_CONNECTIONS = 3;
 
 /**
@@ -19,7 +21,10 @@ export const POSTGRES_SUPERUSER_RESERVED_CONNECTIONS = 3;
  * 14-character dossier or a group page asks for more clients than this at
  * once; the rest queue for at most the web's acquisition timeout. Gather was
  * 52 ms p50 for 14 characters on test (#819), so a short queue costs little,
- * and the budget below is what a larger pool would break.
+ * and the budget below is what a larger pool would break. One per web
+ * process: the proxy shares the routes' container through the web's
+ * `sharedContainerSlot`, so its separate copy of `container.ts` opens no
+ * second pool or queue.
  */
 export const WEB_POOL_MAX = 12;
 /** The worker's pool. pg's default of 10, now stated so the budget sees it. */
@@ -33,7 +38,13 @@ export const WORKER_POOL_MAX = 10;
 export const QUEUE_POOL_MAX = 10;
 /** `cli-migrate`'s pre-deploy run checks out one client for its advisory lock. */
 export const MIGRATION_CONNECTIONS = 1;
-/** Left for operators: `railway ssh` checks and `psql` sessions. */
+/**
+ * Left for operators: `railway ssh` checks and `psql` sessions. The ops
+ * scripts under `scripts/` each open a default pg pool (max 10), and
+ * `ops:rebuild` and `ops:backfill-uploader-provenance` a pg-boss queue too.
+ * They fit only because they are run one at a time and hold a client or two;
+ * the headroom assumes that, it does not guarantee it.
+ */
 export const OPERATOR_CONNECTIONS = 5;
 /**
  * Live instances of one service while Railway deploys it. Both services run

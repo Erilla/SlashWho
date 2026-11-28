@@ -9,8 +9,12 @@ import { expect, it, vi } from "vitest";
 
 import {
   createWebContainer,
+  createWebPool,
+  defaultWebContainerDependencies,
+  sharedContainerSlot,
   WEB_POOL_CONNECTION_TIMEOUT_MS,
-  webPoolConfig
+  webPoolConfig,
+  type WebContainer
 } from "./container";
 import { createContainerProvider } from "./container";
 import {
@@ -35,6 +39,43 @@ it("bounds the web pool by the connection budget and its checkout wait", () => {
     connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
   });
   expect(WEB_POOL_CONNECTION_TIMEOUT_MS).toBe(5_000);
+});
+
+it("builds the default pool as the web pool that reports timed-out checkouts", async () => {
+  // Break caught: a default that builds a plain or unreporting pool leaves
+  // the whole-read guard dead in production while every test passes.
+  expect(defaultWebContainerDependencies.createPool).toBe(createWebPool);
+  const pool = createWebPool("postgres://db");
+  expect(pool.options).toMatchObject({
+    max: WEB_POOL_MAX,
+    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+  });
+  await pool.end();
+});
+
+it("shares one container between every copy of this module in the process", async () => {
+  // Break caught: Next bundles proxy.ts with its own copy of container.ts,
+  // so a module-level singleton gave the web a second pool, pg-boss queue
+  // and migration run the connection budget never counted (#819).
+  const target = {};
+  expect(sharedContainerSlot(target)).toBe(sharedContainerSlot(target));
+  expect(sharedContainerSlot(globalThis)).toBe(sharedContainerSlot());
+
+  const container = { marker: "first" } as unknown as WebContainer;
+  const slot = sharedContainerSlot();
+  const previous = slot.promise;
+  slot.promise = Promise.resolve(container);
+  try {
+    vi.resetModules();
+    const first = await import("./container");
+    vi.resetModules();
+    const second = await import("./container");
+    expect(first.getContainer).not.toBe(second.getContainer);
+    await expect(first.getContainer()).resolves.toBe(container);
+    await expect(second.getContainer()).resolves.toBe(container);
+  } finally {
+    slot.promise = previous;
+  }
 });
 
 it("migrates and initializes the durable queue before serving searches", async () => {

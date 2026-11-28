@@ -20,12 +20,16 @@ const queueFakes = vi.hoisted(() => {
     }),
     getDb: vi.fn(() => db),
     db,
-    workers
+    workers,
+    constructed: [] as unknown[]
   };
 });
 
 vi.mock("pg-boss", () => ({
   PgBoss: class {
+    constructor(options: unknown) {
+      queueFakes.constructed.push(options);
+    }
     start = queueFakes.start;
     stop = queueFakes.stop;
     createQueue = queueFakes.createQueue;
@@ -671,5 +675,26 @@ describe("applicant sheet tick queue", () => {
     expect(worker).toHaveLength(1);
     await worker[0]?.handler([]);
     expect(ticks).toEqual(["tick"]);
+  });
+});
+
+describe("discovery queue pool size (#819)", () => {
+  it("builds pg-boss with the budgeted pool max, not pg's default", async () => {
+    // Break caught: dropping `max` falls back to pg's 10, which matches the
+    // budget only by coincidence, so a later budget change would go unseen.
+    const { createDiscoveryQueue } = await import("./queue");
+    const { QUEUE_POOL_MAX } = await import("./connection-budget");
+    queueFakes.constructed.length = 0;
+    createDiscoveryQueue({
+      connectionString: "postgres://db",
+      applicationName: "slashwho-worker"
+    });
+    expect(queueFakes.constructed).toEqual([
+      {
+        connectionString: "postgres://db",
+        max: QUEUE_POOL_MAX,
+        application_name: "slashwho-worker"
+      }
+    ]);
   });
 });

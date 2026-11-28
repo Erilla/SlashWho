@@ -10,11 +10,19 @@ import {
   vi
 } from "vitest";
 
+const logged = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock("../../apps/web/src/server/logger", () => ({
-  webLogger: { info() {} }
+  webLogger: { info: (record: Record<string, unknown>) => logged.push(record) }
 }));
 
-import { withHttpRequest } from "../../apps/web/src/server/http";
+import {
+  createWebPool,
+  WEB_POOL_CONNECTION_TIMEOUT_MS
+} from "../../apps/web/src/server/container";
+import {
+  withHttpRequest,
+  withTimedHttpRequest
+} from "../../apps/web/src/server/http";
 import {
   applicationConfigSchema,
   createApplicantDossierService,
@@ -24,7 +32,8 @@ import {
 } from "../../packages/application/src";
 import {
   createExhaustionAwarePool,
-  runMigrations
+  runMigrations,
+  WEB_POOL_MAX
 } from "../../packages/database/src";
 import { startPostgres } from "./postgres";
 import {
@@ -208,4 +217,40 @@ describe("web dossier reads on an exhausted pool (#819)", () => {
     expect(records[0]).not.toHaveProperty("dbPoolExhausted");
     await settled();
   });
+
+  it(
+    "fails a dossier-route read whole when the web pool's own timed-out checkout was swallowed",
+    async () => {
+      // Break caught: the guard against partial 200s rests on the web pool
+      // counting its own timeouts on the request, and on the dossier route
+      // opting in. Here the read swallows its failed checkout, so only those
+      // two can turn its 200 into a 503 (#819).
+      const web = createWebPool(
+        (admin.options as { connectionString: string }).connectionString
+      );
+      const held: PoolClient[] = [];
+      try {
+        for (let index = 0; index < WEB_POOL_MAX; index++)
+          held.push(await web.connect());
+        logged.length = 0;
+        const response = await withTimedHttpRequest("dossier", async () => {
+          await web.query("SELECT 1").catch(() => undefined);
+          return Response.json({ partial: true });
+        });
+        expect(response.status).toBe(503);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(logged).toHaveLength(1);
+        expect(logged[0]).toMatchObject({
+          endpoint: "dossier",
+          status: 503,
+          errorCode: "db_pool_exhausted",
+          dbPoolExhausted: 1
+        });
+      } finally {
+        for (const client of held) client.release();
+        await web.end();
+      }
+    },
+    WEB_POOL_CONNECTION_TIMEOUT_MS + 15_000
+  );
 });
