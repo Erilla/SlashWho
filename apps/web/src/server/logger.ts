@@ -88,6 +88,9 @@ const allowlist = new Set([
   "cacheShared",
   "cacheFailures",
   "cacheCapacity",
+  // Database checkouts that timed out with every client in use (#819). A
+  // count; pinned to `DB_POOL_EXHAUSTED_FIELD` by the logger test.
+  "dbPoolExhausted",
   // Static collection-gate outcome; never a character identifier or query.
   "reason"
 ]);

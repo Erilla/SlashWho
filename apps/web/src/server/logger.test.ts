@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { throttleFields } from "@slashwho/application";
+import { DB_POOL_EXHAUSTED_FIELD, throttleFields } from "@slashwho/application";
 import { createDossierGateways } from "../../../../packages/application/src/dossier-gateways";
 import { withHttpRequest } from "./http";
 import { expect, it } from "vitest";
@@ -89,8 +89,15 @@ const expectedPerformanceFields = [
   "cacheMisses",
   "cacheShared",
   "cacheFailures",
-  "cacheCapacity"
+  "cacheCapacity",
+  "dbPoolExhausted"
 ];
+
+it("allowlists the pool exhaustion counter under the name the request scope counts", () => {
+  // Break caught: an unlisted field is dropped without a word, so a renamed
+  // counter would leave production records reporting it as unmeasured.
+  expect(allowedFields.has(DB_POOL_EXHAUSTED_FIELD)).toBe(true);
+});
 
 it("serializes closed rankings failures on http_request without lookup or response data", async () => {
   const output = new PassThrough();

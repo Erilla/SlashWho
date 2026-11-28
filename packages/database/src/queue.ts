@@ -1,6 +1,8 @@
 import type { CharacterKey } from "@slashwho/domain";
 import { PgBoss } from "pg-boss";
 
+import { QUEUE_POOL_MAX } from "./connection-budget";
+
 export const discoverCharacterQueueName = "discover-character";
 export const maintenanceCleanupQueueName = "maintenance-cleanup";
 export const fingerprintAdmissionQueueName = "fingerprint-admission";
@@ -131,6 +133,22 @@ export type CreateDiscoveryQueueOptions = {
   applicationName?: string | undefined;
 };
 
+/**
+ * What the queue's pg-boss is built with. Its pool `max` is stated, not left
+ * to pg's default, so the connection budget counts what actually runs.
+ */
+export function discoveryQueueBossOptions(
+  options: CreateDiscoveryQueueOptions
+): { connectionString: string; max: number; application_name?: string } {
+  return {
+    connectionString: options.connectionString,
+    max: QUEUE_POOL_MAX,
+    ...(options.applicationName
+      ? { application_name: options.applicationName }
+      : {})
+  };
+}
+
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -231,12 +249,7 @@ export async function updateActiveRetryDelay(
 export function createDiscoveryQueue(
   options: CreateDiscoveryQueueOptions
 ): DiscoveryQueue {
-  const boss = new PgBoss({
-    connectionString: options.connectionString,
-    ...(options.applicationName
-      ? { application_name: options.applicationName }
-      : {})
-  });
+  const boss = new PgBoss(discoveryQueueBossOptions(options));
   const inFlight = new Set<Promise<void>>();
   /**
    * Aborted by `stop`, so a shutdown can end work it cannot wait out. Every

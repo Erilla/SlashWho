@@ -32,6 +32,7 @@ import {
   discoverCharacterQueueName,
   fingerprintAdmissionQueueName,
   runMigrations,
+  WORKER_POOL_MAX,
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
@@ -47,7 +48,7 @@ import {
   createWarcraftLogsClient,
   type WarcraftLogsGateway
 } from "@slashwho/warcraftlogs";
-import { Pool } from "pg";
+import { Pool, type PoolConfig } from "pg";
 import { notifyGroupMerges } from "@slashwho/application";
 
 import { createApplicantSheetClient } from "./applicant-sheet";
@@ -437,13 +438,30 @@ export function createAccountWarcraftLogsResolver(
   };
 }
 
+/**
+ * The worker's pool settings. `max` is sized in `@slashwho/database`'s
+ * connection budget. The acquisition timeout (since #451) stays: without it a
+ * job whose checkout never comes back would hold its pg-boss slot and
+ * heartbeat until the job expired, where a timed-out checkout fails the
+ * attempt and pg-boss retries it. It stays an untyped pg error: the worker
+ * has no response to shape, and its retry handling already sees this one.
+ * Ten seconds rather than the web's five because no reader is waiting.
+ */
+export function workerPoolConfig(
+  connectionString: string,
+  applicationName: string | undefined
+): PoolConfig {
+  return {
+    connectionString,
+    application_name: applicationName,
+    max: WORKER_POOL_MAX,
+    connectionTimeoutMillis: 10_000
+  };
+}
+
 const defaultDependencies: WorkerRuntimeDependencies = {
   createPool: (connectionString, applicationName) =>
-    new Pool({
-      connectionString,
-      application_name: applicationName,
-      connectionTimeoutMillis: 10_000
-    }),
+    new Pool(workerPoolConfig(connectionString, applicationName)),
   runMigrations: (pool) => runMigrations(pool as Pool),
   createRepositories: (pool) => createPostgresRepositories(pool as Pool),
   createQueue: (connectionString, applicationName) =>

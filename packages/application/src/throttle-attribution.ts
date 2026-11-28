@@ -44,7 +44,19 @@ export const throttleFields: readonly string[] = Object.values(
  */
 type Slot = { readonly unit: ThrottleUnit; scope: MeasurementScope | null };
 
-const slots = new AsyncLocalStorage<Slot>();
+const slotsKey = Symbol.for("slashwho.measurement.attribution");
+
+/**
+ * One store per process, not per copy of this module. Next bundles the proxy
+ * and the routes as separate layers, each with its own copy, while the
+ * container (and so the upstream clients and the database pool) is shared
+ * between them. A per-copy store would leave a client built by one layer
+ * reading a store that the other layer's requests never open, so throttles
+ * and pool timeouts would go uncounted (#819).
+ */
+const slots: AsyncLocalStorage<Slot> = ((
+  globalThis as Record<symbol, AsyncLocalStorage<Slot> | undefined>
+)[slotsKey] ??= new AsyncLocalStorage<Slot>());
 
 /**
  * Runs `work` as `unit`: any upstream throttle it encounters names the unit
@@ -84,6 +96,28 @@ export function recordThrottle(
     slot.scope?.observeMax(`${prefix}RetryAfterMaxMs`, retryAfterMs);
   }
   return slot.unit;
+}
+
+/**
+ * The request-record field counting checkouts that timed out because every
+ * database client was in use. Exported so the web logger's allowlist is
+ * checked against it rather than against a copy.
+ */
+export const DB_POOL_EXHAUSTED_FIELD = "dbPoolExhausted";
+
+/**
+ * Counts a database pool acquisition timeout on the enclosing unit's scope.
+ * The pool is a process-wide singleton, like the upstream clients, so the
+ * unit it belongs to is recovered the same way. A no-op outside any unit.
+ */
+export function recordDatabasePoolExhaustion(): void {
+  slots.getStore()?.scope?.increment(DB_POOL_EXHAUSTED_FIELD);
+}
+
+/** How many acquisition timeouts `scope` has counted. */
+export function databasePoolExhaustions(scope: MeasurementScope): number {
+  const value = scope.totals()[DB_POOL_EXHAUSTED_FIELD];
+  return typeof value === "number" ? value : 0;
 }
 
 /**

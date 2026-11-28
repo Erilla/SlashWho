@@ -134,6 +134,9 @@ export type { MeasurementScope, MeasurementScopeOptions } from "./measurement";
 export {
   attributeThrottlesTo,
   bindThrottleScope,
+  DB_POOL_EXHAUSTED_FIELD,
+  databasePoolExhaustions,
+  recordDatabasePoolExhaustion,
   throttleFields,
   throttleReporter,
   upstreamThrottleRecord

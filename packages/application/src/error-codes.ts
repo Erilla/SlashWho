@@ -67,6 +67,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "character_terminal_tier_time_invalid",
   "concurrency_limit_invalid",
   "database_url_required",
+  "db_pool_exhausted",
   "discovery_queue_enqueue_not_created",
   "discovery_queue_not_ready",
   "discovery_queue_stop_timeout",

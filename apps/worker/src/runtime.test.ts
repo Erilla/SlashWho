@@ -12,7 +12,10 @@ import type {
   DiscoveryJobHandlerOptions,
   EvidenceRunNotifier
 } from "@slashwho/application";
-import { DiscoveryQueueStopTimeoutError } from "@slashwho/database";
+import {
+  DiscoveryQueueStopTimeoutError,
+  WORKER_POOL_MAX
+} from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
 import type {
   CharacterConnectionRepository,
@@ -45,7 +48,8 @@ import {
   createFingerprintIntegration,
   createRaiderIoGateway,
   createWorkerRuntime,
-  createAccountWarcraftLogsResolver
+  createAccountWarcraftLogsResolver,
+  workerPoolConfig
 } from "./runtime";
 
 // The applicant watcher builds its Sheet client itself rather than taking it
@@ -4287,3 +4291,14 @@ it.each([
     }
   }
 );
+
+it("sizes the worker pool from the connection budget and keeps its checkout wait", () => {
+  // Break caught: a pool sized apart from the budget, or a lost timeout that
+  // leaves a job holding its slot on a checkout that never comes back.
+  expect(workerPoolConfig("postgres://db", "slashwho-worker")).toEqual({
+    connectionString: "postgres://db",
+    application_name: "slashwho-worker",
+    max: WORKER_POOL_MAX,
+    connectionTimeoutMillis: 10_000
+  });
+});

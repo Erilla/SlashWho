@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createMeasurementScope, type MeasurementScope } from "./measurement";
 import {
@@ -179,5 +179,29 @@ describe("throttleReporter", () => {
     });
 
     expect(scope.totals()).toEqual({ raiderIoThrottles: 1 });
+  });
+});
+
+describe("attribution across copies of this module (#819)", () => {
+  it("counts on a scope bound through another copy, as the proxy and routes share one container", async () => {
+    // Break caught: a per-copy store left a pool or client built by the
+    // proxy's copy reading a store the routes' requests never open.
+    vi.resetModules();
+    const routes = await import("./throttle-attribution");
+    vi.resetModules();
+    const proxy = await import("./throttle-attribution");
+    expect(routes.recordDatabasePoolExhaustion).not.toBe(
+      proxy.recordDatabasePoolExhaustion
+    );
+    const scope = createMeasurementScope(() => 0);
+    await routes.attributeThrottlesTo({ correlationId: "c1" }, async () => {
+      routes.bindThrottleScope(scope);
+      proxy.recordDatabasePoolExhaustion();
+      proxy.recordThrottle("raiderio", 1_000);
+    });
+    expect(scope.totals()).toMatchObject({
+      dbPoolExhausted: 1,
+      raiderIoThrottles: 1
+    });
   });
 });

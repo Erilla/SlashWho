@@ -3,6 +3,7 @@ import {
   createApplicantDossierService,
   createBotDossierService,
   createSearchService,
+  recordDatabasePoolExhaustion,
   throttleReporter,
   type ApplicantDossierService,
   type ApplicationConfig,
@@ -11,7 +12,9 @@ import {
 } from "@slashwho/application";
 import {
   createDiscoveryQueue,
+  createExhaustionAwarePool,
   createPostgresRepositories,
+  WEB_POOL_MAX,
   runMigrations,
   type DiscoveryQueue,
   type Repositories
@@ -26,7 +29,7 @@ import {
   createWarcraftLogsClient,
   type WarcraftLogsGateway
 } from "@slashwho/warcraftlogs";
-import { Pool } from "pg";
+import type { Pool, PoolConfig } from "pg";
 import { createAccountTokens } from "./account-tokens";
 import { createAccountCredentials } from "./account-credentials";
 
@@ -46,6 +49,29 @@ type WebPool = {
   query(text: string): Promise<unknown>;
   end(): Promise<void>;
 };
+
+/**
+ * How long a request waits for a database client before its read fails whole
+ * with `db_pool_exhausted` (#819). pg's default of 0 waits forever, so a burst
+ * of large dossiers would queue every later request behind them with no
+ * bound. Five seconds is two orders of magnitude above a 14-character
+ * gather (52 ms p50 on test), so it trips on real saturation, not on a slow
+ * read.
+ */
+export const WEB_POOL_CONNECTION_TIMEOUT_MS = 5_000;
+
+/**
+ * The web pool's settings. `max` is sized in `@slashwho/database`'s
+ * connection budget, against the PostgreSQL connection limit the web shares
+ * with the worker and both pg-boss queues, through a deployment overlap.
+ */
+export function webPoolConfig(connectionString: string): PoolConfig {
+  return {
+    connectionString,
+    max: WEB_POOL_MAX,
+    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+  };
+}
 
 export type WebContainer = Readonly<{
   searches: SearchService;
@@ -123,8 +149,20 @@ export type WebContainerDependencies = Readonly<{
   }): ApplicantDossierService;
 }>;
 
-const defaultDependencies: WebContainerDependencies = {
-  createPool: (connectionString) => new Pool({ connectionString }),
+/**
+ * The web's pool: bounded by `webPoolConfig`, and reporting each timed-out
+ * checkout to the request it belongs to, which is what lets a whole read fail
+ * on a timeout a tolerant step swallowed.
+ */
+export function createWebPool(connectionString: string): Pool {
+  return createExhaustionAwarePool(
+    webPoolConfig(connectionString),
+    recordDatabasePoolExhaustion
+  );
+}
+
+export const defaultWebContainerDependencies: WebContainerDependencies = {
+  createPool: createWebPool,
   runMigrations: (pool) => runMigrations(pool as Pool),
   createRepositories: (pool) => createPostgresRepositories(pool as Pool),
   createQueue: (connectionString) => createDiscoveryQueue({ connectionString }),
@@ -136,7 +174,7 @@ const defaultDependencies: WebContainerDependencies = {
 
 export async function createWebContainer(
   config: WebConfig,
-  dependencies: WebContainerDependencies = defaultDependencies
+  dependencies: WebContainerDependencies = defaultWebContainerDependencies
 ): Promise<WebContainer> {
   const pool = dependencies.createPool(config.databaseUrl);
   let queue: DiscoveryQueue | undefined;
@@ -256,19 +294,43 @@ export async function createWebContainer(
   }
 }
 
+/** Where a provider keeps the one container it builds. */
+export type ContainerSlot = { promise?: Promise<WebContainer> | undefined };
+
 export function createContainerProvider(
-  factory: () => Promise<WebContainer>
+  factory: () => Promise<WebContainer>,
+  slot: ContainerSlot = {}
 ): () => Promise<WebContainer> {
-  let promise: Promise<WebContainer> | undefined;
   return () => {
-    promise ??= factory().catch((error: unknown) => {
-      promise = undefined;
+    slot.promise ??= factory().catch((error: unknown) => {
+      slot.promise = undefined;
       throw error;
     });
-    return promise;
+    return slot.promise;
   };
 }
 
-export const getContainer = createContainerProvider(() =>
-  createWebContainer(loadWebConfig())
+const sharedContainerKey = Symbol.for("slashwho.web.container");
+
+/**
+ * The process-wide slot for the web's container. Next bundles the proxy
+ * (`proxy.ts`) in its own layer, with its own copy of this module, and loads
+ * it with a plain `require` in the same process. A module-level singleton
+ * would give that copy a second container: a second pool and pg-boss queue,
+ * which the connection budget does not count, and a second migration run.
+ * Keyed on `globalThis` through `Symbol.for`, every copy shares one (#819).
+ *
+ * In `next dev` the slot also outlives a hot reload, so the container built
+ * before an edit to its wiring keeps serving until the dev server restarts.
+ */
+export function sharedContainerSlot(
+  target: object = globalThis
+): ContainerSlot {
+  const holder = target as Record<symbol, ContainerSlot | undefined>;
+  return (holder[sharedContainerKey] ??= {});
+}
+
+export const getContainer = createContainerProvider(
+  () => createWebContainer(loadWebConfig()),
+  sharedContainerSlot()
 );
