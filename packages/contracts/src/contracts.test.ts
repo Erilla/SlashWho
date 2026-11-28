@@ -754,3 +754,38 @@ it("carries a first kill's roster, or the reason there is none, and never a Raid
   expect(accepts(withoutVantus)).toBe(false);
   expect(accepts({ ...roster, vantusCount: -1 })).toBe(false);
 });
+
+it("carries a Raider.IO log link on a killed-with kill, and only Raider.IO's (#926)", () => {
+  const withLog = (logUrl?: string) =>
+    applicantDossierSchema.safeParse({
+      ...validDossier,
+      killedWith: [
+        {
+          date: "2026-07-20",
+          kills: [
+            {
+              raidName: "March on Quel'Danas",
+              bossName: "Midnight Falls",
+              killedAt: "2026-07-20T17:25:57.000Z",
+              guild: null,
+              characters: [applicantCharacter],
+              loggedNights: [],
+              log: "read",
+              ...(logUrl === undefined ? {} : { logUrl })
+            }
+          ]
+        }
+      ]
+    }).success;
+  expect(withLog()).toBe(true);
+  expect(
+    withLog("https://raider.io/raid-logged-encounters/tier-mn-1/700001")
+  ).toBe(true);
+  expect(
+    withLog("https://example.com/raid-logged-encounters/tier-mn-1/700001")
+  ).toBe(false);
+  expect(
+    withLog("http://raider.io/raid-logged-encounters/tier-mn-1/700001")
+  ).toBe(false);
+  expect(withLog("javascript:alert(1)")).toBe(false);
+});

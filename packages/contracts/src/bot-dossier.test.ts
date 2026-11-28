@@ -107,6 +107,14 @@ describe("bot client v1 fixture", () => {
         ]
       }).success
     ).toBe(false);
+    // Nor does the Raider.IO log link (#926) slip in on its own.
+    expect(
+      botDossierSummarySchema.safeParse({
+        ...response,
+        logUrl: "https://raider.io/raid-logged-encounters/tier-mn-1/700001"
+      }).success
+    ).toBe(false);
+    expect(JSON.stringify(fixture)).not.toContain("raid-logged-encounters");
   });
 });
 

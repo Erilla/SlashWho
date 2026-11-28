@@ -503,7 +503,14 @@ export const dossierKilledWithMarkSchema = z
                 })
                 .strict()
             ),
-            log: z.enum(["read", "not_read", "none"])
+            log: z.enum(["read", "not_read", "none"]),
+            /**
+             * Raider.IO's public page for its log of the kill (#926), only
+             * where that log was read and its roster can be shown.
+             */
+            logUrl: z
+              .url({ protocol: /^https$/, hostname: /^raider\.io$/ })
+              .optional()
           })
           .strict()
       )

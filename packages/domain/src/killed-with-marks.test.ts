@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CharacterKey } from "./character-key";
 import {
   collectKilledWithMarks,
+  raiderIoLoggedEncounterUrl,
   type KilledWithRaiderIoKill,
   type KilledWithWarcraftLogsKill
 } from "./killed-with-marks";
@@ -266,5 +267,105 @@ describe("collectKilledWithMarks", () => {
         ]
       )
     ).toEqual([]);
+  });
+});
+
+describe("Raider.IO log links (#926)", () => {
+  const shown = {
+    state: "available",
+    members: [{ name: "Someone" }]
+  } as const;
+  const read = (
+    loggedEncounterId: number | undefined,
+    roster: NonNullable<
+      Extract<
+        KilledWithRaiderIoKill["encounter"],
+        { state: "read" }
+      >["encounter"]["roster"]
+    > = shown
+  ): KilledWithRaiderIoKill["encounter"] => ({
+    state: "read",
+    ...(loggedEncounterId === undefined ? {} : { loggedEncounterId }),
+    encounter: { guild: method, roster }
+  });
+  const logUrl = (kill: KilledWithRaiderIoKill) =>
+    collectKilledWithMarks([], [kill])[0]!.kills[0]!.logUrl;
+
+  it("links a read log whose roster is shown to its Raider.IO page", () => {
+    expect(logUrl(raiderIo({ encounter: read(700_001) }))).toBe(
+      "https://raider.io/raid-logged-encounters/tier-mn-1/700001"
+    );
+  });
+
+  it("links no private roster, nor one left with nobody to name", () => {
+    expect(
+      logUrl(raiderIo({ encounter: read(700_001, { state: "private" }) }))
+    ).toBeUndefined();
+    expect(
+      logUrl(
+        raiderIo({
+          encounter: read(700_001, { state: "available", members: [] })
+        })
+      )
+    ).toBeUndefined();
+  });
+
+  it("links no log that is not read or does not exist", () => {
+    expect(
+      logUrl(raiderIo({ encounter: { state: "not_read" } }))
+    ).toBeUndefined();
+    expect(logUrl(raiderIo({ encounter: { state: "none" } }))).toBeUndefined();
+  });
+
+  it("links nothing without an id or a roster to judge", () => {
+    expect(logUrl(raiderIo({ encounter: read(undefined) }))).toBeUndefined();
+    expect(
+      logUrl(
+        raiderIo({
+          encounter: {
+            state: "read",
+            loggedEncounterId: 700_001,
+            encounter: { guild: method }
+          }
+        })
+      )
+    ).toBeUndefined();
+    expect(logUrl(raiderIo({ encounter: read(0) }))).toBeUndefined();
+  });
+
+  it("builds no URL from a slug or id Raider.IO could not have given", () => {
+    expect(raiderIoLoggedEncounterUrl("tier mn/1", 700_001)).toBeNull();
+    expect(raiderIoLoggedEncounterUrl("../tier-mn-1", 700_001)).toBeNull();
+    expect(raiderIoLoggedEncounterUrl("tier-mn-1", -1)).toBeNull();
+    expect(raiderIoLoggedEncounterUrl("tier-mn-1", 1.5)).toBeNull();
+    expect(
+      raiderIoLoggedEncounterUrl("sanctum-of-domination", 12_399_369)
+    ).toBe(
+      "https://raider.io/raid-logged-encounters/sanctum-of-domination/12399369"
+    );
+  });
+
+  it("links a shared kill to its earliest shown log, whatever the order", () => {
+    const kills = [
+      raiderIo({
+        killedAt: "2026-07-20T17:30:00.000Z",
+        encounter: read(700_003)
+      }),
+      raiderIo({
+        character: ryii,
+        encounter: read(700_002, { state: "private" })
+      }),
+      raiderIo({
+        character: { ...ryii, name: "other" },
+        killedAt: "2026-07-20T17:28:00.000Z",
+        encounter: read(700_004)
+      })
+    ];
+    const forward = collectKilledWithMarks([], kills);
+    expect(forward[0]!.kills).toHaveLength(1);
+    expect(forward[0]!.kills[0]!.logUrl).toBe(
+      "https://raider.io/raid-logged-encounters/tier-mn-1/700004"
+    );
+    expect(collectKilledWithMarks([], [...kills].reverse())).toEqual(forward);
   });
 });

@@ -64,7 +64,7 @@ function stored(
 }
 
 describe("dossierRaiderIoFirstKill", () => {
-  it("attributes a read kill to the character, keeps Raider.IO's counts, and drops every Raider.IO id", () => {
+  it("attributes a read kill to the character, keeps Raider.IO's counts and log id, and drops every raider's Raider.IO id", () => {
     const kill = dossierRaiderIoFirstKill(stored(), character);
     expect(kill).toEqual({
       character,
@@ -75,6 +75,7 @@ describe("dossierRaiderIoFirstKill", () => {
       historicWorldRank: null,
       encounter: {
         state: "read",
+        loggedEncounterId: 700_001,
         encounter: {
           pulledAt: "2026-07-20T17:17:29.977Z",
           defeatedAt: "2026-07-20T17:25:57.301Z",
@@ -101,8 +102,9 @@ describe("dossierRaiderIoFirstKill", () => {
         }
       }
     });
+    // The log's id names its public page (#926); a raider's id names nothing
+    // the dossier shows.
     expect(JSON.stringify(kill)).not.toContain("424242");
-    expect(JSON.stringify(kill)).not.toContain("700001");
   });
 
   it.each([

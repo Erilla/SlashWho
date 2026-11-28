@@ -43,7 +43,10 @@ export type {
   GuildTimelineOptions,
   GuildTimelineSpan
 } from "./guild-history";
-export { collectKilledWithMarks } from "./killed-with-marks";
+export {
+  collectKilledWithMarks,
+  raiderIoLoggedEncounterUrl
+} from "./killed-with-marks";
 export type {
   DossierKilledWithKill,
   DossierKilledWithLoggedNight,

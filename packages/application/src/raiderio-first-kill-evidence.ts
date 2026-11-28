@@ -45,7 +45,7 @@ function dossierEncounter(
     itemLevel: { ...encounter.itemLevel },
     deathCount: encounter.deathCount,
     vantusCount: encounter.vantusCount,
-    // Raider.IO's own ids stop here: the contract has no place for them.
+    // Raider.IO's raider ids stop here: the contract has no place for them.
     // Whether what is left can be shown is the domain's `isRosterShown`.
     roster:
       encounter.rosterState === "available"
@@ -83,7 +83,11 @@ export function dossierRaiderIoFirstKill(
       PERMANENTLY_UNREAD.has(kill.encounterLimitationCode ?? "")
         ? { state: "none" }
         : kill.encounterState === "read" && kill.encounter
-          ? { state: "read", encounter: dossierEncounter(kill.encounter) }
+          ? {
+              state: "read",
+              loggedEncounterId: kill.loggedEncounterId,
+              encounter: dossierEncounter(kill.encounter)
+            }
           : { state: "not_read" }
   };
 }

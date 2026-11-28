@@ -1,6 +1,7 @@
 import type { CharacterGuild, CharacterKey } from "./character-key";
 import { canonicalCharacterId } from "./deduplicate";
 import { guildIdentity } from "./guild-history";
+import { isRosterShown } from "./logged-encounter";
 import {
   lookupRaidEncounterByRaiderIoSlugs,
   lookupRaiderIoBoss,
@@ -17,7 +18,15 @@ export type KilledWithRaiderIoKill = Readonly<{
   encounter:
     | Readonly<{
         state: "read";
-        encounter: Readonly<{ guild: CharacterGuild | null }>;
+        /** Raider.IO's id for the log; without it the kill gets no link. */
+        loggedEncounterId?: number;
+        encounter: Readonly<{
+          guild: CharacterGuild | null;
+          /** Without a roster to judge, the kill gets no link. */
+          roster?:
+            | Readonly<{ state: "available"; members: readonly unknown[] }>
+            | Readonly<{ state: "private" }>;
+        }>;
       }>
     | Readonly<{ state: "not_read" }>
     | Readonly<{ state: "none" }>;
@@ -63,6 +72,12 @@ export type DossierKilledWithKill = Readonly<{
    */
   loggedNights: readonly DossierKilledWithLoggedNight[];
   log: "read" | "not_read" | "none";
+  /**
+   * Raider.IO's public page for its log of the kill (#926). Present only
+   * where that log was read and its roster can be shown: a private roster,
+   * or one left with nobody to name, is never linked.
+   */
+  logUrl?: string;
 }>;
 
 /**
@@ -75,6 +90,43 @@ export type DossierKilledWithMark = Readonly<{
   date: string;
   kills: readonly DossierKilledWithKill[];
 }>;
+
+const RAID_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Raider.IO's permalink for a logged encounter (#926), as its guild boss
+ * pages link each pull: `/raid-logged-encounters/{raid}/{id}`. Checked in a
+ * browser on 2026-11-28; see docs/research/2026-11-28-issue-926-raiderio-logged-encounter-page.md.
+ * Null for a slug or id that could not have come from Raider.IO.
+ */
+export function raiderIoLoggedEncounterUrl(
+  raidSlug: string,
+  loggedEncounterId: number
+): string | null {
+  if (
+    !RAID_SLUG.test(raidSlug) ||
+    !Number.isSafeInteger(loggedEncounterId) ||
+    loggedEncounterId <= 0
+  )
+    return null;
+  return `https://raider.io/raid-logged-encounters/${raidSlug}/${String(loggedEncounterId)}`;
+}
+
+type LogLink = Readonly<{ at: number; id: number; url: string }>;
+
+/** The link a kill lends its mark: only a read log whose roster is shown. */
+function logLink(kill: KilledWithRaiderIoKill, at: number): LogLink | null {
+  if (kill.encounter.state !== "read") return null;
+  const { loggedEncounterId: id, encounter } = kill.encounter;
+  if (
+    id === undefined ||
+    encounter.roster?.state !== "available" ||
+    !isRosterShown(true, encounter.roster.members)
+  )
+    return null;
+  const url = raiderIoLoggedEncounterUrl(kill.raidSlug, id);
+  return url === null ? null : { at, id, url };
+}
 
 function utcDay(timestamp: string): string | null {
   const at = Date.parse(timestamp);
@@ -104,6 +156,7 @@ type Entry = {
   characters: Map<string, CharacterKey>;
   loggedNights: Map<string, DossierKilledWithLoggedNight>;
   log: DossierKilledWithKill["log"];
+  link: LogLink | null;
 };
 
 function encounterKey(encounter: RaidCatalogueEncounter): string {
@@ -182,7 +235,8 @@ export function collectKilledWithMarks(
       guild: guild ? copyGuild(guild) : null,
       characters: new Map(),
       loggedNights: new Map(),
-      log: kill.encounter.state
+      log: kill.encounter.state,
+      link: null
     };
     if (at < entry.at) {
       entry.at = at;
@@ -190,6 +244,16 @@ export function collectKilledWithMarks(
     }
     if (LOG_RANK[kill.encounter.state] > LOG_RANK[entry.log])
       entry.log = kill.encounter.state;
+    // Characters sharing a kill may carry different logs of it; the
+    // earliest shown one is linked, so the order they arrive in never shows.
+    const link = logLink(kill, at);
+    if (
+      link &&
+      (!entry.link ||
+        link.at < entry.link.at ||
+        (link.at === entry.link.at && link.id < entry.link.id))
+    )
+      entry.link = link;
     const characterId = canonicalCharacterId(kill.character);
     // The first spelling seen is kept, so the output never depends on order
     // beyond which spelling arrived first.
@@ -237,7 +301,8 @@ export function collectKilledWithMarks(
               byCharacter(a.character, b.character) ||
               text(guildIdentity(a.guild), guildIdentity(b.guild))
           ),
-          log: kill.log
+          log: kill.log,
+          ...(kill.link ? { logUrl: kill.link.url } : {})
         }))
     }));
 }
