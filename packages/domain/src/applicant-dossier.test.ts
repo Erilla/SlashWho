@@ -1884,7 +1884,12 @@ describe("Raider.IO-logged first kills (#732)", () => {
       killedAt: "2026-07-20T17:25:57.301Z",
       guild: killGuild,
       historicWorldRank: null,
-      encounter: { state: "read", encounter: loggedEncounter },
+      encounter: {
+        state: "read",
+        loggedEncounterId: 700_001,
+        presenceChecked: true,
+        encounter: loggedEncounter
+      },
       ...overrides
     };
   }
@@ -1969,6 +1974,8 @@ describe("Raider.IO-logged first kills (#732)", () => {
         raiderIoKill({
           encounter: {
             state: "read",
+            loggedEncounterId: 700_001,
+            presenceChecked: true,
             encounter: { ...loggedEncounter, vantusCount: null }
           }
         })
@@ -1993,6 +2000,8 @@ describe("Raider.IO-logged first kills (#732)", () => {
         raiderIoKill({
           encounter: {
             state: "read",
+            loggedEncounterId: 700_001,
+            presenceChecked: true,
             encounter: {
               ...loggedEncounter,
               roster: {
@@ -2024,6 +2033,8 @@ describe("Raider.IO-logged first kills (#732)", () => {
         raiderIoKill({
           encounter: {
             state: "read",
+            loggedEncounterId: 700_001,
+            presenceChecked: true,
             encounter: {
               ...loggedEncounter,
               roster: {
@@ -2276,6 +2287,8 @@ describe("Raider.IO-logged first kills (#732)", () => {
           guild: null,
           encounter: {
             state: "read",
+            loggedEncounterId: 700_001,
+            presenceChecked: true,
             encounter: { ...loggedEncounter, guild: null }
           }
         })
@@ -2291,6 +2304,8 @@ describe("Raider.IO-logged first kills (#732)", () => {
       raiderIoKill({
         encounter: {
           state: "read",
+          loggedEncounterId: 700_001,
+          presenceChecked: true,
           encounter: { ...loggedEncounter, roster: { state: "private" } }
         }
       }),

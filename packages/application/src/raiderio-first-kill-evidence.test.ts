@@ -58,13 +58,14 @@ function stored(
     encounterLimitationCode: null,
     historicWorldRank: null,
     historicRankCheckedAt: "2026-09-28T12:00:00.000Z",
+    presenceChecked: true,
     encounter,
     ...overrides
   };
 }
 
 describe("dossierRaiderIoFirstKill", () => {
-  it("attributes a read kill to the character, keeps Raider.IO's counts, and drops every Raider.IO id", () => {
+  it("attributes a read kill to the character, keeps Raider.IO's counts and log id, and drops every raider's Raider.IO id", () => {
     const kill = dossierRaiderIoFirstKill(stored(), character);
     expect(kill).toEqual({
       character,
@@ -75,6 +76,8 @@ describe("dossierRaiderIoFirstKill", () => {
       historicWorldRank: null,
       encounter: {
         state: "read",
+        loggedEncounterId: 700_001,
+        presenceChecked: true,
         encounter: {
           pulledAt: "2026-07-20T17:17:29.977Z",
           defeatedAt: "2026-07-20T17:25:57.301Z",
@@ -101,9 +104,30 @@ describe("dossierRaiderIoFirstKill", () => {
         }
       }
     });
+    // The log's id names its public page (#926); a raider's id names nothing
+    // the dossier shows.
     expect(JSON.stringify(kill)).not.toContain("424242");
-    expect(JSON.stringify(kill)).not.toContain("700001");
   });
+
+  it.each([
+    ["was confirmed", true, true],
+    ["failed or was never made", false, false],
+    ["is absent from an older row", undefined, false]
+  ])(
+    "says whether the character's presence on the roster %s (#926)",
+    (_, presenceChecked, expected) => {
+      const row: StoredCharacterRaiderIoFirstKill = stored();
+      delete row.presenceChecked;
+      const kill = dossierRaiderIoFirstKill(
+        presenceChecked === undefined ? row : { ...row, presenceChecked },
+        character
+      );
+      expect(kill.encounter).toMatchObject({
+        state: "read",
+        presenceChecked: expected
+      });
+    }
+  );
 
   it.each([
     [
