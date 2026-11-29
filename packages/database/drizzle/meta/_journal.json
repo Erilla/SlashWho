@@ -533,6 +533,13 @@
       "when": 1792270800000,
       "tag": "0076_evidence_run_points_reset",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1792357200000,
+      "tag": "0077_character_groups_phase_3",
+      "breakpoints": true
     }
   ]
 }

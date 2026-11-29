@@ -63,4 +63,21 @@ describe("postWebhook", () => {
       failure: "network_or_timeout"
     });
   });
+
+  it("throws after logging when asked to, for an alert job that must retry (#903)", async () => {
+    const logger = { info: vi.fn() };
+    for (const fetch of [
+      vi.fn().mockResolvedValue(new Response(null, { status: 500 })),
+      vi.fn().mockRejectedValue(new TypeError("fetch failed"))
+    ]) {
+      await expect(
+        postWebhook(
+          "https://example.test/hook",
+          {},
+          { fetch, logger, failureRecord, throwOnFailure: true }
+        )
+      ).rejects.toMatchObject({ code: "webhook_delivery_failed" });
+    }
+    expect(logger.info).toHaveBeenCalledTimes(2);
+  });
 });

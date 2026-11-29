@@ -1025,11 +1025,11 @@ describe("character connections: observation writes", () => {
       const joined = await raiderIoWrite(rootRun, rootKey, altKey);
       expect(
         await connections().recomputeGroupsOf(joined.changedCharacterIds)
-      ).toEqual({ mergedGroups: 0 });
+      ).toEqual({ mergedGroups: 0, rejoins: 0 });
       const paired = await raiderIoWrite(eveRun, eKey, thirdKey);
       expect(
         await connections().recomputeGroupsOf(paired.changedCharacterIds)
-      ).toEqual({ mergedGroups: 0 });
+      ).toEqual({ mergedGroups: 0, rejoins: 0 });
 
       // {root, alt} and {eve, third} join through root's link to third.
       const bridged = await raiderIoWrite(rootRun, rootKey, thirdKey);
@@ -1356,8 +1356,8 @@ describe("character connections: observation writes", () => {
       // raw Raider.IO observation is re-derived fresh from the snapshot.
       await pool.query(
         `INSERT INTO character_connections
-           (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, observed_at)
-         VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'rejected', gen_random_uuid(), $1, now())`,
+           (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, rejected_character_id, observed_at)
+         VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'rejected', gen_random_uuid(), $1, $2, now())`,
         [rootId, altId]
       );
 

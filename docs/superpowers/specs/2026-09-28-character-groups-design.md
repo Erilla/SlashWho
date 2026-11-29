@@ -1389,6 +1389,92 @@ the manual-half filter and the fold-in's rejection filter stays.
 - **Expired links count again**, so groups they had split can rejoin until
   phase 3 is re-applied.
 
+### Phase 3 as built (#903)
+
+The Manager's plan review (2026-11-29) settled these points. Each departs
+from, or adds to, the text above.
+
+- **The P2 carve-out.** Migration 0077 adds three columns to existing
+  tables: `character_connections.rejected_character_id`,
+  `character_groups.links_valid_until` and
+  `applicant_source_applications.skipped_rejected_count`. The first two
+  tables are phase 1's own, not P2's protected list, and the third is
+  #813's. No existing row is rewritten.
+- **A rejection's subject.** Each `rejected` row records which end the
+  reviewer cut (`rejected_character_id`; a CHECK requires it on every
+  rejected row).
+  - Undo deletes whole actions whose subject is the character.
+  - The rejected list names subjects, never the far ends a cut was made
+    from.
+  - Without it, undoing X after an earlier cut of A that wrote A–X would
+    delete A's row too.
+- **One rejection rule.** `PAIR_NOT_REJECTED` covers both halves of
+  `COUNTING_LINKS_WITH_STRENGTH`, and every reader derives from that
+  fragment. The cut's direct links come from the same builder with expiry
+  dropped, and nothing else.
+- **The group-against-group check** has two rules.
+  - **A reviewer's web add** may link two characters already in one counting
+    component: the reviewer is looking at that group, and a link inside it
+    merges nothing.
+  - **A bot add and #813's link step** keep the strict rule, and refuse
+    whenever the two components hold a rejected pair, even inside one
+    component. Two characters can share a component with a rejected pair
+    only through a transient rejoin. A bot or applicant row never expires,
+    so linking then would make that rejoin permanent, with no reviewer
+    choosing it and no new alert.
+- **A cut with no direct link** to what the page reaches still writes (X, O).
+  That happens when X is on the page through the fold-in alone, for example
+  after a lost observation write. The fold-in's skip and the undo both need
+  that pair.
+- **The rebuild counts its own rejoins.** It bypasses `recomputeComponent`,
+  so it counts rejected pairs that are together after it and were apart
+  before, and the rebuild script prints the count.
+- **The cut's R and D.**
+  - **R** is what the page reaches over live counting links. It is walked to
+    closure on the edit's own connection under the groups lock, through
+    suppressed members.
+  - **D** is the cut character's direct links at any age.
+  - Once the rows are written, the edit re-walks from the page. If the cut
+    character is still reachable, it rolls back with a typed error.
+- **Web rejoins.** The web has no webhook, so a web or bot edit's rejoin
+  count goes to the worker in a `group-rejoin-notice` job, and the worker
+  sends the alert.
+  - This keeps "the worker raises the alert" without a stored state, and
+    without re-alerting.
+  - A recompute counts a rejoin as a transition: a rejected pair whose ends
+    were in different groups before it and share a part after it, whatever
+    the groups' sizes.
+- **The bot API.**
+  - Its stored reads keep the legacy subject list, filtered to the page's
+    members. A full move to the group read could hold `readStatus` at
+    "collecting" while members nobody opened have no evidence.
+  - Its adds check rejections before searching and again under the lock.
+  - Both ship in the commit a rollback keeps.
+- **`legacyResolveSubjects`** stays in this phase. It serves the bot's
+  filtered reads and the in-memory adapters' fallback. Its removal, with
+  the bot's full move to the group read, is a follow-up issue.
+- **The replay.**
+  - It explains a removal only by reach: `removed_rejected` when the
+    character is reachable from the page without the rejection rule and not
+    with it, and `removed_expired` likewise for expiry, unless it is the
+    observer's own far end.
+  - A split whose group's `links_valid_until` has passed is pending from
+    that time.
+  - A group never recomputed since the deploy, and split by an expired link,
+    is pending from the first phase 3 recompute the audit can see.
+- **The expiry budget.** The expiry step runs first in the hourly
+  maintenance, capped at 15 s of the 30 s budget. A test pins that cap at
+  no more than half the budget.
+- **Races, accepted.**
+  - An observation write takes no groups lock.
+  - #813's step checks and then writes on different connections.
+
+  Either can rejoin a character a concurrent cut separates. The rejoin
+  alert catches both afterwards.
+
+- **#719's bound.** Option D is not built, so the 28-day relationship test
+  falls to whichever of the two lands second, as above.
+
 ## Preserved behaviour
 
 These requirements hold through phases 1 and 2. Each has a check that fails

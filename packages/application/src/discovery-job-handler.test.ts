@@ -3443,7 +3443,7 @@ function recordingConnections() {
         };
       },
       async rebuild() {
-        return { observers: 0, links: 0, groups: 0 };
+        return { observers: 0, links: 0, groups: 0, rejoins: 0 };
       }
     }
   };

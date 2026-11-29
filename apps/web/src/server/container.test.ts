@@ -245,6 +245,12 @@ it("exposes a dossier service built from server-only gateway dependencies", asyn
     async addHistoricAlias() {
       return "added" as const;
     },
+    async rejectConnectedCharacter() {
+      return { kind: "missing" as const };
+    },
+    async undoConnectedCharacterRejection() {
+      return { kind: "missing" as const };
+    },
     async removeHistoricAlias() {
       return "removed" as const;
     },

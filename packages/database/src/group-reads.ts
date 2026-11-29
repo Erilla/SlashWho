@@ -2,19 +2,38 @@ import type { Pool } from "pg";
 import {
   canonicalCharacterId,
   familyOf,
+  rejectedPairKey,
   type CharacterKey,
   type GroupGraph,
   type GroupSweepState,
   type ObservationSource
 } from "@slashwho/domain";
-import { COUNTING_LINKS_WITH_STRENGTH } from "./counting-links";
+import {
+  COUNTING_LINKS_WITH_STRENGTH,
+  OBSERVED_NOT_EXPIRED,
+  PAIR_NOT_REJECTED
+} from "./counting-links";
 import { mapRun, type RunRow } from "./mappers";
 import type { DiscoveryRun, StoredSnapshot } from "./repositories";
 import { loadSnapshot } from "./snapshots";
 import { withConsistentRead, type Queryable } from "./sql";
 
+/**
+ * One row of a page's rejected list: a character "Not the same person" cut
+ * from this page, its Warcraft Logs aliases merged into one row (#903).
+ * A suppressed subject is never listed.
+ */
+export type GroupRejection = Readonly<{
+  characterIds: readonly string[];
+  keys: readonly CharacterKey[];
+  displayName: string;
+  raiderIoUrl: string;
+}>;
+
 export type GroupRead = Readonly<{
   groupId: string | null;
+  /** The characters rejected from this page, made from this page only. */
+  rejected: readonly GroupRejection[];
   storedMemberIds: readonly string[];
   graph: GroupGraph;
   ownSnapshot: StoredSnapshot | null;
@@ -73,11 +92,29 @@ export async function loadGroupRead(
     )
   ).rows[0]?.id;
   const ownSnapshot = ownId ? await loadSnapshot(client, ownId) : null;
+  // O's own expired links: their far ends stay on O's page, and only O's
+  // (#903). Loaded before every other query, so the far ends' characters,
+  // suppression and rows are read like any member's.
+  const expiredRows = await client.query<{
+    observer: string;
+    far_end: string;
+    source: ObservationSource;
+  }>(
+    `SELECT DISTINCT e.observed_from_character_id AS observer,
+      CASE WHEN e.character_low_id = e.observed_from_character_id THEN e.character_high_id ELSE e.character_low_id END AS far_end,
+      e.source
+    FROM character_connections e
+    WHERE e.kind = 'observed' AND NOT (${OBSERVED_NOT_EXPIRED("e.observed_at")})
+      AND ${PAIR_NOT_REJECTED("e.character_low_id", "e.character_high_id")}
+      AND e.observed_from_character_id = $1`,
+    [root.id]
+  );
   const ids = [
     ...new Set([
       root.id,
       ...storedMemberIds,
-      ...(ownSnapshot?.characters.map((c) => c.characterId) ?? [])
+      ...(ownSnapshot?.characters.map((c) => c.characterId) ?? []),
+      ...expiredRows.rows.map((row) => row.far_end)
     ])
   ];
   // Include resolved manual targets for the folded-in makers too.
@@ -135,6 +172,12 @@ export async function loadGroupRead(
     source: ObservationSource | null;
   }>(
     `SELECT * FROM (${COUNTING_LINKS_WITH_STRENGTH}) links WHERE a = ANY($1::uuid[]) AND b = ANY($1::uuid[])`,
+    [ids]
+  );
+  const rejectedRows = await client.query<{ low: string; high: string }>(
+    `SELECT DISTINCT character_low_id AS low, character_high_id AS high
+    FROM character_connections WHERE kind = 'rejected'
+      AND (character_low_id = ANY($1::uuid[]) OR character_high_id = ANY($1::uuid[]))`,
     [ids]
   );
   const manualRows = await client.query<{
@@ -257,6 +300,18 @@ export async function loadGroupRead(
       targetId: row.target
     })),
     suppressed,
+    rejectedPairs: new Set(
+      rejectedRows.rows.map((row) => rejectedPairKey(row.low, row.high))
+    ),
+    expiredOwnLinks: new Map([
+      [
+        root.id,
+        expiredRows.rows.map((row) => ({
+          farEnd: row.far_end,
+          strength: familyOf(row.source)
+        }))
+      ]
+    ]),
     warcraftLogsIds,
     sharedIdentity: (id) =>
       new Set(
@@ -290,6 +345,42 @@ export async function loadGroupRead(
       ])
     )
   };
+  const rejectedSubjects = await client.query<{
+    id: string;
+    region: CharacterKey["region"];
+    realm_slug: string;
+    normalized_name: string;
+    display_name: string;
+    raider_io_url: string;
+    wcl: number | null;
+  }>(
+    `SELECT DISTINCT c.id, c.region, c.realm_slug, c.normalized_name, c.display_name, c.raider_io_url,
+      w.character_id AS wcl
+    FROM character_connections r JOIN characters c ON c.id = r.rejected_character_id
+    LEFT JOIN warcraft_logs_character_ids w ON w.region = c.region AND w.realm_slug = c.realm_slug AND w.normalized_name = c.normalized_name
+    WHERE r.kind = 'rejected' AND r.rejected_from_character_id = $1
+      AND NOT EXISTS (SELECT 1 FROM suppressed_characters s WHERE s.region = c.region
+        AND s.realm_slug = c.realm_slug AND s.normalized_name = c.normalized_name
+        AND (s.expires_at IS NULL OR s.expires_at > $2))
+    ORDER BY c.display_name, c.id`,
+    [root.id, at]
+  );
+  const rejectionRows = new Map<string, GroupRejection>();
+  for (const row of rejectedSubjects.rows) {
+    const rowKey = row.wcl === null ? `id:${row.id}` : `wcl:${row.wcl}`;
+    const existing = rejectionRows.get(rowKey);
+    const characterKey = {
+      region: row.region,
+      realm: row.realm_slug,
+      name: row.normalized_name
+    };
+    rejectionRows.set(rowKey, {
+      characterIds: [...(existing?.characterIds ?? []), row.id],
+      keys: [...(existing?.keys ?? []), characterKey],
+      displayName: existing?.displayName ?? row.display_name,
+      raiderIoUrl: existing?.raiderIoUrl ?? row.raider_io_url
+    });
+  }
   const activeEvidence = await client.query<{
     region: CharacterKey["region"];
     realm_slug: string;
@@ -305,6 +396,7 @@ export async function loadGroupRead(
       name: row.normalized_name
     })),
     groupId: root.group_id,
+    rejected: [...rejectionRows.values()],
     storedMemberIds,
     graph,
     ownSnapshot,

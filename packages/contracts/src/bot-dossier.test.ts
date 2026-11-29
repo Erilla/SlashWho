@@ -11,9 +11,11 @@ import {
   dossierRefreshResponseSchema,
   safeApiErrorSchema
 } from "./index";
+import { publicErrorHttpStatus } from "./errors";
 
 type FixtureEntry = {
   endpoint?: string;
+  note?: string;
   /** Web dossier fields this route leaves out on purpose, and why. */
   omits?: Record<string, string>;
   response: unknown;
@@ -30,9 +32,11 @@ const fixture = JSON.parse(
 ) as {
   version: string;
   create: FixtureEntry;
+  createRejected: FixtureEntry;
   status: FixtureEntry;
   summary: FixtureEntry;
   addCharacter: FixtureEntry;
+  addCharacterRejected: FixtureEntry;
   refresh: FixtureEntry;
   error: FixtureEntry;
 };
@@ -41,7 +45,9 @@ describe("bot client v1 fixture", () => {
   it("describes only implemented routes, and every response parses", () => {
     expect(Object.keys(fixture).sort()).toEqual([
       "addCharacter",
+      "addCharacterRejected",
       "create",
+      "createRejected",
       "error",
       "refresh",
       "status",
@@ -77,6 +83,21 @@ describe("bot client v1 fixture", () => {
     expect(safeApiErrorSchema.safeParse(fixture.error.response).success).toBe(
       true
     );
+  });
+
+  it("pins the v1 rejected outcome and its 409 (#903)", () => {
+    const created = botCreateDossierResponseSchema.parse(
+      fixture.createRejected.response
+    );
+    expect(created.outcomes.map((outcome) => outcome.outcome)).toEqual([
+      "existing",
+      "rejected"
+    ]);
+    const refused = safeApiErrorSchema.parse(
+      fixture.addCharacterRejected.response
+    );
+    expect(refused.error.code).toBe("connection_rejected");
+    expect(publicErrorHttpStatus.connection_rejected).toBe(409);
   });
 
   it("leaves the Raider.IO killed-with marks out of the summary (#921)", () => {

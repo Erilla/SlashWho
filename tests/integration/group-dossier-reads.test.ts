@@ -706,8 +706,8 @@ describe("consistent group dossier projection", () => {
       [a.region, a.realm, a.name, b.region, b.realm, b.name]
     );
     await pool.query(
-      `INSERT INTO character_connections (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, observed_at)
-       VALUES ($1, $2, 'rejected', gen_random_uuid(), $1, now())`,
+      `INSERT INTO character_connections (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, rejected_character_id, observed_at)
+       VALUES ($1, $2, 'rejected', gen_random_uuid(), $1, $2, now())`,
       ids.rows.map((row) => row.id)
     );
   }

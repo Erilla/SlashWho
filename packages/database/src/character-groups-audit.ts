@@ -1,8 +1,15 @@
-import { COUNTING_LINKS_WITH_STRENGTH } from "./counting-links";
+import {
+  COUNTING_LINKS_WITH_STRENGTH,
+  LINKS_IGNORING_EXPIRY,
+  LINKS_IGNORING_REJECTIONS,
+  OBSERVED_NOT_EXPIRED,
+  PAIR_NOT_REJECTED
+} from "./counting-links";
 import type { Pool, PoolClient } from "pg";
 import {
   canonicalCharacterId,
   familyOf,
+  rejectedPairKey,
   type CharacterKey,
   type GroupGraph,
   type ObservationSource,
@@ -58,9 +65,26 @@ export type CharacterGroupsAudit = Readonly<{
   now: Date;
   /** The phase 2 read model, suppression and all; `groupOf` is the stored groups. */
   graph: GroupGraph;
+  /**
+   * The counting links as they would be were no pair rejected: the replay
+   * explains a removal as a rejection's only when the removed character is
+   * reachable over these and not over `graph.links` (#903).
+   */
+  linksIgnoringRejections: readonly StrengthLink[];
+  /**
+   * The counting links as they would be were no link expired: the replay
+   * explains a removal, or a split stored group still pending its
+   * recompute, by expiry only through these (#903).
+   */
+  linksIgnoringExpiry: readonly StrengthLink[];
   groups: ReadonlyMap<
     string,
-    Readonly<{ recomputedAt: Date; members: readonly string[] }>
+    Readonly<{
+      recomputedAt: Date;
+      members: readonly string[];
+      /** When its oldest counting observed link expires; NULL until phase 3's first recompute of it (#903). */
+      linksValidUntil?: Date | null;
+    }>
   >;
   maintenance: Readonly<{
     lastCycleStartedAt: Date | null;
@@ -97,13 +121,6 @@ export type CharacterGroupsAudit = Readonly<{
    */
   ungroupedSince: ReadonlyMap<string, Date>;
 }>;
-
-/**
- * Counting links over every character, each labelled with its strength:
- * observed links by source family, except pairs with a rejection row, and
- * every resolved manual connection. Mirrors `COUNTING_LINKS_FROM` in
- * `character-connections.ts` without its `= ANY` filters.
- */
 
 /** Each root's latest snapshot, as `getCurrent` chooses it, before suppression. */
 const LATEST_SNAPSHOTS = `
@@ -179,9 +196,11 @@ async function load(
   const groupOf = new Map(
     membershipRows.rows.map((row) => [row.character_id, row.group_id])
   );
-  const groupRows = await client.query<{ id: string; recomputed_at: Date }>(
-    `SELECT id, recomputed_at FROM character_groups`
-  );
+  const groupRows = await client.query<{
+    id: string;
+    recomputed_at: Date;
+    links_valid_until: Date | null;
+  }>(`SELECT id, recomputed_at, links_valid_until FROM character_groups`);
   const membersOf = new Map<string, string[]>();
   for (const row of membershipRows.rows) {
     membersOf.set(row.group_id, [
@@ -194,6 +213,7 @@ async function load(
       row.id,
       {
         recomputedAt: row.recomputed_at,
+        linksValidUntil: row.links_valid_until,
         members: [...(membersOf.get(row.id) ?? [])].sort()
       }
     ])
@@ -210,11 +230,30 @@ async function load(
     b: string;
     source: ObservationSource | null;
   }>(COUNTING_LINKS_WITH_STRENGTH);
-  const links = linkRows.rows.map((row): StrengthLink => ({
+  const toLink = (row: {
+    a: string;
+    b: string;
+    source: ObservationSource | null;
+  }): StrengthLink => ({
     a: row.a,
     b: row.b,
     strength: row.source === null ? "manual" : familyOf(row.source)
-  }));
+  });
+  const links = linkRows.rows.map(toLink);
+  const linksIgnoringRejections = (
+    await client.query<{
+      a: string;
+      b: string;
+      source: ObservationSource | null;
+    }>(LINKS_IGNORING_REJECTIONS)
+  ).rows.map(toLink);
+  const linksIgnoringExpiry = (
+    await client.query<{
+      a: string;
+      b: string;
+      source: ObservationSource | null;
+    }>(LINKS_IGNORING_EXPIRY)
+  ).rows.map(toLink);
 
   const manualRows = await client.query<{
     maker: string;
@@ -426,6 +465,34 @@ async function load(
      FROM character_groups_maintenance WHERE id = 1`
   );
 
+  // Every observer's expired links: each far end stays on its observer's
+  // page only (#903).
+  const expiredRows = await client.query<{
+    observer: string;
+    far_end: string;
+    source: ObservationSource;
+  }>(
+    `SELECT DISTINCT e.observed_from_character_id AS observer,
+      CASE WHEN e.character_low_id = e.observed_from_character_id THEN e.character_high_id ELSE e.character_low_id END AS far_end,
+      e.source
+    FROM character_connections e
+    WHERE e.kind = 'observed' AND NOT (${OBSERVED_NOT_EXPIRED("e.observed_at")})
+      AND ${PAIR_NOT_REJECTED("e.character_low_id", "e.character_high_id")}`
+  );
+  const expiredOwnLinks = new Map<
+    string,
+    { farEnd: string; strength: ReturnType<typeof familyOf> }[]
+  >();
+  for (const row of expiredRows.rows)
+    expiredOwnLinks.set(row.observer, [
+      ...(expiredOwnLinks.get(row.observer) ?? []),
+      { farEnd: row.far_end, strength: familyOf(row.source) }
+    ]);
+  const rejectedRows = await client.query<{ low: string; high: string }>(
+    `SELECT DISTINCT character_low_id AS low, character_high_id AS high
+     FROM character_connections WHERE kind = 'rejected'`
+  );
+
   const rootIds = new Set(
     rawMembershipRows.rows
       .map((row) => row.character_id)
@@ -467,6 +534,10 @@ async function load(
       ]);
     },
     latestSnapshot,
+    rejectedPairs: new Set(
+      rejectedRows.rows.map((row) => rejectedPairKey(row.low, row.high))
+    ),
+    expiredOwnLinks,
     snapshotMembers: latestRawMembership,
     snapshotSources: new Map(
       [...latestRawMembership.keys()].map((id) => [
@@ -483,6 +554,8 @@ async function load(
   return {
     now,
     graph,
+    linksIgnoringRejections,
+    linksIgnoringExpiry,
     groups,
     maintenance: {
       lastCycleStartedAt:

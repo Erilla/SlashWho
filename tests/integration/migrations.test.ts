@@ -194,7 +194,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-44).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-45).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -239,7 +239,8 @@ describe("database migrations", () => {
       { idx: 72, tag: "0073_roster_profile_resolutions" },
       { idx: 73, tag: "0074_applicant_applications" },
       { idx: 74, tag: "0075_bot_dossier_connections" },
-      { idx: 75, tag: "0076_evidence_run_points_reset" }
+      { idx: 75, tag: "0076_evidence_run_points_reset" },
+      { idx: 76, tag: "0077_character_groups_phase_3" }
     ]);
   });
 
@@ -324,6 +325,77 @@ describe("database migrations", () => {
           [root.rows[0]!.id]
         )
       ).rejects.toThrow();
+    } finally {
+      await stop();
+    }
+  });
+
+  it("adds phase 3's rejection subject, group expiry and skipped_rejected (#903)", async () => {
+    // Break caught: a rejection row without its subject would let an undo
+    // delete another action's rows; an observed row carrying one would be
+    // read as a rejection's; the outcome CHECK is inline, so it must be
+    // dropped and re-added for skipped_rejected.
+    const { pool, stop } = await startPostgres();
+    try {
+      await runMigrations(pool);
+      const ids = (
+        await pool.query<{ id: string }>(
+          `INSERT INTO characters (region, realm_slug, normalized_name, display_name, class_name, level, raider_io_url)
+           VALUES ('eu', 'hyjal', 'cuta', 'Cuta', 'Mage', 80, 'https://raider.io/characters/eu/hyjal/cuta'),
+                  ('eu', 'hyjal', 'cutb', 'Cutb', 'Mage', 80, 'https://raider.io/characters/eu/hyjal/cutb'),
+                  ('eu', 'hyjal', 'cutc', 'Cutc', 'Mage', 80, 'https://raider.io/characters/eu/hyjal/cutc')
+           RETURNING id`
+        )
+      ).rows
+        .map((row) => row.id)
+        .sort();
+      const [low, high, other] = ids as [string, string, string];
+      const reject = (subject: string | null) =>
+        pool.query(
+          `INSERT INTO character_connections
+             (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, rejected_character_id, observed_at)
+           VALUES ($1, $2, 'rejected', gen_random_uuid(), $1, $3, now())`,
+          [low, high, subject]
+        );
+      await expect(reject(null)).rejects.toThrow();
+      await expect(reject(other)).rejects.toThrow();
+      await reject(high);
+      await expect(
+        pool.query(
+          `INSERT INTO character_connections
+             (character_low_id, character_high_id, kind, source, observed_from_character_id, discovery_run_id, observed_at, rejected_character_id)
+           VALUES ($1, $2, 'observed', 'claimed', $1, gen_random_uuid(), now(), $2)`,
+          [low, high]
+        )
+      ).rejects.toThrow();
+
+      const group = await pool.query<{ links_valid_until: Date | null }>(
+        "INSERT INTO character_groups DEFAULT VALUES RETURNING links_valid_until"
+      );
+      expect(group.rows).toEqual([{ links_valid_until: null }]);
+
+      await pool.query(
+        "INSERT INTO applicant_source_state (source, initialized_at, last_polled_at, parser_version) VALUES ('applicant_sheet', now(), now(), 2) ON CONFLICT DO NOTHING"
+      );
+      const intent = await pool.query<{ sequence: string }>(
+        'INSERT INTO applicant_source_intents (source, identity, observed_at) VALUES (\'applicant_sheet\', \'character:["eu","hyjal","cuta"]\', now()) RETURNING sequence'
+      );
+      const application = await pool.query<{
+        id: string;
+        skipped_rejected_count: number;
+      }>(
+        'INSERT INTO applicant_source_applications (source, root_intent_sequence, root_identity, submitted_serial) VALUES (\'applicant_sheet\', $1, \'character:["eu","hyjal","cuta"]\', 46308.45) RETURNING id, skipped_rejected_count',
+        [intent.rows[0]!.sequence]
+      );
+      expect(application.rows[0]!.skipped_rejected_count).toBe(0);
+      const member = (ordinal: number, outcome: string) =>
+        pool.query(
+          "INSERT INTO applicant_source_application_members (application_id, ordinal, identity, outcome) VALUES ($1, $2, 'x', $3)",
+          [application.rows[0]!.id, ordinal, outcome]
+        );
+      await member(1, "skipped_rejected");
+      await member(2, "skipped_cross_group");
+      await expect(member(3, "rejected")).rejects.toThrow();
     } finally {
       await stop();
     }

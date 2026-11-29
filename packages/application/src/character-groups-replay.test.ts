@@ -8,6 +8,7 @@ import type {
 } from "@slashwho/database";
 import {
   canonicalCharacterId,
+  rejectedPairKey,
   type CharacterKey,
   type GroupGraph
 } from "@slashwho/domain";
@@ -18,7 +19,7 @@ import {
   replayCharacterGroups
 } from "./character-groups-replay";
 import type { RankedSubject, ResolvedSubjects } from "./dossier-subjects";
-import type { GroupSubjects } from "./group-subjects";
+import { resolveGroupSubjects, type GroupSubjects } from "./group-subjects";
 
 const CONFIG = { DOSSIER_CHARACTER_CEILING: 50 };
 
@@ -663,6 +664,136 @@ describe("drift", () => {
     ).toEqual([]);
   });
 
+  it("treats a split an expiry made as pending from links_valid_until, then fails it once stale (#903)", () => {
+    // o-k expired: the links split the stored group, and no ledger row says
+    // why. Pending from when the link expired, under the usual bound.
+    const audit = (linksValidUntil: Date | null, recomputedAt: Date) =>
+      baseAudit({
+        graph: graphOf({
+          names: ["o", "k"],
+          links: [],
+          groupOf: new Map([
+            ["o", "g"],
+            ["k", "g"]
+          ])
+        }),
+        linksIgnoringExpiry: [{ a: "o", b: "k", strength: "raiderio" }],
+        groups: new Map([
+          ["g", { recomputedAt, members: ["k", "o"], linksValidUntil }]
+        ]),
+        maintenance: {
+          lastCycleStartedAt: minutesAgo(900),
+          lastCycleCompletedAt: minutesAgo(899)
+        }
+      });
+    expect(auditDrift(audit(minutesAgo(5), minutesAgo(800)))).toEqual({
+      failures: [],
+      reports: [expect.objectContaining({ check: "drift_pending" })]
+    });
+    expect(
+      auditDrift(audit(minutesAgo(600), minutesAgo(800))).failures
+    ).toEqual([expect.objectContaining({ check: "drift_stale_pending" })]);
+    // Never recomputed since phase 3 shipped: no value yet, but the expired
+    // link is what splits it, so it is pending, not drift.
+    expect(auditDrift(audit(null, minutesAgo(5)))).toEqual({
+      failures: [],
+      reports: [expect.objectContaining({ check: "drift_pending" })]
+    });
+    // A split no expired link explains is judged as before: here, never
+    // observed across, a manual row's removal.
+    expect(
+      auditDrift({ ...audit(null, minutesAgo(5)), linksIgnoringExpiry: [] })
+    ).toEqual({
+      failures: [],
+      reports: [expect.objectContaining({ check: "drift_manual" })]
+    });
+  });
+
+  it("fails a never-recomputed expiry split once it has waited past the bound since phase 3 began (#903)", () => {
+    // g has no links_valid_until, and g2 shows phase 3 recomputing 800
+    // minutes ago: g's pending start is that, so it is stale now.
+    const audit = baseAudit({
+      graph: graphOf({
+        names: ["o", "k", "z"],
+        links: [],
+        groupOf: new Map([
+          ["o", "g"],
+          ["k", "g"],
+          ["z", "g2"]
+        ])
+      }),
+      linksIgnoringExpiry: [{ a: "o", b: "k", strength: "raiderio" }],
+      groups: new Map([
+        [
+          "g",
+          {
+            recomputedAt: minutesAgo(900),
+            members: ["k", "o"],
+            linksValidUntil: null
+          }
+        ],
+        [
+          "g2",
+          {
+            recomputedAt: minutesAgo(800),
+            members: ["z"],
+            linksValidUntil: new Date(NOW.getTime() + 86_400_000)
+          }
+        ]
+      ]),
+      maintenance: {
+        lastCycleStartedAt: minutesAgo(1000),
+        lastCycleCompletedAt: minutesAgo(999)
+      }
+    });
+    expect(auditDrift(audit).failures).toEqual([
+      expect.objectContaining({ check: "drift_stale_pending" })
+    ]);
+  });
+
+  it("never lets an expired link a live path holds together excuse unrelated drift (#903)", () => {
+    // o-a-k is live, so o-k's expiry splits nothing; z's split, observed
+    // across, is real drift and must still fail.
+    const audit = baseAudit({
+      graph: graphOf({
+        names: ["o", "a", "k", "z"],
+        links: [
+          { a: "o", b: "a", strength: "raiderio" },
+          { a: "a", b: "k", strength: "raiderio" }
+        ],
+        groupOf: new Map([
+          ["o", "g"],
+          ["a", "g"],
+          ["k", "g"],
+          ["z", "g"]
+        ])
+      }),
+      linksIgnoringExpiry: [
+        { a: "o", b: "a", strength: "raiderio" },
+        { a: "a", b: "k", strength: "raiderio" },
+        { a: "o", b: "k", strength: "raiderio" }
+      ],
+      observedEver: new Map([["o", new Set(["z"])]]),
+      groups: new Map([
+        [
+          "g",
+          {
+            recomputedAt: minutesAgo(900),
+            members: ["a", "k", "o", "z"],
+            linksValidUntil: null
+          }
+        ]
+      ]),
+      maintenance: {
+        lastCycleStartedAt: minutesAgo(1000),
+        lastCycleCompletedAt: minutesAgo(999)
+      }
+    });
+    expect(auditDrift(audit).failures).toEqual([
+      expect.objectContaining({ check: "drift" })
+    ]);
+  });
+
   it("treats drift as pending when any group involved is pending, the absorbed side of a merge included", () => {
     expect(auditDrift(mergeWithPendingAbsorbedAudit()).failures).toEqual([]);
   });
@@ -900,6 +1031,125 @@ describe("page comparison", () => {
     expect(result.failures).toEqual([
       { check: "removed", detail: "eu/draenor/f from eu/draenor/o" },
       { check: "label_weakened", detail: "eu/draenor/a on eu/draenor/o" }
+    ]);
+  });
+
+  it("explains a removal a rejection made, and still fails an unrelated one beside it (#903)", () => {
+    // X was cut from O's page: O reaches it, and the character beyond it,
+    // only when the rejection is ignored. U was never reachable at all, so
+    // the cut must not explain it away.
+    const graph = graphOf({
+      names: ["o", "a", "x", "beyond", "u"],
+      links: [{ a: "o", b: "a", strength: "raiderio" }],
+      rejectedPairs: new Set([rejectedPairKey("o", "x")])
+    });
+    const legacy = legacyPages([
+      page("o", [
+        row("o", "input"),
+        row("a", "claimed"),
+        row("x", "claimed"),
+        row("beyond", "claimed"),
+        row("u", "claimed")
+      ])
+    ]);
+    const result = comparePages(
+      baseAudit({
+        graph,
+        linksIgnoringRejections: [
+          ...graph.links,
+          { a: "o", b: "x", strength: "raiderio" },
+          { a: "x", b: "beyond", strength: "raiderio" }
+        ],
+        roots: [key("o")]
+      }),
+      legacy,
+      CONFIG
+    );
+    expect(result.failures).toEqual([
+      { check: "removed", detail: "eu/draenor/u from eu/draenor/o" }
+    ]);
+    expect(result.reports).toEqual(
+      expect.arrayContaining([
+        { check: "removed_rejected", detail: "eu/draenor/x from eu/draenor/o" },
+        {
+          check: "removed_rejected",
+          detail: "eu/draenor/beyond from eu/draenor/o"
+        }
+      ])
+    );
+    expect(result.counts.removedByRejection).toBe(2);
+  });
+
+  it("never explains a removal of a character the counting links still reach (#903)", () => {
+    // k is reachable over a live link, and a rejection elsewhere puts it in
+    // the unrejected links too: a resolver that drops k is still wrong.
+    const graph = graphOf({
+      names: ["o", "k", "x"],
+      links: [{ a: "o", b: "k", strength: "raiderio" }],
+      rejectedPairs: new Set([rejectedPairKey("o", "x")])
+    });
+    const audit = baseAudit({
+      graph,
+      linksIgnoringRejections: [
+        ...graph.links,
+        { a: "o", b: "x", strength: "raiderio" }
+      ],
+      roots: [key("o")]
+    });
+    const legacy = legacyPages([
+      page("o", [row("o", "input"), row("k", "claimed")])
+    ]);
+    const dropK: Parameters<typeof comparePages>[3] = (origin, g, config) => {
+      const resolved = resolveGroupSubjects(origin, g, config);
+      return resolved
+        ? {
+            ...resolved,
+            selected: resolved.selected.filter((s) => s.key.name !== "k")
+          }
+        : null;
+    };
+    expect(comparePages(audit, legacy, CONFIG, dropK).failures).toEqual([
+      { check: "removed", detail: "eu/draenor/k from eu/draenor/o" }
+    ]);
+  });
+
+  it("explains a removal expiry made elsewhere, never one from the observer's own page (#903)", () => {
+    // k is reachable from o only over an expired link a-k that a observed:
+    // gone from o's page, explained. On a's page, a's own far end must stay,
+    // so a resolution that drops it still fails.
+    const graph = graphOf({
+      names: ["o", "a", "k"],
+      links: [{ a: "o", b: "a", strength: "raiderio" }],
+      expiredOwnLinks: new Map([["a", [{ farEnd: "k", strength: "raiderio" }]]])
+    });
+    const audit = baseAudit({
+      graph,
+      linksIgnoringExpiry: [
+        ...graph.links,
+        { a: "a", b: "k", strength: "raiderio" }
+      ],
+      roots: [key("o"), key("a")]
+    });
+    const legacy = legacyPages([
+      page("o", [row("o", "input"), row("a", "claimed"), row("k", "claimed")]),
+      page("a", [row("a", "input"), row("o", "claimed"), row("k", "claimed")])
+    ]);
+    const dropK: Parameters<typeof comparePages>[3] = (origin, g, config) => {
+      const resolved = resolveGroupSubjects(origin, g, config);
+      return resolved
+        ? {
+            ...resolved,
+            selected: resolved.selected.filter((s) => s.key.name !== "k")
+          }
+        : null;
+    };
+    const result = comparePages(audit, legacy, CONFIG, dropK);
+    expect(result.reports).toContainEqual({
+      check: "removed_expired",
+      detail: "eu/draenor/k from eu/draenor/o"
+    });
+    expect(result.failures).toEqual([
+      { check: "removed", detail: "eu/draenor/k from eu/draenor/a" }
     ]);
   });
 
@@ -1449,6 +1699,8 @@ function graphOf(
     undiscoveredManualTargets: overrides.undiscoveredManualTargets ?? [],
     discoveredExclusions: overrides.discoveredExclusions ?? [],
     suppressed: overrides.suppressed ?? new Set(),
+    rejectedPairs: overrides.rejectedPairs ?? new Set(),
+    expiredOwnLinks: overrides.expiredOwnLinks ?? new Map(),
     warcraftLogsIds,
     sharedIdentity:
       overrides.sharedIdentity ??
@@ -1477,9 +1729,13 @@ function graphOf(
 function baseAudit(
   overrides: Partial<CharacterGroupsAudit> = {}
 ): CharacterGroupsAudit {
+  const graph = overrides.graph ?? graphOf({});
   const audit = {
     now: NOW,
-    graph: graphOf({}),
+    graph,
+    // No rejection unless a test says so: the links are the same either way.
+    linksIgnoringRejections: graph.links,
+    linksIgnoringExpiry: graph.links,
     groups: new Map(),
     maintenance: { lastCycleStartedAt: null, lastCycleCompletedAt: null },
     observations: [],

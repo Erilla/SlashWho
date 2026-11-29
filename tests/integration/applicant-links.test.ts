@@ -245,6 +245,41 @@ it("skips a member already grouped elsewhere, and counts the pair as needing a l
   });
 });
 
+it("skips a member whose group holds a rejected pair with the root's, whatever the sizes (#903)", async () => {
+  // Two singletons: the cross-group rule would link them, so only the
+  // rejection stops the link from being re-added on every resubmission.
+  const a = await character("rejroot");
+  const b = await character("rejmember");
+  await pool.query(
+    `INSERT INTO character_connections
+       (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, rejected_character_id, observed_at)
+     VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'rejected', gen_random_uuid(), $1, $2, now())`,
+    [a, b]
+  );
+  const root = await intent(id("rejroot"), "done");
+  const member = await intent(id("rejmember"), "done");
+  const app = await application({ identity: id("rejroot"), sequence: root }, [
+    { identity: id("rejmember"), sequence: member }
+  ]);
+  expect(await link()).toMatchObject({
+    skipped_rejected: 1,
+    skipped_cross_group: 0,
+    linked: 0
+  });
+  const counts = await pool.query<{ skipped_rejected_count: number }>(
+    "SELECT skipped_rejected_count FROM applicant_source_applications WHERE id = $1",
+    [app]
+  );
+  expect(counts.rows).toEqual([{ skipped_rejected_count: 1 }]);
+  expect(
+    (
+      await pool.query(
+        "SELECT 1 FROM manual_dossier_connections WHERE connected_normalized_name = 'rejmember'"
+      )
+    ).rowCount
+  ).toBe(0);
+});
+
 it("decides cross-group only once the member exists, even if it is later grouped", async () => {
   const a = await character("lateroot");
   await character("latebuddy");

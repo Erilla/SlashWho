@@ -19,6 +19,157 @@ Worker and web may deploy in either order because publication writes are unchang
 
 Roll phase 2 back by reverting its code; phase 1's writes continue. Before reverting phase 1 itself or emptying its tables, turn `APPLICANT_LINKING_ENABLED` off as described under Rollback below.
 
+## Phase 3: rejection and expiry (#903)
+
+Phase 3 adds the reviewer's "Not the same person" action and 90-day expiry
+for observed links. PR #931 carries it as six commits, which squash into
+one on main. The first is the one a rollback keeps:
+
+1. **The rejection filters.** One rejection rule now covers both halves of
+   the counting links, so a rejected manual or applicant link no longer
+   counts. The fold-in skips a rejected character, and the bot API's stored
+   reads and adds honour rejections.
+2. **Migration 0077.** It adds three columns:
+   `character_connections.rejected_character_id`,
+   `character_groups.links_valid_until` and
+   `applicant_source_applications.skipped_rejected_count`. It also widens
+   two CHECKs.
+3. **The reviewer controls.** "Not the same person" and its undo, the
+   rejoin alert, and #813's `skipped_rejected`.
+4. **Expiry.**
+5. **Docs**, this section among them.
+6. **An end-to-end test** of the reviewer controls, which goes with them on
+   a rollback.
+
+### Before the deploy
+
+Expiry applies the moment the code reads, not at the next recompute. Count
+what it will remove, so the change on pages is expected. A pair keeps
+counting while any of its rows is fresh, and a rejected pair never counts
+anyway, so count pairs, not rows:
+
+```sql
+-- Pairs that stop counting at once: every row older than the TTL, and no
+-- rejection.
+WITH expiring AS (
+  SELECT c.character_low_id AS low, c.character_high_id AS high
+  FROM character_connections c
+  WHERE c.kind = 'observed'
+  GROUP BY c.character_low_id, c.character_high_id
+  HAVING max(c.observed_at) <= now() - interval '90 days'
+     AND NOT EXISTS (
+       SELECT 1 FROM character_connections r
+       WHERE r.kind = 'rejected'
+         AND r.character_low_id = c.character_low_id
+         AND r.character_high_id = c.character_high_id)
+)
+SELECT
+  (SELECT count(*) FROM expiring) AS expiring_pairs,
+  -- Stored groups holding such a pair. Each may split at its next
+  -- recompute, within one maintenance pass; only a pair that was the
+  -- group's sole bridge splits it.
+  (SELECT count(DISTINCT m.group_id)
+     FROM expiring e
+     JOIN character_group_members m ON m.character_id = e.low) AS groups_that_may_split;
+```
+
+Record the two counts with the deploy's commit and UTC time. Do not record
+character names.
+
+### After the deploy
+
+- Every group's `links_valid_until` is NULL until it is next recomputed. NULL
+  is never due, so the expiry step has nothing to do until the first
+  maintenance cycle has rewritten them.
+- The replay reports a group that an expired link splits as
+  `drift_pending`, under the usual stale bound, until that cycle runs.
+- Run the replay after the first maintenance cycle completes. Explained
+  removals show as `removed_rejected` and `removed_expired`, with counts
+  `removedByRejection` and `removedByExpiry`. They are reports, not
+  failures. An unexplained `removed` still fails.
+
+### Behaviour
+
+- **"Not the same person"** writes `rejected` rows from the cut character
+  (and every Warcraft Logs alias of it on the page) to everything the page
+  still reaches that it links to directly, at any age, then recomputes.
+  - The characters reached only through it leave with it.
+  - If the rows did not split the page, the edit rolls back, and the route
+    answers `connection_rejection_unavailable` (503). One retry is
+    reasonable.
+- **Undo** is on the page the rejection was made from, and only there. It
+  deletes whole rejection actions whose subject is that character.
+- **A later link can rejoin** a rejected character. Every recompute counts
+  such rejoins, whatever the groups' sizes. The rejoined character shows as
+  an ordinary member, and a reviewer can reject again.
+- **Expiry.** An observed link stops counting 90 days after it was last
+  observed (`CONNECTION_MERGE_TTL_DAYS`). Its far end stays on its
+  observer's page and on no other. Re-observation renews it. Manual links,
+  applicant links and rejections never expire. For an observer whose sweep
+  always skips a 404 guild, expiry is the cleanup for its fingerprint links.
+
+### Races, accepted
+
+None of these can be prevented without moving locks that phase 2 placed
+deliberately. Each is caught afterwards by the rejoin alert.
+
+- An observation write takes no groups lock, so a publication landing while a
+  cut is in progress can write a link that rejoins the cut character.
+- #813's link step checks for a rejection on its own connection and writes
+  the link on another, so a cut between the two can be rejoined by that link.
+
+### Log records
+
+- **`character_groups_rejoined`** with `stage` and `rejoins`, counts only.
+  - `stage` is `publication`, `maintenance` (from the recompute cycle or the
+    expiry step) or `notice`. `notice` is a rejoin a web or bot edit made,
+    which the web cannot alert: it enqueues a `group-rejoin-notice` job, and
+    the worker sends it.
+  - Each one also goes to `MAINTAINER_ALERT_WEBHOOK_URL` when it is set.
+- **`character_groups_expiry`** with `groupsRecomputed`, `mergedGroups` and
+  `durationMs`. It comes from the expiry step, which runs first in the hourly
+  maintenance, capped at 15 s of the 30 s groups budget. The recompute cycle
+  takes what remains.
+- **`character_groups_expiry_failed`** with `errorName`, `errorCode` when
+  there is a safe one, and `durationMs`. The recompute cycle still runs.
+- **`applicant_links`** gains `skipped_rejected`.
+
+### Rollback
+
+1. Set `APPLICANT_LINKING_ENABLED=false` on the worker first, as for any
+   groups rollback (see Rollback below).
+2. Revert commits 3, 4 and 6 only: the reviewer controls, expiry and the
+   end-to-end test of the controls. On main they are one squashed commit,
+   so `git revert` cannot pick them out. Reverse-apply them from the PR's
+   own head, which GitHub keeps after the merge:
+
+   ```bash
+   git fetch origin refs/pull/931/head:refs/remotes/origin/pr-931
+   migration=$(git log --format=%H -n1 --grep='^feat(database): migration 0077' origin/pr-931)
+   e2e=$(git log --format=%H -n1 --grep='^test(e2e): Not the same person' origin/pr-931)
+   # Commits 3 to 6 sit between them; docs (commit 5) stay.
+   git diff "$migration" "$e2e" -- . ':!docs' ':!CONTEXT.md' | git apply -R --3way
+   ```
+
+   Then run the full gate, including e2e, and open the revert as its own
+   PR.
+   - **Commit 1 stays.** It holds both rejection filters: the manual-half
+     filter and the fold-in's skip. With them in place, rejections stay in
+     force and no rejected character silently rejoins. Reverting it as well
+     would let every rejected pair count again.
+   - **Commit 1's bot change cannot be undone by reverting phase 3.** The
+     bot API's `rejected` create outcome and `addCharacter` 409, and its
+     reads filtered to page members, ship in commit 1, so they stay. Bot
+     clients keep seeing `rejected` for a rejected pair.
+   - **Expired links count again** after the revert, so groups they had
+     split can rejoin until phase 3 is re-applied.
+   - **Migration 0077 stays applied**, with `when` 1792357200000. Its
+     columns are additive and harmless to the reverted code. A later
+     migration on the reverted tree must take a `when` strictly greater
+     than 1792357200000, or Drizzle skips it silently.
+
+3. Switch `APPLICANT_LINKING_ENABLED` back on once the revert is deployed.
+
 ## What phase 1 is
 
 The worker writes character groups best effort, alongside its existing

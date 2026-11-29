@@ -254,6 +254,55 @@ test("removing a manual connection retains a character linked by its provider", 
   ).toHaveCount(0);
 });
 
+test("Not the same person separates a character, lists it on its page only, and undoes (#903)", async ({
+  page
+}) => {
+  const { root, sibling } = await seedGroup("notsame");
+  const panel = () =>
+    page.getByRole("region", { name: "Connected characters" });
+  await page.goto(`/dossiers/eu/silvermoon/${root.name}`);
+  await page.getByRole("button", { name: "Actions for Group sibling" }).click();
+  await page
+    .getByRole("menuitem", { name: "Not the same person…", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Not the same person", exact: true })
+    .click();
+  await expect(
+    page.getByText(
+      "Group sibling has been separated from this dossier as not the same person."
+    )
+  ).toBeVisible();
+  await expect(panel().getByText("Group sibling", { exact: true })).toHaveCount(
+    0
+  );
+  const rejected = page.getByRole("region", { name: "Not the same person" });
+  await expect(rejected.getByText("Group sibling")).toBeVisible();
+
+  // Listed on the page it was made from only.
+  await page.goto(`/dossiers/eu/silvermoon/${sibling.name}`);
+  await expect(panel().getByText("Group root", { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Not the same person" })
+  ).toHaveCount(0);
+
+  await page.goto(`/dossiers/eu/silvermoon/${root.name}`);
+  await page
+    .getByRole("button", {
+      name: "Undo: Group sibling (EU · silvermoon) is not the same person"
+    })
+    .click();
+  await expect(
+    page.getByText("Group sibling is no longer marked as not the same person.")
+  ).toBeVisible();
+  await expect(
+    panel().getByText("Group sibling", { exact: true })
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Not the same person" })
+  ).toHaveCount(0);
+});
+
 test("a group rejects an alias matching the opened character's normalized identity", async ({
   page
 }) => {

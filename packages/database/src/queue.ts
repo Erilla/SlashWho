@@ -9,6 +9,13 @@ export const fingerprintAdmissionQueueName = "fingerprint-admission";
 export const collectCharacterEvidenceQueueName = "collect-character-evidence";
 export const evidenceResumeQueueName = "evidence-resume";
 export const applicantSheetTickQueueName = "applicant-sheet-tick";
+/**
+ * A rejoin a web edit made: the web has no alert webhook, so it hands the
+ * count to the worker, which sends the alert (#903). Counts only.
+ */
+export const groupRejoinNoticeQueueName = "group-rejoin-notice";
+
+type GroupRejoinNoticeJob = { rejoins: number };
 
 export { evidenceRunPriority } from "./evidence-priority";
 
@@ -86,6 +93,14 @@ export interface DiscoveryQueue {
   ): Promise<void>;
   workFingerprintAdmissions(
     handler: (runId: string) => Promise<void>
+  ): Promise<void>;
+  /**
+   * Hands a web edit's rejoin count to the worker. Optional so test queues
+   * need not carry it; a web without it logs the rejoin and sends nothing.
+   */
+  enqueueGroupRejoinNotice?(rejoins: number): Promise<void>;
+  workGroupRejoinNotices?(
+    handler: (rejoins: number) => Promise<void>
   ): Promise<void>;
   workCharacterEvidence(
     handler: (
@@ -262,6 +277,7 @@ export function createDiscoveryQueue(
   let evidenceResumeRegistered = false;
   let applicantSheetTickRegistered = false;
   let fingerprintAdmissionsRegistered = false;
+  let groupRejoinNoticesRegistered = false;
   let characterEvidenceRegistered = false;
   let acceptingFingerprintAdmissions = false;
 
@@ -343,6 +359,14 @@ export function createDiscoveryQueue(
         expireInSeconds: 300
       });
       await boss.updateQueue(collectCharacterEvidenceQueueName, queueOptions);
+      // A few retries for a webhook outage; an alert older than a day is
+      // noise, so the job expires rather than retrying for ever.
+      await boss.createQueue(groupRejoinNoticeQueueName, {
+        retryLimit: 5,
+        retryDelay: 60,
+        expireInSeconds: 300,
+        retentionSeconds: 86_400
+      });
       acceptingFingerprintAdmissions = true;
       ready = true;
     },
@@ -473,6 +497,34 @@ export function createDiscoveryQueue(
           }
         }
       );
+    },
+
+    async enqueueGroupRejoinNotice(rejoins) {
+      if (!ready) throw new Error("discovery_queue_not_ready");
+      if (!Number.isInteger(rejoins) || rejoins < 1) return;
+      const data: GroupRejoinNoticeJob = { rejoins };
+      await boss.send(groupRejoinNoticeQueueName, data);
+    },
+
+    async workGroupRejoinNotices(handler) {
+      if (!ready) throw new Error("discovery_queue_not_ready");
+      if (groupRejoinNoticesRegistered) return;
+      await boss.work<GroupRejoinNoticeJob>(
+        groupRejoinNoticeQueueName,
+        { pollingIntervalSeconds: 5 },
+        async ([job]) => {
+          const rejoins = job?.data.rejoins;
+          if (!Number.isInteger(rejoins) || (rejoins ?? 0) < 1) return;
+          const execution = handler(rejoins!);
+          inFlight.add(execution);
+          try {
+            await execution;
+          } finally {
+            inFlight.delete(execution);
+          }
+        }
+      );
+      groupRejoinNoticesRegistered = true;
     },
 
     async workFingerprintAdmissions(handler) {

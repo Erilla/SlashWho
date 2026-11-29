@@ -1,4 +1,4 @@
-import { COUNTING_LINKS } from "./counting-links";
+import { COUNTING_LINKS, LINKS_VALID_UNTIL } from "./counting-links";
 /**
  * The rebuild retains the migration's pinned backfill structure
  * (`drizzle/0069_character_groups.sql`), with counting links shared with live
@@ -19,10 +19,11 @@ import { COUNTING_LINKS } from "./counting-links";
  *   ever actually has anything to conflict with; on a real conflict,
  *   `ON CONFLICT DO NOTHING` on the groups insert would silently drop that
  *   group from `inserted`, and the final `JOIN inserted` would then drop its
- *   members too), plus a `NOT EXISTS` filter over its observed edges that
- *   excludes any pair with a `kind = 'rejected'` row, matching
- *   `COUNTING_LINKS_FROM`. The migration's own `groups` statement is left as
- *   it is: no rejection can exist before phase 3.
+ *   members too), and reads its edges from the shared `COUNTING_LINKS`, so
+ *   a pair with a `kind = 'rejected'` row is left out on both its observed
+ *   and its manual half, exactly as recompute leaves it out (#903). The
+ *   migration's own `groups` statement is left as it is: no rejection can
+ *   exist before phase 3.
  */
 export const REBUILD_SQL = {
   pinLatest: `
@@ -111,10 +112,10 @@ SELECT discovery_run_id, reservation_id, root_character_id, family, 'replaced', 
 -- Groups: components over the backfilled links and every resolved manual
 -- connection, excluded or not. Every character gets a group; a group's id is
 -- its lowest member's id, which is stable and needs no mapping table. Unlike
--- the migration's own groups statement, a pair with a \`kind = 'rejected'\`
--- row is excluded here, matching \`COUNTING_LINKS_FROM\`: the rebuild can run
--- after phase 3 exists, so it must honour rejections the migration's
--- one-time backfill never had to.
+-- the migration's own groups statement, the edges are the shared counting
+-- links, so a rejected pair is excluded on its observed and manual half
+-- alike: the rebuild runs after phase 3 exists, so it must honour
+-- rejections the migration's one-time backfill never had to.
 WITH RECURSIVE edges AS (
   ${COUNTING_LINKS}
 ), undirected AS (
@@ -131,5 +132,17 @@ WITH RECURSIVE edges AS (
 )
 INSERT INTO "character_group_members" ("character_id", "group_id")
 SELECT labelled.character_id, labelled.group_id FROM labelled JOIN inserted ON inserted.id = labelled.group_id
-ON CONFLICT (character_id) DO UPDATE SET group_id = EXCLUDED.group_id;`
+ON CONFLICT (character_id) DO UPDATE SET group_id = EXCLUDED.group_id;`,
+
+  linksValidUntil: `
+-- Each rebuilt group's expiry, as a recompute writes it (#903), so the
+-- maintenance pass recomputes it when its oldest counting observed link
+-- expires. The rebuild alone does this; the migration's backfill predates it.
+UPDATE "character_groups" g
+SET "links_valid_until" = (
+  ${LINKS_VALID_UNTIL.replaceAll(
+    "$1::uuid[]",
+    "(SELECT array_agg(character_id) FROM character_group_members WHERE group_id = g.id)::uuid[]"
+  )}
+);`
 } as const;

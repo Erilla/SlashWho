@@ -20,7 +20,13 @@ type Status =
 export type ConnectedCharacterChange = Readonly<{
   key: CharacterKey;
   displayName: string;
-  kind: "excluded" | "included" | "removed" | "alias_added" | "alias_removed";
+  kind:
+    | "excluded"
+    | "included"
+    | "removed"
+    | "rejected"
+    | "alias_added"
+    | "alias_removed";
 }>;
 
 export type DossierCharacterMenuProps = Readonly<{
@@ -42,7 +48,10 @@ export function DossierCharacterMenu({
   root
 }: DossierCharacterMenuProps) {
   const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  // Which destructive action the dialog is confirming, if any.
+  const [confirming, setConfirming] = useState<"remove" | "reject" | null>(
+    null
+  );
   const [linkingAlias, setLinkingAlias] = useState(false);
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
@@ -87,7 +96,7 @@ export function DossierCharacterMenu({
 
   function dismiss() {
     setOpen(false);
-    setConfirming(false);
+    setConfirming(null);
     setLinkingAlias(false);
     triggerRef.current?.focus();
   }
@@ -129,21 +138,21 @@ export function DossierCharacterMenu({
   }
 
   async function send(
-    method: "PATCH" | "DELETE",
+    method: "PATCH" | "DELETE" | "POST",
     body: Record<string, unknown>,
-    change: ConnectedCharacterChange["kind"]
+    change: ConnectedCharacterChange["kind"],
+    path:
+      | "connected-characters"
+      | "connected-characters/rejections" = "connected-characters"
   ) {
     setPending(true);
     setStatus({ kind: "idle" });
     try {
-      const response = await fetch(
-        dossierApiPath(root, "connected-characters"),
-        {
-          method,
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body)
-        }
-      );
+      const response = await fetch(dossierApiPath(root, ...path.split("/")), {
+        method,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body)
+      });
       const responseBody: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         setStatus({
@@ -152,7 +161,7 @@ export function DossierCharacterMenu({
         });
         return;
       }
-      setConfirming(false);
+      setConfirming(null);
       setOpen(false);
       onChanged?.({
         key: character.key,
@@ -277,11 +286,23 @@ export function DossierCharacterMenu({
             <button
               className="dossier-character-menu-item dossier-character-menu-item--destructive"
               disabled={pending}
-              onClick={() => setConfirming(true)}
+              onClick={() => setConfirming("remove")}
               role="menuitem"
               type="button"
             >
               Remove…
+            </button>
+          ) : null}
+          {canonicalCharacterId(character.key) !==
+          canonicalCharacterId(root) ? (
+            <button
+              className="dossier-character-menu-item dossier-character-menu-item--destructive"
+              disabled={pending}
+              onClick={() => setConfirming("reject")}
+              role="menuitem"
+              type="button"
+            >
+              Not the same person…
             </button>
           ) : null}
         </div>
@@ -314,16 +335,33 @@ export function DossierCharacterMenu({
           }}
           ref={dialogRef}
         >
-          <h2 className="section-heading" id={titleId}>
-            Remove the manual connection to {character.displayName}
-          </h2>
-          <p>
-            Remove the manual connection to {character.displayName} (
-            {character.key.region.toUpperCase()} · {character.key.realm})?
-            {character.source !== "manually_added"
-              ? " This character stays in the dossier through its provider link."
-              : " The character can be added again."}
-          </p>
+          {confirming === "reject" ? (
+            <>
+              <h2 className="section-heading" id={titleId}>
+                {character.displayName} is not the same person
+              </h2>
+              <p>
+                Separate {character.displayName} (
+                {character.key.region.toUpperCase()} · {character.key.realm})
+                from this dossier? Characters linked only through{" "}
+                {character.displayName} leave with it. You can undo this from
+                this dossier.
+              </p>
+            </>
+          ) : (
+            <>
+              <h2 className="section-heading" id={titleId}>
+                Remove the manual connection to {character.displayName}
+              </h2>
+              <p>
+                Remove the manual connection to {character.displayName} (
+                {character.key.region.toUpperCase()} · {character.key.realm})?
+                {character.source !== "manually_added"
+                  ? " This character stays in the dossier through its provider link."
+                  : " The character can be added again."}
+              </p>
+            </>
+          )}
           <div className="dossier-character-add-actions">
             <button
               className="search-button"
@@ -337,15 +375,28 @@ export function DossierCharacterMenu({
               className="search-button"
               disabled={pending}
               onClick={() =>
-                void send(
-                  "DELETE",
-                  { characterUrl: character.raiderIoUrl },
-                  "removed"
-                )
+                confirming === "reject"
+                  ? void send(
+                      "POST",
+                      { characterUrl: character.raiderIoUrl },
+                      "rejected",
+                      "connected-characters/rejections"
+                    )
+                  : void send(
+                      "DELETE",
+                      { characterUrl: character.raiderIoUrl },
+                      "removed"
+                    )
               }
               type="button"
             >
-              {pending ? "Removing…" : "Remove character"}
+              {confirming === "reject"
+                ? pending
+                  ? "Separating…"
+                  : "Not the same person"
+                : pending
+                  ? "Removing…"
+                  : "Remove character"}
             </button>
           </div>
         </dialog>

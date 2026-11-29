@@ -205,7 +205,9 @@ export const characterConnections = pgTable(
     discoveryRunId: uuid("discovery_run_id"),
     observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
     rejectionId: uuid("rejection_id"),
-    rejectedFromCharacterId: uuid("rejected_from_character_id")
+    rejectedFromCharacterId: uuid("rejected_from_character_id"),
+    /** For `rejected`, the character the reviewer cut (#903). See 0077. */
+    rejectedCharacterId: uuid("rejected_character_id")
   },
   (table) => [
     check(
@@ -214,7 +216,7 @@ export const characterConnections = pgTable(
     ),
     check(
       "character_connections_kind_check",
-      sql`(${table.kind} = 'observed' AND ${table.source} IN ('claimed', 'declared_main', 'profile_guess', 'fingerprint') AND ${table.observedFromCharacterId} IN (${table.characterLowId}, ${table.characterHighId}) AND ${table.discoveryRunId} IS NOT NULL AND ${table.rejectionId} IS NULL AND ${table.rejectedFromCharacterId} IS NULL) OR (${table.kind} = 'rejected' AND ${table.source} IS NULL AND ${table.observedFromCharacterId} IS NULL AND ${table.discoveryRunId} IS NULL AND ${table.rejectionId} IS NOT NULL AND ${table.rejectedFromCharacterId} IS NOT NULL)`
+      sql`(${table.kind} = 'observed' AND ${table.source} IN ('claimed', 'declared_main', 'profile_guess', 'fingerprint') AND ${table.observedFromCharacterId} IN (${table.characterLowId}, ${table.characterHighId}) AND ${table.discoveryRunId} IS NOT NULL AND ${table.rejectionId} IS NULL AND ${table.rejectedFromCharacterId} IS NULL AND ${table.rejectedCharacterId} IS NULL) OR (${table.kind} = 'rejected' AND ${table.source} IS NULL AND ${table.observedFromCharacterId} IS NULL AND ${table.discoveryRunId} IS NULL AND ${table.rejectionId} IS NOT NULL AND ${table.rejectedFromCharacterId} IS NOT NULL AND ${table.rejectedCharacterId} IS NOT NULL AND ${table.rejectedCharacterId} IN (${table.characterLowId}, ${table.characterHighId}))`
     ),
     uniqueIndex("character_connections_observation_idx")
       .on(
@@ -230,7 +232,10 @@ export const characterConnections = pgTable(
     index("character_connections_high_idx").on(table.characterHighId),
     index("character_connections_observer_idx")
       .on(table.observedFromCharacterId, table.source)
-      .where(sql`${table.kind} = 'observed'`)
+      .where(sql`${table.kind} = 'observed'`),
+    index("character_connections_rejected_from_idx")
+      .on(table.rejectedFromCharacterId, table.rejectedCharacterId)
+      .where(sql`${table.kind} = 'rejected'`)
   ]
 );
 
@@ -242,7 +247,9 @@ export const characterGroups = pgTable("character_groups", {
     .notNull(),
   recomputedAt: timestamp("recomputed_at", { withTimezone: true })
     .defaultNow()
-    .notNull()
+    .notNull(),
+  /** When its oldest counting observed link expires (#903). See 0077. */
+  linksValidUntil: timestamp("links_valid_until", { withTimezone: true })
 });
 
 /** A group's members (#738). See 0069. */
@@ -424,6 +431,9 @@ export const applicantSourceApplications = pgTable(
       .notNull()
       .default(0),
     skippedCrossGroupCount: integer("skipped_cross_group_count")
+      .notNull()
+      .default(0),
+    skippedRejectedCount: integer("skipped_rejected_count")
       .notNull()
       .default(0),
     expiredCount: integer("expired_count").notNull().default(0)

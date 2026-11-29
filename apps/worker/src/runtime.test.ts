@@ -44,6 +44,8 @@ import {
 } from "./notifiers";
 import {
   BLIZZARD_WORKER_REQUEST_LIMITS,
+  CHARACTER_GROUPS_EXPIRY_BUDGET_MS,
+  CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS,
   createEvidenceGateway,
   createFingerprintIntegration,
   createRaiderIoGateway,
@@ -68,6 +70,7 @@ vi.mock("./applicant-links", () => ({
     skipped_region: 0,
     skipped_excluded: 0,
     skipped_cross_group: 0,
+    skipped_rejected: 0,
     needed_link_pairs: 0,
     expired: 0,
     failed: 0
@@ -635,9 +638,12 @@ function maintenanceHarness(
   overrides: {
     characterConnections?: Partial<CharacterConnectionRepository>;
     clearStaleCredentials?: Repositories["evidence"]["clearStaleCredentials"];
+    clock?: () => number;
   } = {}
 ) {
   const fakes = runtimeFakes();
+  if (overrides.clock)
+    Object.assign(fakes.dependencies, { clock: overrides.clock });
   if (overrides.characterConnections) {
     fakes.repositories.characterConnections =
       overrides.characterConnections as CharacterConnectionRepository;
@@ -2282,6 +2288,129 @@ describe("worker runtime", () => {
     expect(
       logged.find((record) => record.event === "character_groups_merged")
     ).toBeUndefined();
+  });
+
+  it("caps the expiry step at half the groups budget, so the cycle always keeps the rest (#903)", () => {
+    expect(CHARACTER_GROUPS_EXPIRY_BUDGET_MS * 2).toBeLessThanOrEqual(
+      CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS
+    );
+  });
+
+  it("applies expiry after a failed cleanup, then recomputes, and a failed expiry skips nothing (#903)", async () => {
+    // Break caught: expiry inside the recompute's try, or ahead of the
+    // finally, let one failure skip the other step.
+    const calls: string[] = [];
+    const expiryPass = vi.fn(async () => {
+      calls.push("expiry");
+      throw new RangeError("expiry_unavailable");
+    });
+    const recomputePass = vi.fn(async () => {
+      calls.push("recompute");
+      return {
+        groupsRecomputed: 1,
+        ungroupedAssigned: 0,
+        cycleCompleted: false,
+        cyclesCompleted: 0,
+        mergedGroups: 0
+      };
+    });
+    const { run, logged } = maintenanceHarness({
+      characterConnections: { expiryPass, recomputePass },
+      clearStaleCredentials: async () => {
+        throw new Error("database_unavailable");
+      }
+    });
+    await expect(run()).rejects.toThrow("database_unavailable");
+    expect(calls).toEqual(["expiry", "recompute"]);
+    expect(expiryPass).toHaveBeenCalledWith({
+      budgetMs: CHARACTER_GROUPS_EXPIRY_BUDGET_MS
+    });
+    expect(
+      logged.find((record) => record.event === "character_groups_expiry_failed")
+    ).toEqual({
+      event: "character_groups_expiry_failed",
+      errorName: "RangeError",
+      durationMs: expect.any(Number)
+    });
+    expect(logged).toContainEqual(
+      expect.objectContaining({ event: "character_groups_recompute" })
+    );
+  });
+
+  it("gives the recompute cycle what the expiry step leaves, the step capped at its share (#903)", async () => {
+    // Break caught: the cycle given the full budget whatever expiry spent.
+    let now = 0;
+    for (const spent of [5_000, 20_000]) {
+      const recomputePass = vi.fn(async () => ({
+        groupsRecomputed: 0,
+        ungroupedAssigned: 0,
+        cycleCompleted: false,
+        cyclesCompleted: 0,
+        mergedGroups: 0
+      }));
+      const expiryPass = vi.fn(async () => {
+        now += spent;
+        return { groupsRecomputed: 1, mergedGroups: 0, rejoins: 0 };
+      });
+      const { run } = maintenanceHarness({
+        characterConnections: { expiryPass, recomputePass },
+        clock: () => now
+      });
+      await expect(run()).resolves.toBeUndefined();
+      expect(recomputePass).toHaveBeenCalledWith({
+        budgetMs:
+          CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS -
+          Math.min(spent, CHARACTER_GROUPS_EXPIRY_BUDGET_MS)
+      });
+    }
+  });
+
+  it("alerts on merges the expiry pass made, as the cycle does (#903)", async () => {
+    const expiryPass = vi.fn(async () => ({
+      groupsRecomputed: 1,
+      mergedGroups: 1,
+      rejoins: 0
+    }));
+    const recomputePass = vi.fn(async () => ({
+      groupsRecomputed: 0,
+      ungroupedAssigned: 0,
+      cycleCompleted: false,
+      cyclesCompleted: 0,
+      mergedGroups: 0
+    }));
+    const { run, logged } = maintenanceHarness({
+      characterConnections: { expiryPass, recomputePass }
+    });
+    await expect(run()).resolves.toBeUndefined();
+    expect(
+      logged.filter((record) => record.event === "character_groups_merged")
+    ).toEqual([
+      {
+        event: "character_groups_merged",
+        stage: "maintenance",
+        mergedGroups: 1
+      }
+    ]);
+  });
+
+  it("reports a maintenance rejoin even when no multi-member groups merged (#903)", async () => {
+    const recomputePass = vi.fn(async () => ({
+      groupsRecomputed: 1,
+      ungroupedAssigned: 0,
+      cycleCompleted: false,
+      cyclesCompleted: 0,
+      mergedGroups: 0,
+      rejoins: 1
+    }));
+    const { run, logged } = maintenanceHarness({
+      characterConnections: { recomputePass }
+    });
+    await expect(run()).resolves.toBeUndefined();
+    expect(
+      logged.filter((record) => record.event === "character_groups_rejoined")
+    ).toEqual([
+      { event: "character_groups_rejoined", stage: "maintenance", rejoins: 1 }
+    ]);
   });
 
   it("logs character_groups_merged, with counts only, when the maintenance pass merged groups", async () => {

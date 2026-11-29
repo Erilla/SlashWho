@@ -60,6 +60,7 @@ export async function POST(
         case "invalid":
         case "not_found":
         case "suppressed":
+        case "rejected":
         case "failed":
           return apiError(result.code);
       }
