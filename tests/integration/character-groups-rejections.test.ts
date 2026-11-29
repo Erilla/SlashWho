@@ -140,13 +140,16 @@ describe("character groups: rejections (#903)", () => {
     );
   }
 
-  /** One rejection row, written as "Not the same person" writes it. */
+  /**
+   * One rejection row, written as "Not the same person" writes it: `a` is
+   * the character the reviewer cut, on `from`'s page.
+   */
   async function reject(a: string, b: string, from: string): Promise<void> {
     const [x, y] = [await idOf(key(a)), await idOf(key(b))];
     await pool.query(
       `INSERT INTO character_connections
-         (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, observed_at)
-       VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'rejected', gen_random_uuid(), $3, now())`,
+         (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, rejected_character_id, observed_at)
+       VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'rejected', gen_random_uuid(), $3, $1, now())`,
       [x, y, await idOf(key(from))]
     );
   }

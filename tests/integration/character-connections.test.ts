@@ -1356,8 +1356,8 @@ describe("character connections: observation writes", () => {
       // raw Raider.IO observation is re-derived fresh from the snapshot.
       await pool.query(
         `INSERT INTO character_connections
-           (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, observed_at)
-         VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'rejected', gen_random_uuid(), $1, now())`,
+           (character_low_id, character_high_id, kind, rejection_id, rejected_from_character_id, rejected_character_id, observed_at)
+         VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'rejected', gen_random_uuid(), $1, $2, now())`,
         [rootId, altId]
       );
 
