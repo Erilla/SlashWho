@@ -8,7 +8,11 @@ import {
   type GroupSweepState,
   type ObservationSource
 } from "@slashwho/domain";
-import { COUNTING_LINKS_WITH_STRENGTH } from "./counting-links";
+import {
+  COUNTING_LINKS_WITH_STRENGTH,
+  OBSERVED_NOT_EXPIRED,
+  PAIR_NOT_REJECTED
+} from "./counting-links";
 import { mapRun, type RunRow } from "./mappers";
 import type { DiscoveryRun, StoredSnapshot } from "./repositories";
 import { loadSnapshot } from "./snapshots";
@@ -88,11 +92,29 @@ export async function loadGroupRead(
     )
   ).rows[0]?.id;
   const ownSnapshot = ownId ? await loadSnapshot(client, ownId) : null;
+  // O's own expired links: their far ends stay on O's page, and only O's
+  // (#903). Loaded before every other query, so the far ends' characters,
+  // suppression and rows are read like any member's.
+  const expiredRows = await client.query<{
+    observer: string;
+    far_end: string;
+    source: ObservationSource;
+  }>(
+    `SELECT DISTINCT e.observed_from_character_id AS observer,
+      CASE WHEN e.character_low_id = e.observed_from_character_id THEN e.character_high_id ELSE e.character_low_id END AS far_end,
+      e.source
+    FROM character_connections e
+    WHERE e.kind = 'observed' AND NOT (${OBSERVED_NOT_EXPIRED("e.observed_at")})
+      AND ${PAIR_NOT_REJECTED("e.character_low_id", "e.character_high_id")}
+      AND e.observed_from_character_id = $1`,
+    [root.id]
+  );
   const ids = [
     ...new Set([
       root.id,
       ...storedMemberIds,
-      ...(ownSnapshot?.characters.map((c) => c.characterId) ?? [])
+      ...(ownSnapshot?.characters.map((c) => c.characterId) ?? []),
+      ...expiredRows.rows.map((row) => row.far_end)
     ])
   ];
   // Include resolved manual targets for the folded-in makers too.
@@ -281,6 +303,15 @@ export async function loadGroupRead(
     rejectedPairs: new Set(
       rejectedRows.rows.map((row) => rejectedPairKey(row.low, row.high))
     ),
+    expiredOwnLinks: new Map([
+      [
+        root.id,
+        expiredRows.rows.map((row) => ({
+          farEnd: row.far_end,
+          strength: familyOf(row.source)
+        }))
+      ]
+    ]),
     warcraftLogsIds,
     sharedIdentity: (id) =>
       new Set(

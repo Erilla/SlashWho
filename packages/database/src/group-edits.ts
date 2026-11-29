@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import {
+  groupPageMakers,
   groupPageMembers,
   canonicalCharacterId,
   type CharacterKey
@@ -334,11 +335,13 @@ export function createGroupEdits(
           const read = await loadGroupRead(client, root, new Date());
           const id = read?.graph.idOf(root);
           if (!read || !id) return "missing";
+          // A far end kept on the page only by an expired link is not a
+          // maker: its own rows are not this page's to delete (#903).
           const makers = [
             ...new Set([
               id,
               ...read.storedMemberIds,
-              ...groupPageMembers(id, read.graph)
+              ...groupPageMakers(id, read.graph)
             ])
           ];
           const targetId = read.graph.idOf(target);
@@ -368,10 +371,13 @@ export function createGroupEdits(
         const read = await loadGroupRead(client, root, new Date());
         const id = read?.graph.idOf(root);
         if (!read || !id) return "missing";
+        // Every page member is an exclusion target, an expired far end
+        // included; only the makers leave such a far end out (#903).
         const visible = groupPageMembers(id, read.graph);
+        const pageMakers = groupPageMakers(id, read.graph);
         const makers = excluded
-          ? [...visible]
-          : [...new Set([id, ...read.storedMemberIds, ...visible])];
+          ? [...pageMakers]
+          : [...new Set([id, ...read.storedMemberIds, ...pageMakers])];
         let updated = false;
         for (const target of targets) {
           const targetId = read.graph.idOf(target);

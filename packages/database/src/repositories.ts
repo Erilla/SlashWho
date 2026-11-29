@@ -2172,6 +2172,20 @@ export interface CharacterConnectionRepository {
      */
     rejoins?: number;
   }>;
+  /**
+   * Recomputes groups whose `links_valid_until` has passed, oldest first,
+   * one short groups-locked transaction per group, until none is due or the
+   * budget is spent (#903). Each transaction picks its own next group, so
+   * overlapping passes serialise on the groups lock. A recompute always
+   * leaves `links_valid_until` later than `now()` or NULL, so the column is
+   * the pass's saved position.
+   */
+  expiryPass?(input: { budgetMs: number }): Promise<{
+    groupsRecomputed: number;
+    mergedGroups: number;
+    merges?: readonly CharacterGroupMerge[];
+    rejoins: number;
+  }>;
   recomputePass(input: { budgetMs: number }): Promise<{
     groupsRecomputed: number;
     /** Previously-ungrouped characters newly assigned a group this call. */

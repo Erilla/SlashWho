@@ -216,6 +216,16 @@ export function assignGroupIds(
   return { assignments, deletedGroupIds };
 }
 
+/**
+ * How long an `observed` link keeps counting after it was last observed
+ * (#903). A character is keyed by region, realm and name, so a sold or
+ * renamed character can carry an old link that is no longer true; one never
+ * re-observed stops joining groups after this. Manual links, applicant links
+ * and rejections never expire. #719's 28-day bound, if built, must stay at
+ * or under half of this.
+ */
+export const CONNECTION_MERGE_TTL_DAYS = 90;
+
 export type LinkStrength = "raiderio" | "fingerprint" | "manual";
 export type StrengthLink = Readonly<{
   a: string;
@@ -283,6 +293,15 @@ export type GroupGraph = Readonly<{
    * the pairs themselves (#903).
    */
   rejectedPairs: ReadonlySet<string>;
+  /**
+   * By observer id: that observer's own expired observed links, each far end
+   * with its link's strength. An expired link no longer counts, but its far
+   * end stays on its observer's page, and on no other (#903).
+   */
+  expiredOwnLinks: ReadonlyMap<
+    string,
+    readonly Readonly<{ farEnd: string; strength: LinkStrength }>[]
+  >;
 }>;
 
 /** One key per unordered pair, for `GroupGraph.rejectedPairs`. */
@@ -290,7 +309,20 @@ export function rejectedPairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
-/** Walk current links within the stored group, then fold in the opened snapshot. */
+/**
+ * The page members whose rows a write that clears may act through: every
+ * page member except a far end that only an expired link of the origin's
+ * keeps on the page. Such a far end is shown, researched and can be
+ * excluded, but its own rows are not the page's to delete (#903).
+ */
+export function groupPageMakers(
+  originId: string,
+  graph: GroupGraph
+): Set<string> {
+  return groupPageMembers(originId, { ...graph, expiredOwnLinks: new Map() });
+}
+
+/** Walk current links within the stored group, then fold in the opened snapshot and the origin's expired far ends. */
 export function groupPageMembers(
   originId: string,
   graph: GroupGraph
@@ -318,13 +350,19 @@ export function groupPageMembers(
       }
     }
   }
-  // The fold-in. A snapshot member with a rejected pair against any member
-  // the walk reached is skipped: "Not the same person" separated it from
-  // this page, and O's own snapshot must not bring it back (#903). The walk
-  // is finished first, so the check sees every live member, never a
-  // half-built page.
+  // The fold-in and the expired far ends. A character with a rejected pair
+  // against any member the walk reached is skipped: "Not the same person"
+  // separated it from this page, and neither O's own snapshot nor O's own
+  // expired link may bring it back (#903). The walk is finished first, so
+  // the check sees every live member, never a half-built page.
   const walked = [...members];
-  for (const id of graph.snapshotMembers?.get(originId) ?? []) {
+  const farEnds = (graph.expiredOwnLinks.get(originId) ?? []).map(
+    (link) => link.farEnd
+  );
+  for (const id of [
+    ...(graph.snapshotMembers?.get(originId) ?? []),
+    ...farEnds
+  ]) {
     if (graph.suppressed.has(id) || members.has(id)) continue;
     if (
       walked.some((member) =>

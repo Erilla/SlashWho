@@ -41,6 +41,12 @@ const SOURCE_STRENGTH: Record<RankedSubject["source"], number> = {
   manually_added: 0
 };
 
+const STRENGTH_RANK: Record<LinkStrength, number> = {
+  raiderio: 2,
+  fingerprint: 1,
+  manual: 0
+};
+
 export function resolveGroupSubjects(
   originKey: CharacterKey,
   graph: GroupGraph,
@@ -50,10 +56,24 @@ export function resolveGroupSubjects(
   const originId = graph.idOf(originKey);
   if (!originId || graph.suppressed.has(originId)) return null;
   const members = pageMembers(originId, graph);
+  // Strengths come from live links only. The origin's own expired links
+  // then label their far ends, and nothing else: each far end takes the
+  // stronger of its expired link's strength and its live path's, so it never
+  // weakens and is never "unreachable", while no other member's label can
+  // ride on an expired link (#903).
   const strengths = pathStrengths(
     originId,
     graph.links.filter((link) => members.has(link.a) && members.has(link.b))
   );
+  for (const link of graph.expiredOwnLinks.get(originId) ?? []) {
+    if (!members.has(link.farEnd)) continue;
+    const live = strengths.get(link.farEnd);
+    if (
+      live === undefined ||
+      STRENGTH_RANK[link.strength] > STRENGTH_RANK[live]
+    )
+      strengths.set(link.farEnd, link.strength);
+  }
   const pageSnapshotSources = [...(graph.snapshotSources ?? [])]
     .filter(([rootId]) => members.has(rootId))
     .sort(

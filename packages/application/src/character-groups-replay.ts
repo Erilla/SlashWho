@@ -5,6 +5,7 @@ import type {
 import {
   canonicalCharacterId,
   components,
+  rejectedPairKey,
   pathStrengths,
   type CharacterKey,
   type GroupGraph,
@@ -463,6 +464,44 @@ export function auditDrift(audit: CharacterGroupsAudit): {
   );
   const boundMs = pendingDriftBoundMs(audit.maintenance);
   const staleBefore = audit.now.getTime() - boundMs;
+  // Expiry (#903) splits groups in the links the moment a link passes the
+  // TTL, writing no ledger row, while the stored group waits for the
+  // maintenance pass. A group whose `links_valid_until` has passed is
+  // pending from that time. One never recomputed since phase 3 shipped has
+  // no value, so it is pending from the first phase 3 recompute seen, or
+  // from now when there is none, if an expired link is what splits it.
+  const counting = new Set(
+    audit.graph.links.map((link) => rejectedPairKey(link.a, link.b))
+  );
+  const expiredLinks = audit.linksIgnoringExpiry.filter(
+    (link) => !counting.has(rejectedPairKey(link.a, link.b))
+  );
+  const phaseThreeSince = Math.min(
+    audit.now.getTime(),
+    ...[...audit.groups.values()].flatMap((group) =>
+      group.linksValidUntil ? [group.recomputedAt.getTime()] : []
+    )
+  );
+  const expiryPendingSince = (
+    groupId: string,
+    partOfId: ReadonlyMap<string, number>
+  ): number | null => {
+    const group = audit.groups.get(groupId);
+    if (!group) return null;
+    const at = group.linksValidUntil
+      ? group.linksValidUntil.getTime() <= audit.now.getTime()
+        ? group.linksValidUntil.getTime()
+        : null
+      : expiredLinks.some(
+            (link) =>
+              groupOf.get(link.a) === groupId &&
+              groupOf.get(link.b) === groupId &&
+              partOfId.get(link.a) !== partOfId.get(link.b)
+          )
+        ? Math.max(group.recomputedAt.getTime(), phaseThreeSince)
+        : null;
+    return at === null || cycleCoveredAfter(at) ? null : at;
+  };
   const storedGroupOf = (id: string) => groupOf.get(id) ?? `ungrouped\0${id}`;
 
   for (const indices of clusters.values()) {
@@ -486,6 +525,7 @@ export function auditDrift(audit: CharacterGroupsAudit): {
     // change.
     const triggers = [
       ...groupIds.flatMap((id) => groupPendingSince(id) ?? []),
+      ...groupIds.flatMap((id) => expiryPendingSince(id, partOf) ?? []),
       ...ungrouped.flatMap((id) => {
         // Every ungrouped character has its creation loaded; a missing one
         // counts as created long ago, so it can never wait unbounded.
@@ -720,19 +760,42 @@ export function comparePages(
     // rejection is what removed it: the character is reachable from O over
     // the links as they would be without any rejection, and not over the
     // counting links (#903). Anything else removed still fails.
-    let reach: { counting: Set<string>; unrejected: Set<string> } | null = null;
-    const removedByRejection = (candidate: CharacterKey) => {
-      const id = graph.idOf(candidate);
-      if (id === undefined) return false;
-      reach ??= {
+    // Likewise expiry: reachable were no link expired, and not now. A far
+    // end of O's own expired link is never removed from O's page, so its
+    // removal is never explained.
+    let reach: {
+      counting: Set<string>;
+      unrejected: Set<string>;
+      unexpired: Set<string>;
+    } | null = null;
+    const reachOf = () =>
+      (reach ??= {
         counting: reachable(originId, graph.links, graph.suppressed),
         unrejected: reachable(
           originId,
           audit.linksIgnoringRejections,
           graph.suppressed
+        ),
+        unexpired: reachable(
+          originId,
+          audit.linksIgnoringExpiry,
+          graph.suppressed
         )
-      };
-      return reach.unrejected.has(id) && !reach.counting.has(id);
+      });
+    const ownFarEnds = new Set(
+      (graph.expiredOwnLinks.get(originId) ?? []).map((link) => link.farEnd)
+    );
+    const removedBy = (
+      candidate: CharacterKey
+    ): "removed_rejected" | "removed_expired" | null => {
+      const id = graph.idOf(candidate);
+      if (id === undefined) return null;
+      const known = reachOf();
+      if (known.counting.has(id)) return null;
+      if (known.unrejected.has(id)) return "removed_rejected";
+      if (known.unexpired.has(id) && !ownFarEnds.has(id))
+        return "removed_expired";
+      return null;
     };
     const todayKeys = new Set<string>();
     for (const row of todayRows) {
@@ -744,9 +807,14 @@ export function comparePages(
             check: "removed",
             detail: `${describeKey(candidate)} from ${page}`
           };
-          if (removedByRejection(candidate)) {
-            bump("removedByRejection");
-            reports.push({ ...finding, check: "removed_rejected" });
+          const explained = removedBy(candidate);
+          if (explained) {
+            bump(
+              explained === "removed_rejected"
+                ? "removedByRejection"
+                : "removedByExpiry"
+            );
+            reports.push({ ...finding, check: explained });
           } else failures.push(finding);
         }
       }

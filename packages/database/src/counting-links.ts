@@ -1,3 +1,5 @@
+import { CONNECTION_MERGE_TTL_DAYS } from "@slashwho/domain";
+
 /**
  * One counting predicate for recompute, rebuild, audit, production reads and
  * #813's link step (#738).
@@ -24,18 +26,32 @@ export function PAIR_NOT_REJECTED(a: string, b: string): string {
 }
 
 /**
+ * True when an observed row was last observed within
+ * `CONNECTION_MERGE_TTL_DAYS` of the transaction's `now()`, so one
+ * consistent read sees one cut-off. Manual rows and rejections never expire.
+ */
+export function OBSERVED_NOT_EXPIRED(observedAt: string): string {
+  return `${observedAt} > now() - make_interval(days => ${CONNECTION_MERGE_TTL_DAYS})`;
+}
+
+/**
  * The counting links, each with its source (null for a manual link). Built by
  * one function so a variant can only ever drop a rule, never restate one:
  * `rejections: false` is for the replay alone, which explains a removal by
- * comparing reach with and without the rejection rule.
+ * comparing reach with and without the rejection rule; `expiry: false` is
+ * for a cut's direct links, and for the replay's same comparison of expiry.
  */
 function countingLinksWithStrength(
-  options: { rejections: boolean } = { rejections: true }
+  options: { rejections?: boolean; expiry?: boolean } = {}
 ): string {
-  const observedRejection = options.rejections
+  const { rejections = true, expiry = true } = options;
+  const observedRejection = rejections
     ? `AND ${PAIR_NOT_REJECTED("connection.character_low_id", "connection.character_high_id")}`
     : "";
-  const manualRejection = options.rejections
+  const observedExpiry = expiry
+    ? `AND ${OBSERVED_NOT_EXPIRED("connection.observed_at")}`
+    : "";
+  const manualRejection = rejections
     ? `AND ${PAIR_NOT_REJECTED("manual.root_character_id", "target.id")}`
     : "";
   return `
@@ -44,6 +60,7 @@ function countingLinksWithStrength(
   FROM character_connections connection
   WHERE connection.kind = 'observed'
     ${observedRejection}
+    ${observedExpiry}
   UNION
   SELECT manual.root_character_id, target.id, NULL
   FROM manual_dossier_connections manual
@@ -61,6 +78,11 @@ export const LINKS_IGNORING_REJECTIONS = countingLinksWithStrength({
   rejections: false
 });
 
+/** The replay's comparison only: what would count were no link expired. */
+export const LINKS_IGNORING_EXPIRY = countingLinksWithStrength({
+  expiry: false
+});
+
 export const COUNTING_LINKS = `SELECT DISTINCT a, b FROM (${COUNTING_LINKS_WITH_STRENGTH}) counting`;
 
 /**
@@ -69,7 +91,27 @@ export const COUNTING_LINKS = `SELECT DISTINCT a, b FROM (${COUNTING_LINKS_WITH_
  * only difference from `COUNTING_LINKS_FROM` is expiry, so a cut also
  * rejects an expired link, and its re-observation cannot rejoin (#903).
  */
-export const DIRECT_LINKS_FROM = `SELECT DISTINCT a, b FROM (${countingLinksWithStrength()}) direct_links WHERE a = ANY($1::uuid[]) OR b = ANY($1::uuid[])`;
+export const DIRECT_LINKS_FROM = `SELECT DISTINCT a, b FROM (${countingLinksWithStrength({ expiry: false })}) direct_links WHERE a = ANY($1::uuid[]) OR b = ANY($1::uuid[])`;
+
+/**
+ * `links_valid_until` for the group of the character ids in $1: the oldest
+ * counting observed pair's newest observation, plus the TTL. A pair counts
+ * while any of its rows is fresh, so it lasts as long as its newest row.
+ * NULL when the group has no counting observed link. Always later than
+ * `now()` when not NULL, because only counting rows are read.
+ */
+export const LINKS_VALID_UNTIL = `
+  SELECT min(last_observed) + make_interval(days => ${CONNECTION_MERGE_TTL_DAYS}) AS links_valid_until
+  FROM (
+    SELECT max(connection.observed_at) AS last_observed
+    FROM character_connections connection
+    WHERE connection.kind = 'observed'
+      AND connection.character_low_id = ANY($1::uuid[])
+      AND connection.character_high_id = ANY($1::uuid[])
+      AND ${OBSERVED_NOT_EXPIRED("connection.observed_at")}
+      AND ${PAIR_NOT_REJECTED("connection.character_low_id", "connection.character_high_id")}
+    GROUP BY connection.character_low_id, connection.character_high_id
+  ) pairs`;
 export const COUNTING_LINKS_FROM = `SELECT a, b FROM (${COUNTING_LINKS}) counting_from WHERE a = ANY($1::uuid[]) OR b = ANY($1::uuid[])`;
 
 /**

@@ -1,4 +1,4 @@
-import { COUNTING_LINKS } from "./counting-links";
+import { COUNTING_LINKS, LINKS_VALID_UNTIL } from "./counting-links";
 /**
  * The rebuild retains the migration's pinned backfill structure
  * (`drizzle/0069_character_groups.sql`), with counting links shared with live
@@ -132,5 +132,17 @@ WITH RECURSIVE edges AS (
 )
 INSERT INTO "character_group_members" ("character_id", "group_id")
 SELECT labelled.character_id, labelled.group_id FROM labelled JOIN inserted ON inserted.id = labelled.group_id
-ON CONFLICT (character_id) DO UPDATE SET group_id = EXCLUDED.group_id;`
+ON CONFLICT (character_id) DO UPDATE SET group_id = EXCLUDED.group_id;`,
+
+  linksValidUntil: `
+-- Each rebuilt group's expiry, as a recompute writes it (#903), so the
+-- maintenance pass recomputes it when its oldest counting observed link
+-- expires. The rebuild alone does this; the migration's backfill predates it.
+UPDATE "character_groups" g
+SET "links_valid_until" = (
+  ${LINKS_VALID_UNTIL.replaceAll(
+    "$1::uuid[]",
+    "(SELECT array_agg(character_id) FROM character_group_members WHERE group_id = g.id)::uuid[]"
+  )}
+);`
 } as const;

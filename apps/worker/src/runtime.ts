@@ -1250,7 +1250,13 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
 }
 
 /** How long one maintenance cycle may spend recomputing character groups (#738). */
-const CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS = 30_000;
+export const CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS = 30_000;
+
+/**
+ * The share of that budget the expiry step may take first (#903). Capped so
+ * a mass expiry cannot starve the recompute cycle, which keeps the rest.
+ */
+export const CHARACTER_GROUPS_EXPIRY_BUDGET_MS = 15_000;
 
 /**
  * The hourly maintenance: the existing cache cleanup, then the character
@@ -1278,19 +1284,74 @@ async function maintenanceCleanup(context: WorkerContext): Promise<void> {
       });
     }
   } finally {
-    await characterGroupsRecompute(context);
+    // Expiry first, in its own try, so neither the cleanup's failure nor its
+    // own skips the recompute cycle, which takes what is left of the budget.
+    const groupsStartedAt = context.clock();
+    await characterGroupsExpiry(context);
+    await characterGroupsRecompute(
+      context,
+      CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS -
+        Math.min(
+          elapsedMs(context.clock, groupsStartedAt),
+          CHARACTER_GROUPS_EXPIRY_BUDGET_MS
+        )
+    );
   }
 }
 
-async function characterGroupsRecompute(context: WorkerContext): Promise<void> {
+/** Recomputes groups whose oldest counting observed link has expired (#903). */
+async function characterGroupsExpiry(context: WorkerContext): Promise<void> {
   const { repositories, clock, logger } = context;
   const connections = repositories.characterConnections;
   if (!connections) return;
   const startedAt = clock();
   try {
-    const result = await connections.recomputePass({
-      budgetMs: CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS
+    if (!connections.expiryPass) return;
+    const result = await connections.expiryPass({
+      budgetMs: CHARACTER_GROUPS_EXPIRY_BUDGET_MS
     });
+    logger?.info({
+      event: "character_groups_expiry",
+      groupsRecomputed: result.groupsRecomputed,
+      mergedGroups: result.mergedGroups,
+      durationMs: elapsedMs(clock, startedAt)
+    });
+    const notifier = createFingerprintAlertNotifier(context.config, {
+      logger
+    });
+    // The pass's recomputes close over group co-membership, so they can
+    // merge groups as the recompute cycle can: alerted the same way.
+    if (result.mergedGroups > 0) {
+      logger?.info({
+        event: "character_groups_merged",
+        stage: "maintenance",
+        mergedGroups: result.mergedGroups,
+        ...(result.merges?.length ? { merges: result.merges } : {})
+      });
+      await notifyGroupMerges(notifier, result.merges ?? []);
+    }
+    await notifyGroupRejoins(notifier, result.rejoins, "maintenance", logger);
+  } catch (error) {
+    const errorCode = characterGroupsErrorCode(error);
+    logger?.info({
+      event: "character_groups_expiry_failed",
+      errorName: errorName(error),
+      ...(errorCode === undefined ? {} : { errorCode }),
+      durationMs: elapsedMs(clock, startedAt)
+    });
+  }
+}
+
+async function characterGroupsRecompute(
+  context: WorkerContext,
+  budgetMs: number
+): Promise<void> {
+  const { repositories, clock, logger } = context;
+  const connections = repositories.characterConnections;
+  if (!connections) return;
+  const startedAt = clock();
+  try {
+    const result = await connections.recomputePass({ budgetMs });
     logger?.info({
       event: "character_groups_recompute",
       ...result,

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CharacterKey, DiscoverySource } from "@slashwho/domain";
-import { groupMemberFacts, rejectedPairKey } from "@slashwho/domain";
+import {
+  CONNECTION_MERGE_TTL_DAYS,
+  groupMemberFacts,
+  groupPageMakers,
+  rejectedPairKey
+} from "@slashwho/domain";
 import {
   pageMembers,
   resolveGroupSubjects,
@@ -46,7 +51,8 @@ function graph(
     latestSnapshot: overrides.latestSnapshot ?? new Map(),
     snapshotMembers: overrides.snapshotMembers ?? new Map(),
     snapshotSources: overrides.snapshotSources ?? new Map(),
-    rejectedPairs: overrides.rejectedPairs ?? new Set()
+    rejectedPairs: overrides.rejectedPairs ?? new Set(),
+    expiredOwnLinks: overrides.expiredOwnLinks ?? new Map()
   };
 }
 
@@ -212,6 +218,85 @@ describe("page members", () => {
       rejectedPairs: new Set([rejectedPairKey("x", "a")])
     });
     expect([...pageMembers("o", g)].sort()).toEqual(["a", "o", "y"]);
+  });
+
+  it("keeps an expired link's far end on its observer's page only, never as a maker (#903)", () => {
+    // o observed k long ago; the link no longer counts, so k is in no group
+    // with o. k stays on o's page, and on no other member's.
+    const g = graph({
+      names: ["o", "a", "k", "s", "x"],
+      links: [{ a: "o", b: "a", strength: "raiderio" }],
+      groupOf: new Map([
+        ["o", "g"],
+        ["a", "g"],
+        ["k", "gk"],
+        ["s", "gs"],
+        ["x", "gx"]
+      ]),
+      suppressed: new Set(["s"]),
+      rejectedPairs: new Set([rejectedPairKey("x", "o")]),
+      expiredOwnLinks: new Map([
+        [
+          "o",
+          [
+            { farEnd: "k", strength: "fingerprint" },
+            { farEnd: "s", strength: "raiderio" },
+            { farEnd: "x", strength: "raiderio" }
+          ]
+        ]
+      ])
+    });
+    expect([...pageMembers("o", g)].sort()).toEqual(["a", "k", "o"]);
+    expect([...pageMembers("a", g)].sort()).toEqual(["a", "o"]);
+    expect([...groupPageMakers("o", g)].sort()).toEqual(["a", "o"]);
+    // Labelled by its own expired link, so never "unreachable".
+    const logged: unknown[] = [];
+    const subjects = resolveGroupSubjects(
+      key("o"),
+      g,
+      { DOSSIER_CHARACTER_CEILING: 50 },
+      { info: (value) => logged.push(value) }
+    )!;
+    expect(
+      subjects.selected.find((subject) => subject.key.name === "k")?.source
+    ).toBe("fingerprint");
+    expect(logged).toEqual([]);
+  });
+
+  it("lets an expired link label its own far end only, never another member (#903)", () => {
+    // o-m fingerprint and m-e Raider.IO are live; o-e Raider.IO expired.
+    // m's only live path is fingerprint-derived; e takes its expired link's
+    // stronger label.
+    const g = graph({
+      names: ["o", "m", "e"],
+      links: [
+        { a: "o", b: "m", strength: "fingerprint" },
+        { a: "m", b: "e", strength: "raiderio" }
+      ],
+      expiredOwnLinks: new Map([["o", [{ farEnd: "e", strength: "raiderio" }]]])
+    });
+    const labels = Object.fromEntries(
+      resolveGroupSubjects(key("o"), g, {
+        DOSSIER_CHARACTER_CEILING: 50
+      })!.selected.map((subject) => [subject.key.name, subject.source])
+    );
+    expect(labels).toMatchObject({ m: "fingerprint", e: "claimed" });
+  });
+
+  it("never weakens a far end's live label to its expired link's (#903)", () => {
+    // o-e is live Raider.IO and o's own o-e fingerprint observation expired:
+    // e stays "claimed".
+    const g = graph({
+      names: ["o", "e"],
+      links: [{ a: "o", b: "e", strength: "raiderio" }],
+      expiredOwnLinks: new Map([
+        ["o", [{ farEnd: "e", strength: "fingerprint" }]]
+      ])
+    });
+    const e = resolveGroupSubjects(key("o"), g, {
+      DOSSIER_CHARACTER_CEILING: 50
+    })!.selected.find((subject) => subject.key.name === "e");
+    expect(e?.source).toBe("claimed");
   });
 
   it("checks the fold-in against the origin itself", () => {
@@ -646,5 +731,13 @@ describe("resolveGroupSubjects", () => {
     expect(
       subjects.selected[0]?.warcraftLogsAliases?.map((alias) => alias.name)
     ).toEqual(["a"]);
+  });
+});
+
+describe("CONNECTION_MERGE_TTL_DAYS", () => {
+  it("is 90 days, the spec's link expiry (#903)", () => {
+    // #719's 28-day bound, if built, must stay at or under half of this;
+    // whichever of the two lands second asserts that relationship here.
+    expect(CONNECTION_MERGE_TTL_DAYS).toBe(90);
   });
 });

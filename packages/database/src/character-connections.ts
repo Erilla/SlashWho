@@ -1,6 +1,7 @@
 import {
   COUNTING_LINKS_FROM,
-  COUNTING_LINKS_WITH_STRENGTH
+  COUNTING_LINKS_WITH_STRENGTH,
+  LINKS_VALID_UNTIL
 } from "./counting-links";
 import type { Pool, PoolClient } from "pg";
 import {
@@ -314,6 +315,47 @@ export function createCharacterConnectionRepositories(
       };
     },
 
+    async expiryPass({ budgetMs }) {
+      const startedAt = Date.now();
+      let groupsRecomputed = 0;
+      let mergedGroups = 0;
+      let rejoins = 0;
+      const merges: CharacterGroupMerge[] = [];
+      while (Date.now() - startedAt < budgetMs) {
+        const step = await withGroupsTransaction(pool, async (client) => {
+          // Chosen inside the transaction, never prefetched: an overlapping
+          // pass may have recomputed the group a moment ago.
+          const due = await client.query<{ id: string; seed: string | null }>(
+            `SELECT g.id, (SELECT character_id FROM character_group_members
+                           WHERE group_id = g.id ORDER BY character_id LIMIT 1) AS seed
+             FROM character_groups g
+             WHERE g.links_valid_until <= now()
+             ORDER BY g.links_valid_until, g.id LIMIT 1`
+          );
+          const group = due.rows[0];
+          if (!group) return null;
+          if (!group.seed) {
+            await client.query(`DELETE FROM character_groups WHERE id = $1`, [
+              group.id
+            ]);
+            return { mergedGroups: 0, rejoins: 0, merges: [] };
+          }
+          return recomputeComponent(client, group.seed);
+        });
+        if (!step) break;
+        groupsRecomputed += 1;
+        mergedGroups += step.mergedGroups;
+        rejoins += step.rejoins;
+        merges.push(...step.merges);
+      }
+      return {
+        groupsRecomputed,
+        mergedGroups,
+        rejoins,
+        ...(merges.length ? { merges } : {})
+      };
+    },
+
     async recomputePass({ budgetMs }) {
       const startedAt = Date.now();
       const withinBudget = () => Date.now() - startedAt < budgetMs;
@@ -526,6 +568,7 @@ export function createCharacterConnectionRepositories(
         await client.query(REBUILD_SQL.fingerprint);
         await client.query(REBUILD_SQL.markerAndLedger);
         await client.query(REBUILD_SQL.groups);
+        await client.query(REBUILD_SQL.linksValidUntil);
         const rejoins = [...(await together())].filter(
           (pair) => !togetherBefore.has(pair)
         ).length;
@@ -706,9 +749,13 @@ export async function recomputeComponent(
           `INSERT INTO character_groups DEFAULT VALUES RETURNING id`
         )
       ).rows[0]!.id;
+    // When this group's oldest counting observed link expires, rewritten
+    // with its membership: the maintenance pass recomputes it then (#903).
     await client.query(
-      `UPDATE character_groups SET recomputed_at = now() WHERE id = $1`,
-      [groupId]
+      `UPDATE character_groups SET recomputed_at = now(),
+         links_valid_until = (${LINKS_VALID_UNTIL.replaceAll("$1", "$2")})
+       WHERE id = $1`,
+      [groupId, assignment.members]
     );
     await client.query(
       `INSERT INTO character_group_members (character_id, group_id) SELECT unnest($1::uuid[]), $2
