@@ -189,6 +189,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "rate_limit_expiry_out_of_range",
   "rate_limit_out_of_range",
   "rate_limit_retry_missing",
+  "rejection_did_not_split",
   "retry_delay_update_failed",
   "search_reservation_charge_missing",
   "search_reservation_not_cancellable",
@@ -207,6 +208,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "warcraftlogs_not_found",
   "warcraftlogs_schema_drift",
   "warcraftlogs_transient",
+  "webhook_delivery_failed",
   "worker_health_probe_invalid",
   "worker_queue_depth_invalid",
   "worker_shutdown"

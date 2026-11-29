@@ -13,6 +13,8 @@ export type NotifierOptions = {
   logger?: DiscoveryLogger | undefined;
   fetch?: typeof globalThis.fetch;
   timeoutMs?: number;
+  /** Throw on a failed delivery, for a queued alert that must retry. */
+  throwOnFailure?: boolean;
 };
 
 /**

@@ -13,6 +13,10 @@ const allowlist = new Set([
   "status",
   "durationMs",
   "count",
+  // character_groups_rejoined: rejected pairs a web edit put back together,
+  // counts only (#903).
+  "stage",
+  "rejoins",
   // Bounded error name and closed code. Messages, bodies, URLs and payloads stay out by
   // construction: any field not named here is dropped before serialization.
   "errorName",

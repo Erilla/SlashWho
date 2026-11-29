@@ -18,6 +18,8 @@ const baseFields = new Set([
   "status",
   "durationMs",
   "count",
+  "stage",
+  "rejoins",
   "errorName",
   "errorCode",
   "reason"

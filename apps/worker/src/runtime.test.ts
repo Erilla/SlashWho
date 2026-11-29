@@ -68,6 +68,7 @@ vi.mock("./applicant-links", () => ({
     skipped_region: 0,
     skipped_excluded: 0,
     skipped_cross_group: 0,
+    skipped_rejected: 0,
     needed_link_pairs: 0,
     expired: 0,
     failed: 0

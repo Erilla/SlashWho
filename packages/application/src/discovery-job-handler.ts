@@ -25,7 +25,7 @@ import {
 } from "@slashwho/domain";
 
 import { bestEffort } from "./best-effort";
-import { notifyGroupMerges } from "./group-merge-alert";
+import { notifyGroupMerges, notifyGroupRejoins } from "./group-merge-alert";
 import { excludeBlizzardSlotWait } from "./blizzard-slot-wait";
 import { createBlizzardFingerprintAdapter } from "./blizzard-fingerprint-adapter";
 import { measuredRepositories } from "./measured-repositories";
@@ -166,7 +166,8 @@ export type FingerprintAlertNotifier = {
       | "applicant_new_intents"
       | "applicant_backlog_pressure"
       | "applicant_input_truncated"
-      | "character_groups_merged";
+      | "character_groups_merged"
+      | "character_groups_rejoined";
     details: Record<string, number>;
     applicant?: {
       battletag?: string | undefined;
@@ -472,12 +473,14 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
     if (signal.aborted) return;
     let mergedGroups: number;
     let merges: readonly CharacterGroupMerge[];
+    let rejoins: number;
     try {
       const recomputed = await connections.recomputeGroupsOf(
         result.changedCharacterIds
       );
       mergedGroups = recomputed.mergedGroups;
       merges = recomputed.merges ?? [];
+      rejoins = recomputed.rejoins ?? 0;
     } catch (error) {
       logObservationFailure("recompute", error);
       return;
@@ -496,6 +499,12 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
       }
     }
     await notifyGroupMerges(options.fingerprintAlertNotifier, merges);
+    await notifyGroupRejoins(
+      options.fingerprintAlertNotifier,
+      rejoins,
+      "publication",
+      options.logger
+    );
   }
 
   function logObservationFailure(

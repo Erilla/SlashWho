@@ -5,6 +5,7 @@ export const publicErrorCodeSchema = z.enum([
   "character_not_found",
   "connection_not_found",
   "connection_rejected",
+  "connection_rejection_unavailable",
   "historic_alias_duplicate",
   "historic_alias_self",
   "historic_alias_not_found",
@@ -25,6 +26,7 @@ export const publicErrorHttpStatus = {
   character_not_found: 404,
   connection_not_found: 404,
   connection_rejected: 409,
+  connection_rejection_unavailable: 503,
   historic_alias_duplicate: 409,
   historic_alias_self: 400,
   historic_alias_not_found: 404,
@@ -49,6 +51,8 @@ export const publicErrorMessages = {
   connection_not_found: "The character is no longer linked to this dossier.",
   connection_rejected:
     "Undo the rejection before adding this manual connection.",
+  connection_rejection_unavailable:
+    "The character could not be separated just now. Try again.",
   historic_alias_duplicate: "This historic alias is already linked.",
   historic_alias_self: "A character cannot be its own historic alias.",
   historic_alias_not_found: "This historic alias is no longer linked.",

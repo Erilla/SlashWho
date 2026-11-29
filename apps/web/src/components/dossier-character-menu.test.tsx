@@ -346,3 +346,46 @@ it("does not infer a manual connection from source when the group explicitly den
     screen.queryByRole("menuitem", { name: "Remove…" })
   ).not.toBeInTheDocument();
 });
+
+it("separates a character as not the same person once confirmed (#903)", async () => {
+  const fetchMock = stubFetch();
+  const onChanged = vi.fn();
+  render(
+    <DossierCharacterMenu
+      character={{ ...character, source: "fingerprint_derived" }}
+      onChanged={onChanged}
+      root={root}
+    />
+  );
+
+  const { user } = await openMenu();
+  await user.click(
+    screen.getByRole("menuitem", { name: "Not the same person…" })
+  );
+  const dialog = screen.getByRole("dialog", {
+    name: "Ryalts is not the same person"
+  });
+  expect(dialog).toHaveTextContent("Characters linked only through Ryalts");
+  await user.click(screen.getByRole("button", { name: "Not the same person" }));
+
+  expect(fetchMock).toHaveBeenCalledWith(`${connectionsPath}/rejections`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      characterUrl: "https://raider.io/characters/eu/draenor/ryalts"
+    })
+  });
+  await waitFor(() =>
+    expect(onChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "rejected" })
+    )
+  );
+});
+
+it("never offers Not the same person on the page's own character", async () => {
+  render(<DossierCharacterMenu character={character} root={character.key} />);
+  await openMenu();
+  expect(
+    screen.queryByRole("menuitem", { name: "Not the same person…" })
+  ).not.toBeInTheDocument();
+});

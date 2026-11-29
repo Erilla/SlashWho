@@ -111,6 +111,7 @@ function withGroupRead(repositories: Repositories): GroupRead {
   };
   const group: GroupRead = {
     groupId: "group",
+    rejected: [],
     storedMemberIds: [...graph.characters.keys()],
     graph,
     ownSnapshot: snapshot,
@@ -4386,6 +4387,51 @@ describe("manually connected characters", () => {
         characterUrl: "https://raider.io/characters/eu/silvermoon/manual"
       })
     ).resolves.toEqual({ kind: "missing" });
+  });
+
+  it("maps rejection results: missing stays missing, a wrapped split failure is unavailable (#903)", async () => {
+    const { dossiers, repositories } = fixture();
+    const connections = repositories.manualConnections as unknown as {
+      rejectFromGroup: ReturnType<typeof vi.fn>;
+      undoRejection: ReturnType<typeof vi.fn>;
+    };
+    connections.rejectFromGroup = vi.fn().mockResolvedValue("missing");
+    connections.undoRejection = vi.fn().mockResolvedValue("missing");
+    const input = {
+      characterUrl: "https://raider.io/characters/eu/silvermoon/manual"
+    };
+
+    await expect(
+      dossiers.rejectConnectedCharacter(root, input)
+    ).resolves.toEqual({ kind: "missing" });
+    await expect(
+      dossiers.undoConnectedCharacterRejection(root, input)
+    ).resolves.toEqual({ kind: "missing" });
+
+    connections.rejectFromGroup.mockResolvedValue("rejected");
+    connections.undoRejection.mockResolvedValue("undone");
+    await expect(
+      dossiers.rejectConnectedCharacter(root, input)
+    ).resolves.toEqual({ kind: "rejected" });
+    await expect(
+      dossiers.undoConnectedCharacterRejection(root, input)
+    ).resolves.toEqual({ kind: "undone" });
+
+    // Matched by code through a wrapper's cause, never by class.
+    connections.rejectFromGroup.mockRejectedValue(
+      new Error("edit failed", {
+        cause: Object.assign(new Error("inner"), {
+          code: "rejection_did_not_split"
+        })
+      })
+    );
+    await expect(
+      dossiers.rejectConnectedCharacter(root, input)
+    ).resolves.toEqual({ kind: "unavailable" });
+    connections.rejectFromGroup.mockRejectedValue(new Error("other"));
+    await expect(
+      dossiers.rejectConnectedCharacter(root, input)
+    ).rejects.toThrow("other");
   });
 
   it("refuses a removal whose character cannot be parsed", async () => {

@@ -18,7 +18,9 @@ import {
 } from "../../packages/application/src";
 import { resolveSubjects } from "../../packages/application/src/dossier-subjects";
 import {
+  RejectionDidNotSplitError,
   countingComponents,
+  rejectedBetweenIds,
   loadCharacterGroupsAudit
 } from "../../packages/database/src";
 import {
@@ -431,6 +433,362 @@ describe("character groups: rejections (#903)", () => {
           )
         ).rowCount
       ).toBe(0);
+    });
+  });
+
+  describe("Not the same person", () => {
+    const edits = () => repositories.manualConnections;
+
+    async function page(origin = "o"): Promise<string[]> {
+      return (
+        (
+          await resolveSubjects(key(origin), repositories, {
+            DOSSIER_CHARACTER_CEILING: 50
+          })
+        )?.selected
+          .map((subject) => subject.key.name)
+          .sort() ?? []
+      );
+    }
+
+    async function rejections(): Promise<string[]> {
+      const rows = await pool.query<{ pair: string }>(
+        `SELECT subject.normalized_name || ':' ||
+                (CASE WHEN r.character_low_id = r.rejected_character_id
+                      THEN high.normalized_name ELSE low.normalized_name END) AS pair
+         FROM character_connections r
+         JOIN characters subject ON subject.id = r.rejected_character_id
+         JOIN characters low ON low.id = r.character_low_id
+         JOIN characters high ON high.id = r.character_high_id
+         WHERE r.kind = 'rejected'`
+      );
+      return rows.rows.map((row) => row.pair).sort();
+    }
+
+    async function observe(a: string, b: string, observer = a): Promise<void> {
+      const [x, y] = [await idOf(key(a)), await idOf(key(b))];
+      await pool.query(
+        `INSERT INTO character_connections
+           (character_low_id, character_high_id, kind, source, observed_from_character_id, discovery_run_id, observed_at)
+         VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'observed', 'claimed', $3, gen_random_uuid(), now())`,
+        [x, y, await idOf(key(observer))]
+      );
+    }
+
+    async function suppress(name: string): Promise<void> {
+      await pool.query(
+        `INSERT INTO suppressed_characters (region, realm_slug, normalized_name, reason)
+         VALUES ('eu', 'silvermoon', $1, 'test')`,
+        [name]
+      );
+    }
+
+    it("cuts a directly linked character and keeps the rest", async () => {
+      await ensure("o", "a", "x");
+      await publish(key("o"), [key("a"), key("x")]);
+      expect(await edits().rejectFromGroup!(key("o"), key("x"))).toBe(
+        "rejected"
+      );
+      expect(await rejections()).toEqual(["x:o"]);
+      expect(await page()).toEqual(["a", "o"]);
+      expect(await storedComponents()).toEqual([["a", "o"], ["x"]]);
+    });
+
+    it("cuts through a third character, taking what only the cut character reached", async () => {
+      await ensure("o", "a", "x", "beyond");
+      await publish(key("o"), [key("a")]);
+      await publish(key("a"), [key("x")]);
+      await publish(key("x"), [key("beyond")]);
+      expect(await page()).toEqual(["a", "beyond", "o", "x"]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      expect(await rejections()).toEqual(["x:a"]);
+      expect(await page()).toEqual(["a", "o"]);
+      expect(await storedComponents()).toEqual([
+        ["a", "o"],
+        ["beyond", "x"]
+      ]);
+    });
+
+    it("cuts a manual and an applicant link alike", async () => {
+      await ensure("o", "x", "y");
+      await publish(key("o"), []);
+      await manual("o", "x");
+      await manual("o", "y", "applicant_sheet");
+      await connections().recomputeGroupsOf([
+        await idOf(key("o")),
+        await idOf(key("x")),
+        await idOf(key("y"))
+      ]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      await edits().rejectFromGroup!(key("o"), key("y"));
+      expect(await rejections()).toEqual(["x:o", "y:o"]);
+      expect(await page()).toEqual(["o"]);
+      expect(await storedComponents()).toEqual([["o"], ["x"], ["y"]]);
+    });
+
+    it("rejects through a suppressed member, so lifting the suppression rejoins nothing", async () => {
+      // o-a-x and o-s-x, with s suppressed: the page reaches x through a, and
+      // the cut must also reject s-x, or x rejoins when s's suppression lifts.
+      await ensure("o", "a", "s", "x");
+      await publish(key("o"), [key("a"), key("s")]);
+      await publish(key("a"), [key("x")]);
+      await publish(key("s"), [key("x")]);
+      await suppress("s");
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      expect(await rejections()).toEqual(["x:a", "x:s"]);
+      await pool.query("DELETE FROM suppressed_characters");
+      await connections().recomputeGroupsOf([await idOf(key("o"))]);
+      expect(await page()).toEqual(["a", "o", "s"]);
+    });
+
+    it("walks the counting links, not a stored group that lags them", async () => {
+      // o-d and d-x are written but not yet recomputed: the stored group
+      // knows nothing of d, and a cut made from it would leave d-x standing.
+      await ensure("o", "a", "x", "d");
+      await publish(key("o"), [key("a"), key("x")]);
+      await observe("o", "d");
+      await observe("d", "x");
+      expect(await edits().rejectFromGroup!(key("o"), key("x"))).toBe(
+        "rejected"
+      );
+      expect(await rejections()).toEqual(["x:d", "x:o"]);
+      expect(await page()).toEqual(["a", "d", "o"]);
+    });
+
+    it("rolls the whole cut back when its rows did not split the page", async () => {
+      // A test seam for the assertion: a trigger adds a bridge o-z-x as the
+      // rejection rows land, as a concurrent writer might.
+      await ensure("o", "a", "x", "z");
+      await publish(key("o"), [key("a"), key("x")]);
+      const [o, x, z] = [
+        await idOf(key("o")),
+        await idOf(key("x")),
+        await idOf(key("z"))
+      ];
+      await pool.query(`
+        CREATE OR REPLACE FUNCTION test_bridge() RETURNS trigger AS $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM character_connections WHERE kind = 'observed' AND source = 'fingerprint') THEN
+            INSERT INTO character_connections (character_low_id, character_high_id, kind, source, observed_from_character_id, discovery_run_id, observed_at)
+            VALUES (LEAST('${o}'::uuid, '${z}'::uuid), GREATEST('${o}'::uuid, '${z}'::uuid), 'observed', 'fingerprint', '${z}', gen_random_uuid(), now()),
+                   (LEAST('${x}'::uuid, '${z}'::uuid), GREATEST('${x}'::uuid, '${z}'::uuid), 'observed', 'fingerprint', '${z}', gen_random_uuid(), now());
+          END IF;
+          RETURN NULL;
+        END $$ LANGUAGE plpgsql;
+        CREATE TRIGGER test_bridge AFTER INSERT ON character_connections
+          FOR EACH ROW WHEN (NEW.kind = 'rejected') EXECUTE FUNCTION test_bridge();`);
+      try {
+        await expect(
+          edits().rejectFromGroup!(key("o"), key("x"))
+        ).rejects.toBeInstanceOf(RejectionDidNotSplitError);
+      } finally {
+        await pool.query(
+          "DROP TRIGGER test_bridge ON character_connections; DROP FUNCTION test_bridge()"
+        );
+      }
+      expect(await rejections()).toEqual([]);
+      expect(await page()).toEqual(["a", "o", "x"]);
+    });
+
+    it("undoes only its own action: an earlier cut whose rows name the same pair stays", async () => {
+      await ensure("o", "a", "x");
+      await publish(key("o"), [key("a"), key("x")]);
+      await publish(key("a"), [key("x")]);
+      await edits().rejectFromGroup!(key("o"), key("a"));
+      expect(await rejections()).toEqual(["a:o", "a:x"]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      expect(await rejections()).toEqual(["a:o", "a:x", "x:o"]);
+      expect(await page()).toEqual(["o"]);
+
+      expect(await edits().undoRejection!(key("o"), key("x"))).toBe("undone");
+      expect(await rejections()).toEqual(["a:o", "a:x"]);
+      expect(await page()).toEqual(["o", "x"]);
+    });
+
+    it("lists the rejection on its page only, hides a suppressed one, and answers an undo of it as missing", async () => {
+      await ensure("o", "a", "x");
+      await publish(key("o"), [key("a"), key("x")]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      const rejected = async (origin: string) =>
+        (
+          await repositories.groupReads!.read(key(origin), new Date())
+        )?.rejected.map((entry) => entry.displayName) ?? [];
+      expect(await rejected("o")).toEqual(["x"]);
+      expect(await rejected("a")).toEqual([]);
+      await suppress("x");
+      expect(await rejected("o")).toEqual([]);
+      expect(await edits().undoRejection!(key("o"), key("x"))).toBe("missing");
+      expect(await edits().undoRejection!(key("o"), key("nobody"))).toBe(
+        "missing"
+      );
+      expect(await edits().undoRejection!(key("a"), key("x"))).toBe("missing");
+      expect(await rejections()).toEqual(["x:o"]);
+    });
+
+    it("refuses to cut the page's own character or one not on the page", async () => {
+      await ensure("o", "a", "stranger");
+      await publish(key("o"), [key("a")]);
+      expect(await edits().rejectFromGroup!(key("o"), key("o"))).toBe(
+        "missing"
+      );
+      expect(await edits().rejectFromGroup!(key("o"), key("stranger"))).toBe(
+        "missing"
+      );
+      expect(await rejections()).toEqual([]);
+    });
+
+    it("counts a singleton's rejoin by a later observation, and a web edit's", async () => {
+      await ensure("o", "a", "x", "n", "m");
+      await publish(key("o"), [key("a"), key("x")]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      // A later discovery from n claims both o and x: x is a singleton, so no
+      // multi-member merge happens, but a rejected pair is back together.
+      const run = await repositories.runs.createOrReuse(key("n"), "anonymous");
+      await repositories.runs.markRunning(run.id);
+      await repositories.snapshots.create({
+        runId: run.id,
+        rootKey: key("n"),
+        state: "complete",
+        limitationCode: null,
+        refreshedAt: new Date(),
+        characters: [
+          observation(key("n"), "n"),
+          observation(key("o"), "o", "claimed"),
+          observation(key("x"), "x", "claimed")
+        ]
+      });
+      const written = await connections().writeObservations({
+        runId: run.id,
+        observerKey: key("n"),
+        families: [
+          {
+            family: "raiderio",
+            decision: "replaced",
+            reason: "raiderio_complete",
+            sweepReservationId: null,
+            observed: [
+              { key: key("o"), source: "claimed" },
+              { key: key("x"), source: "claimed" }
+            ]
+          }
+        ]
+      });
+      const recomputed = await connections().recomputeGroupsOf(
+        written.changedCharacterIds
+      );
+      expect(recomputed.rejoins).toBe(1);
+      // Already together: a second recompute is no new rejoin.
+      expect(
+        (await connections().recomputeGroupsOf([await idOf(key("o"))])).rejoins
+      ).toBe(0);
+
+      // A web edit's recompute picks up a pending link that rejoins, and
+      // hands the count to its callback once it commits.
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      await observe("m", "x");
+      await observe("m", "o");
+      const seen: number[] = [];
+      await edits().addGroupConnection!(key("o"), key("a"), (_m, rejoins) => {
+        seen.push(rejoins);
+      });
+      // Both of the second cut's pairs, x-o and x-n, are together again.
+      expect(seen).toEqual([2]);
+    });
+
+    it("lets a reviewer link inside a rejoined group, but never a bot or #813, whose rows would make the rejoin permanent", async () => {
+      await ensure("o", "x", "n", "z");
+      await publish(key("o"), [key("x")]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      await publish(key("x"), [key("z")]);
+      // A later discovery claims both: a transient rejoin over one link.
+      await publish(key("n"), [key("o"), key("x")]);
+      expect(await storedComponents()).toEqual([["n", "o", "x", "z"]]);
+      // The reviewer is looking at that group; a link inside it merges
+      // nothing.
+      expect(await edits().canAddGroupConnection!(key("o"), key("z"))).toBe(
+        true
+      );
+      // A bot's or an applicant's row never expires, so the strict rule.
+      expect(
+        await edits().canAddGroupConnection!(key("o"), key("z"), {
+          origin: "bot"
+        })
+      ).toBe(false);
+      expect(
+        await edits().addGroupConnection!(key("o"), key("z"), undefined, {
+          origin: "bot"
+        })
+      ).toBe("rejected");
+      expect(
+        await rejectedBetweenIds(
+          pool,
+          await idOf(key("o")),
+          await idOf(key("z"))
+        )
+      ).toBe(true);
+      expect(await edits().addGroupConnection!(key("o"), key("z"))).toBe(
+        "added"
+      );
+    });
+
+    it("writes (X, O) when the page shows X with no direct link to it, so the cut holds", async () => {
+      // X is on O's page through the fold-in alone, as after a lost
+      // observation write: the cut must still write a row and hold.
+      await ensure("o", "a", "x");
+      await publish(key("o"), [key("a"), key("x")]);
+      await pool.query(
+        `DELETE FROM character_connections
+         WHERE kind = 'observed' AND (character_low_id = $1 OR character_high_id = $1)`,
+        [await idOf(key("x"))]
+      );
+      await connections().recomputeGroupsOf([
+        await idOf(key("o")),
+        await idOf(key("x"))
+      ]);
+      expect(await page()).toEqual(["a", "o", "x"]);
+      expect(await edits().rejectFromGroup!(key("o"), key("x"))).toBe(
+        "rejected"
+      );
+      expect(await rejections()).toEqual(["x:o"]);
+      expect(await page()).toEqual(["a", "o"]);
+      expect(await edits().undoRejection!(key("o"), key("x"))).toBe("undone");
+    });
+
+    it("counts the rejoins a rebuild makes", async () => {
+      await ensure("o", "x", "n");
+      await publish(key("o"), [key("x")]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      // n's snapshot claims both, but its observation write was lost: only
+      // the rebuild, from the snapshots, joins them.
+      const run = await repositories.runs.createOrReuse(key("n"), "anonymous");
+      await repositories.runs.markRunning(run.id);
+      await repositories.snapshots.create({
+        runId: run.id,
+        rootKey: key("n"),
+        state: "complete",
+        limitationCode: null,
+        refreshedAt: new Date(),
+        characters: [
+          observation(key("n"), "n"),
+          observation(key("o"), "o", "claimed"),
+          observation(key("x"), "x", "claimed")
+        ]
+      });
+      expect((await connections().rebuild()).rejoins).toBe(1);
+      expect((await connections().rebuild()).rejoins).toBe(0);
+    });
+
+    it("refuses a manual add between groups holding a rejected pair", async () => {
+      await ensure("o", "a", "x");
+      await publish(key("o"), [key("a"), key("x")]);
+      await edits().rejectFromGroup!(key("o"), key("x"));
+      expect(await edits().canAddGroupConnection!(key("a"), key("x"))).toBe(
+        false
+      );
+      expect(await edits().addGroupConnection!(key("a"), key("x"))).toBe(
+        "rejected"
+      );
+      expect(await page()).toEqual(["a", "o"]);
     });
   });
 });

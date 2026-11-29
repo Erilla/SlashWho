@@ -230,19 +230,45 @@ export interface ManualConnectionRepository {
   addGroupConnection?(
     root: CharacterKey,
     target: CharacterKey,
-    onMerged?: (merges: readonly CharacterGroupMerge[]) => void | Promise<void>,
+    onMerged?: GroupEditCallback,
     options?: { origin: "bot" }
   ): Promise<"added" | "duplicate" | "rejected">;
   removeGroupConnection?(
     root: CharacterKey,
     target: CharacterKey,
-    onMerged?: (merges: readonly CharacterGroupMerge[]) => void | Promise<void>
+    onMerged?: GroupEditCallback
   ): Promise<"removed" | "missing">;
   setGroupExcluded?(
     root: CharacterKey,
     targets: readonly CharacterKey[],
     excluded: boolean
   ): Promise<"updated" | "missing">;
+  /**
+   * "Not the same person" (#903): cuts `subject`, and every Warcraft Logs
+   * alias of it on the page, from `root`'s page. Writes a `rejected` row,
+   * under one new rejection id, from each cut character to every character
+   * `root` still reaches over live counting links that it links to directly,
+   * at any age; asserts the split; then recomputes. `missing` for a subject
+   * that is not a page member, is suppressed, or is `root` or its alias. A
+   * split the rows did not make throws `RejectionDidNotSplitError` and
+   * writes nothing.
+   */
+  rejectFromGroup?(
+    root: CharacterKey,
+    subject: CharacterKey,
+    onMerged?: GroupEditCallback
+  ): Promise<"rejected" | "missing">;
+  /**
+   * Undoes every rejection action taken on `root`'s page whose subject is
+   * `subject` or a Warcraft Logs alias of it, whole actions only, then
+   * recomputes. `missing` alike for a suppressed, unknown or never-rejected
+   * subject.
+   */
+  undoRejection?(
+    root: CharacterKey,
+    subject: CharacterKey,
+    onMerged?: GroupEditCallback
+  ): Promise<"undone" | "missing">;
   /** Exclusions for snapshot-discovered characters; manual links keep their flag. */
   listDiscoveredExclusions?(
     root: CharacterKey
@@ -2137,9 +2163,15 @@ export interface CharacterConnectionRepository {
    * `mergedGroups` counts recomputed groups that joined two or more existing
    * groups, each with more than one member.
    */
-  recomputeGroupsOf(
-    characterIds: readonly string[]
-  ): Promise<{ mergedGroups: number; merges?: readonly CharacterGroupMerge[] }>;
+  recomputeGroupsOf(characterIds: readonly string[]): Promise<{
+    mergedGroups: number;
+    merges?: readonly CharacterGroupMerge[];
+    /**
+     * Rejected pairs the recompute put back in one group, whatever the
+     * groups' sizes: the rejoin alert's count (#903).
+     */
+    rejoins?: number;
+  }>;
   recomputePass(input: { budgetMs: number }): Promise<{
     groupsRecomputed: number;
     /** Previously-ungrouped characters newly assigned a group this call. */
@@ -2154,9 +2186,29 @@ export interface CharacterConnectionRepository {
     /** Merges of multi-member groups, as `recomputeGroupsOf` counts them. */
     mergedGroups: number;
     merges?: readonly CharacterGroupMerge[];
+    /** Rejoins, as `recomputeGroupsOf` counts them. */
+    rejoins?: number;
   }>;
-  rebuild(): Promise<{ observers: number; links: number; groups: number }>;
+  /**
+   * `rejoins`: rejected pairs the rebuilt groups put together that were
+   * apart before it. The rebuild script prints it (#903).
+   */
+  rebuild(): Promise<{
+    observers: number;
+    links: number;
+    groups: number;
+    rejoins: number;
+  }>;
 }
+
+/**
+ * Called once a web edit commits, with the merges and rejoins its
+ * recomputes made. Best effort: a throw is ignored.
+ */
+export type GroupEditCallback = (
+  merges: readonly CharacterGroupMerge[],
+  rejoins: number
+) => void | Promise<void>;
 
 export type CharacterGroupMerge = Readonly<{
   groupSizes: readonly number[];

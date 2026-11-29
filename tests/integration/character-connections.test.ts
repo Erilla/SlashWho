@@ -1025,11 +1025,11 @@ describe("character connections: observation writes", () => {
       const joined = await raiderIoWrite(rootRun, rootKey, altKey);
       expect(
         await connections().recomputeGroupsOf(joined.changedCharacterIds)
-      ).toEqual({ mergedGroups: 0 });
+      ).toEqual({ mergedGroups: 0, rejoins: 0 });
       const paired = await raiderIoWrite(eveRun, eKey, thirdKey);
       expect(
         await connections().recomputeGroupsOf(paired.changedCharacterIds)
-      ).toEqual({ mergedGroups: 0 });
+      ).toEqual({ mergedGroups: 0, rejoins: 0 });
 
       // {root, alt} and {eve, third} join through root's link to third.
       const bridged = await raiderIoWrite(rootRun, rootKey, thirdKey);

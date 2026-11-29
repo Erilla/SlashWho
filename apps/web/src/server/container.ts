@@ -137,7 +137,9 @@ export type WebContainerDependencies = Readonly<{
     >;
     queue: Pick<
       DiscoveryQueue,
-      "enqueueCharacterEvidence" | "promoteCharacterEvidence"
+      | "enqueueCharacterEvidence"
+      | "promoteCharacterEvidence"
+      | "enqueueGroupRejoinNotice"
     >;
     search: Pick<SearchService, "create" | "scheduleConnectedCharacterSweep">;
     blizzard: Pick<BlizzardGateway, "getCompletedAchievements">;
@@ -244,6 +246,8 @@ export async function createWebContainer(
       repositories,
       search: searches,
       dossiers,
+      queue: initializedQueue,
+      logger: webLogger,
       config: config.application
     });
     const createWarcraftLogsGateway =

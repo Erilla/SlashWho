@@ -49,7 +49,7 @@ import {
   type WarcraftLogsGateway
 } from "@slashwho/warcraftlogs";
 import { Pool, type PoolConfig } from "pg";
-import { notifyGroupMerges } from "@slashwho/application";
+import { notifyGroupMerges, notifyGroupRejoins } from "@slashwho/application";
 
 import { createApplicantSheetClient } from "./applicant-sheet";
 import { decodeApplicantIdentity } from "./applicant-identity";
@@ -1296,6 +1296,14 @@ async function characterGroupsRecompute(context: WorkerContext): Promise<void> {
       ...result,
       durationMs: elapsedMs(clock, startedAt)
     });
+    // Whatever mergedGroups says: a singleton's rejoin merges no
+    // multi-member groups, and is the commonest rejoin (#903).
+    await notifyGroupRejoins(
+      createFingerprintAlertNotifier(context.config, { logger }),
+      result.rejoins ?? 0,
+      "maintenance",
+      logger
+    );
     if (result.mergedGroups > 0) {
       logger?.info({
         event: "character_groups_merged",
@@ -1365,6 +1373,20 @@ export async function createWorkerRuntime(
     await drainFingerprintBacklog(context, dispatchAdmittedFingerprintRun);
     await initializedQueue.workFingerprintAdmissions(
       fingerprintAdmissionWork(context, dispatchAdmittedFingerprintRun)
+    );
+    // A web edit's rejoins: the web has no webhook, so it enqueues the
+    // count and this sends it (#903).
+    await initializedQueue.workGroupRejoinNotices?.((rejoins) =>
+      notifyGroupRejoins(
+        createFingerprintAlertNotifier(context.config, {
+          logger: context.logger,
+          throwOnFailure: true
+        }),
+        rejoins,
+        "notice",
+        context.logger,
+        { rethrow: true }
+      )
     );
     await initializedQueue.scheduleEvidenceResume(() =>
       evidenceResumeSweep(context)

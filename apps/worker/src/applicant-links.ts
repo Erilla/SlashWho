@@ -1,5 +1,9 @@
 import type { Pool, PoolClient } from "pg";
-import { countingComponents, type Repositories } from "@slashwho/database";
+import {
+  countingComponents,
+  rejectedBetweenIds,
+  type Repositories
+} from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
 import { decodeApplicantIdentity } from "./applicant-identity";
 
@@ -11,6 +15,11 @@ export type ApplicantLinkCounts = {
   skipped_region: number;
   skipped_excluded: number;
   skipped_cross_group: number;
+  /**
+   * A reviewer rejected a pair between the two groups ("Not the same
+   * person"), so a link would never count (#903).
+   */
+  skipped_rejected: number;
   needed_link_pairs: number;
   expired: number;
   /** Applications whose processing threw; rolled back and moved to the back. */
@@ -33,6 +42,7 @@ function emptyCounts(): ApplicantLinkCounts {
     skipped_region: 0,
     skipped_excluded: 0,
     skipped_cross_group: 0,
+    skipped_rejected: 0,
     needed_link_pairs: 0,
     expired: 0,
     failed: 0
@@ -296,6 +306,20 @@ async function linkApplication(
         application.id,
         member.ordinal,
         "skipped_excluded",
+        counts
+      );
+      continue;
+    }
+    // Before the cross-group test: a rejected pair between the two groups
+    // means the link could never count, whatever the groups' sizes, so a
+    // resubmitted application must not keep re-adding it. The same
+    // group-against-group check the web and bot adds make (#903).
+    if (await rejectedBetweenIds(client, rootId, memberId)) {
+      await decide(
+        client,
+        application.id,
+        member.ordinal,
+        "skipped_rejected",
         counts
       );
       continue;

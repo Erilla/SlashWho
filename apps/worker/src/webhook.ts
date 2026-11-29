@@ -12,6 +12,12 @@ export type WebhookOptions = {
    * URL -- a webhook's secret is in its path.
    */
   failureRecord: Readonly<Record<string, unknown>>;
+  /**
+   * Also throw `webhook_delivery_failed` after logging a failure, for a
+   * caller that retries: a queued alert job must fail, not complete, when
+   * its alert was not delivered.
+   */
+  throwOnFailure?: boolean;
 };
 
 /**
@@ -41,11 +47,24 @@ export async function postWebhook(
         failure: "http_status",
         status: response.status
       });
+      if (options.throwOnFailure) throw new WebhookDeliveryError();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof WebhookDeliveryError) throw error;
     options.logger?.info({
       ...options.failureRecord,
       failure: "network_or_timeout"
     });
+    if (options.throwOnFailure) throw new WebhookDeliveryError();
+  }
+}
+
+/** A webhook delivery that failed, for a caller that asked to be told. */
+export class WebhookDeliveryError extends Error {
+  readonly code = "webhook_delivery_failed" as const;
+
+  constructor() {
+    super("webhook delivery failed");
+    this.name = "WebhookDeliveryError";
   }
 }

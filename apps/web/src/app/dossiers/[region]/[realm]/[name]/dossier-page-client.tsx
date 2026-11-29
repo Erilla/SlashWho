@@ -43,6 +43,7 @@ import {
 } from "../../../../../lib/use-authoritative-poll";
 import { useCharacterVisibility } from "../../../../../lib/use-character-visibility";
 import { DossierCharacterList } from "../../../../../components/dossier-character-list";
+import { DossierRejectedList } from "../../../../../components/dossier-rejected-list";
 import {
   DossierCharacterName,
   DossierCharacterProvider
@@ -1148,19 +1149,33 @@ function DossierPageState({
                   setNotice(
                     change.kind === "removed"
                       ? `${name} has been removed from this dossier.`
-                      : change.kind === "excluded"
-                        ? `${name} is excluded from this dossier.`
-                        : change.kind === "alias_added"
-                          ? `Historic alias linked to ${name}. Evidence is being re-collected.`
-                          : change.kind === "alias_removed"
-                            ? `Historic alias removed from ${name}. Evidence is being re-collected.`
-                            : `${name} is included in this dossier again.`
+                      : change.kind === "rejected"
+                        ? `${name} has been separated from this dossier as not the same person.`
+                        : change.kind === "excluded"
+                          ? `${name} is excluded from this dossier.`
+                          : change.kind === "alias_added"
+                            ? `Historic alias linked to ${name}. Evidence is being re-collected.`
+                            : change.kind === "alias_removed"
+                              ? `Historic alias removed from ${name}. Evidence is being re-collected.`
+                              : `${name} is included in this dossier again.`
                   );
                   void refreshDossier();
                 }}
                 root={dossier.root}
                 visibility={visibility}
               />
+              {canAddCharacters && dossier.rejected?.length ? (
+                <DossierRejectedList
+                  rejected={dossier.rejected}
+                  root={dossier.root}
+                  onUndone={(displayName) => {
+                    setNotice(
+                      `${formatCharacterDisplayName(displayName)} is no longer marked as not the same person.`
+                    );
+                    void refreshDossier();
+                  }}
+                />
+              ) : null}
               <DossierCuttingEdgeList
                 cuttingEdges={dossier.cuttingEdges}
                 limitations={dossier.limitations}

@@ -5,6 +5,7 @@ import {
   type DossierTierSearch,
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
+import { reportWebRejoins } from "./group-merge-alert";
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
   CharacterGroupMerge,
@@ -186,7 +187,43 @@ export type ConnectedCharacterRemovalResult =
   | { kind: "missing" }
   | { kind: "invalid"; code: "invalid_character_url" };
 
+/**
+ * "Not the same person" and its undo (#903). `missing` alike for a character
+ * that is not on the page, is suppressed or was never rejected there, so the
+ * routes are no oracle. `unavailable` is a cut that did not split, rolled
+ * back: safe to retry once.
+ */
+export type ConnectedCharacterRejectionResult =
+  | { kind: "rejected" }
+  | { kind: "undone" }
+  | { kind: "missing" }
+  | { kind: "unavailable" }
+  | { kind: "invalid"; code: "invalid_character_url" };
+
+/**
+ * `RejectionDidNotSplitError`, matched by code through any `cause` chain:
+ * this package imports only the database package's types.
+ */
+function isRejectionDidNotSplit(error: unknown): boolean {
+  for (let current = error, depth = 0; current && depth < 5; depth++) {
+    if ((current as { code?: unknown }).code === "rejection_did_not_split")
+      return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export interface ApplicantDossierService {
+  rejectConnectedCharacter(
+    root: CharacterKey,
+    input: { characterUrl: string },
+    scope?: MeasurementScope
+  ): Promise<ConnectedCharacterRejectionResult>;
+  undoConnectedCharacterRejection(
+    root: CharacterKey,
+    input: { characterUrl: string },
+    scope?: MeasurementScope
+  ): Promise<ConnectedCharacterRejectionResult>;
   addHistoricAlias(
     root: CharacterKey,
     character: CharacterKey,
@@ -1479,7 +1516,9 @@ export function createApplicantDossierService(options: {
   >;
   queue: Pick<
     DiscoveryQueue,
-    "enqueueCharacterEvidence" | "promoteCharacterEvidence"
+    | "enqueueCharacterEvidence"
+    | "promoteCharacterEvidence"
+    | "enqueueGroupRejoinNotice"
   >;
   search: Pick<SearchService, "create" | "scheduleConnectedCharacterSweep">;
   blizzard: Pick<BlizzardGateway, "getCompletedAchievements">;
@@ -1501,7 +1540,18 @@ export function createApplicantDossierService(options: {
     if (!scope) return options.repositories;
     return measuredRepositories(options.repositories, scope);
   }
-  function logWebMerges(merges: readonly CharacterGroupMerge[]) {
+  /**
+   * After a web edit commits. A rejoin is sent through the worker, which has
+   * the webhook: the web has none (#903). Best effort, like the log.
+   */
+  async function logWebMerges(
+    merges: readonly CharacterGroupMerge[],
+    rejoins = 0
+  ) {
+    await reportWebRejoins(rejoins, {
+      logger: options.logger,
+      queue: options.queue
+    });
     if (merges.length === 0) return;
     try {
       options.logger?.info({
@@ -2148,6 +2198,40 @@ export function createApplicantDossierService(options: {
       return { kind: "updated" };
     },
 
+    async rejectConnectedCharacter(root, input, scope) {
+      const subject = parseTarget(input.characterUrl);
+      if (!subject) return { kind: "invalid", code: "invalid_character_url" };
+      const connections = scopedRepositories(scope).manualConnections;
+      if (!connections.rejectFromGroup) return { kind: "missing" };
+      try {
+        const result = await connections.rejectFromGroup(
+          root,
+          subject,
+          logWebMerges
+        );
+        return result === "rejected"
+          ? { kind: "rejected" }
+          : { kind: "missing" };
+      } catch (error) {
+        // Rolled back whole. The error carries no ids, and nor does this.
+        if (isRejectionDidNotSplit(error)) return { kind: "unavailable" };
+        throw error;
+      }
+    },
+
+    async undoConnectedCharacterRejection(root, input, scope) {
+      const subject = parseTarget(input.characterUrl);
+      if (!subject) return { kind: "invalid", code: "invalid_character_url" };
+      const connections = scopedRepositories(scope).manualConnections;
+      if (!connections.undoRejection) return { kind: "missing" };
+      const result = await connections.undoRejection(
+        root,
+        subject,
+        logWebMerges
+      );
+      return result === "undone" ? { kind: "undone" } : { kind: "missing" };
+    },
+
     async removeConnectedCharacter(root, input, scope) {
       const target = parseTarget(input.characterUrl);
       if (!target) return { kind: "invalid", code: "invalid_character_url" };
@@ -2348,11 +2432,18 @@ export function createApplicantDossierService(options: {
                 }),
         ...assemblyContext(repositories, signal, overrides, scope)
       });
+      // The characters "Not the same person" cut from this page, listed
+      // on this page only, for its undo (#903). No id leaves the database.
+      const rejected = (resolved.group?.rejected ?? []).map((entry) => ({
+        characterUrl: entry.raiderIoUrl,
+        displayName: entry.displayName
+      }));
       return {
         kind: "ready",
         dossier: {
           ...dossier,
-          ...(groupStale ? { groupStale: true } : {})
+          ...(groupStale ? { groupStale: true } : {}),
+          ...(rejected.length ? { rejected } : {})
         }
       };
     }

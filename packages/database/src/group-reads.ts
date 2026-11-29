@@ -14,8 +14,22 @@ import type { DiscoveryRun, StoredSnapshot } from "./repositories";
 import { loadSnapshot } from "./snapshots";
 import { withConsistentRead, type Queryable } from "./sql";
 
+/**
+ * One row of a page's rejected list: a character "Not the same person" cut
+ * from this page, its Warcraft Logs aliases merged into one row (#903).
+ * A suppressed subject is never listed.
+ */
+export type GroupRejection = Readonly<{
+  characterIds: readonly string[];
+  keys: readonly CharacterKey[];
+  displayName: string;
+  raiderIoUrl: string;
+}>;
+
 export type GroupRead = Readonly<{
   groupId: string | null;
+  /** The characters rejected from this page, made from this page only. */
+  rejected: readonly GroupRejection[];
   storedMemberIds: readonly string[];
   graph: GroupGraph;
   ownSnapshot: StoredSnapshot | null;
@@ -300,6 +314,42 @@ export async function loadGroupRead(
       ])
     )
   };
+  const rejectedSubjects = await client.query<{
+    id: string;
+    region: CharacterKey["region"];
+    realm_slug: string;
+    normalized_name: string;
+    display_name: string;
+    raider_io_url: string;
+    wcl: number | null;
+  }>(
+    `SELECT DISTINCT c.id, c.region, c.realm_slug, c.normalized_name, c.display_name, c.raider_io_url,
+      w.character_id AS wcl
+    FROM character_connections r JOIN characters c ON c.id = r.rejected_character_id
+    LEFT JOIN warcraft_logs_character_ids w ON w.region = c.region AND w.realm_slug = c.realm_slug AND w.normalized_name = c.normalized_name
+    WHERE r.kind = 'rejected' AND r.rejected_from_character_id = $1
+      AND NOT EXISTS (SELECT 1 FROM suppressed_characters s WHERE s.region = c.region
+        AND s.realm_slug = c.realm_slug AND s.normalized_name = c.normalized_name
+        AND (s.expires_at IS NULL OR s.expires_at > $2))
+    ORDER BY c.display_name, c.id`,
+    [root.id, at]
+  );
+  const rejectionRows = new Map<string, GroupRejection>();
+  for (const row of rejectedSubjects.rows) {
+    const rowKey = row.wcl === null ? `id:${row.id}` : `wcl:${row.wcl}`;
+    const existing = rejectionRows.get(rowKey);
+    const characterKey = {
+      region: row.region,
+      realm: row.realm_slug,
+      name: row.normalized_name
+    };
+    rejectionRows.set(rowKey, {
+      characterIds: [...(existing?.characterIds ?? []), row.id],
+      keys: [...(existing?.keys ?? []), characterKey],
+      displayName: existing?.displayName ?? row.display_name,
+      raiderIoUrl: existing?.raiderIoUrl ?? row.raider_io_url
+    });
+  }
   const activeEvidence = await client.query<{
     region: CharacterKey["region"];
     realm_slug: string;
@@ -315,6 +365,7 @@ export async function loadGroupRead(
       name: row.normalized_name
     })),
     groupId: root.group_id,
+    rejected: [...rejectionRows.values()],
     storedMemberIds,
     graph,
     ownSnapshot,

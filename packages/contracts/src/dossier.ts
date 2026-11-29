@@ -528,6 +528,24 @@ export const applicantDossierSchema = z
   .object({
     root: characterKeySchema,
     groupStale: z.boolean().optional(),
+    /**
+     * Characters "Not the same person" cut from this page, made on this page,
+     * each with its undo (#903). Absent when there are none, and on payloads
+     * written before this field existed.
+     */
+    rejected: z
+      .array(
+        z
+          .object({
+            characterUrl: z.url({
+              protocol: /^https$/,
+              hostname: /^raider\.io$/
+            }),
+            displayName: z.string().min(1)
+          })
+          .strict()
+      )
+      .optional(),
     research: dossierResearchSchema,
     characters: z.array(dossierCharacterSchema),
     raids: z.array(dossierRaidSchema),

@@ -95,6 +95,8 @@ const allowlist = new Set([
   "cyclesCompleted",
   // character_groups_merged: a count of multi-member groups joined.
   "mergedGroups",
+  // character_groups_rejoined: rejected pairs a merge put back together (#903).
+  "rejoins",
   "ungroupedAssigned",
   "unknownCharacters",
   // `write` or `recompute`: which part of a character groups write failed;

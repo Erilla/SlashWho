@@ -4,7 +4,12 @@ import {
   canonicalCharacterId,
   type CharacterKey
 } from "@slashwho/domain";
-import { REJECTED_BETWEEN_IDS } from "./counting-links";
+import {
+  COUNTING_LINKS_FROM,
+  DIRECT_LINKS_FROM,
+  REJECTED_BETWEEN_IDS,
+  REJECTED_BETWEEN_IDS_FOR_REVIEWER
+} from "./counting-links";
 import {
   lockRebuildShared,
   lockGroups,
@@ -14,24 +19,28 @@ import { loadGroupRead } from "./group-reads";
 import { withTransaction } from "./sql";
 import type {
   CharacterGroupMerge,
+  GroupEditCallback,
   ManualConnectionRepository
 } from "./repositories";
 
+/** What an edit's recomputes did, reported once the edit commits. */
+type Recomputed = { merges: CharacterGroupMerge[]; rejoins: number };
+
 async function withEdit<T>(
   pool: Pool,
-  work: (client: PoolClient, merges: CharacterGroupMerge[]) => Promise<T>,
-  onMerged?: (merges: readonly CharacterGroupMerge[]) => void | Promise<void>
+  work: (client: PoolClient, recomputed: Recomputed) => Promise<T>,
+  onMerged?: GroupEditCallback
 ): Promise<T> {
-  const merges: CharacterGroupMerge[] = [];
+  const recomputed: Recomputed = { merges: [], rejoins: 0 };
   const result = await withTransaction(pool, async (client) => {
     await client.query("SET LOCAL lock_timeout = '5s'");
     await lockRebuildShared(client);
     await lockGroups(client);
-    return work(client, merges);
+    return work(client, recomputed);
   });
-  if (merges.length && onMerged) {
+  if ((recomputed.merges.length || recomputed.rejoins) && onMerged) {
     try {
-      await onMerged(merges);
+      await onMerged(recomputed.merges, recomputed.rejoins);
     } catch {
       // Logging is best effort: the edit has already committed.
     }
@@ -39,10 +48,21 @@ async function withEdit<T>(
   return result;
 }
 
+async function recompute(
+  client: PoolClient,
+  recomputed: Recomputed,
+  seed: string
+): Promise<void> {
+  const result = await recomputeComponent(client, seed);
+  recomputed.merges.push(...result.merges);
+  recomputed.rejoins += result.rejoins;
+}
+
 async function rejected(
   client: Pick<PoolClient, "query">,
   root: CharacterKey,
-  target: CharacterKey
+  target: CharacterKey,
+  rule: "reviewer" | "strict"
 ): Promise<boolean> {
   const ids = await client.query<{
     root: string | null;
@@ -63,7 +83,7 @@ async function rejected(
   const row = ids.rows[0];
   // An undiscovered end is in no component, so it can hold no rejection.
   if (!row?.root || !row.target) return false;
-  return rejectedBetweenIds(client, row.root, row.target);
+  return rejectedBetweenIds(client, row.root, row.target, rule);
 }
 
 /**
@@ -73,13 +93,63 @@ async function rejected(
 export async function rejectedBetweenIds(
   client: Pick<PoolClient | Pool, "query">,
   rootId: string,
-  targetId: string
+  targetId: string,
+  rule: "reviewer" | "strict" = "strict"
 ): Promise<boolean> {
   // REJECTED_BETWEEN_IDS materialises the full counting graph before its
   // traversal selects two components. Keep the rejection rule exact; a scoped
   // traversal is a separate optimisation for larger stored graphs.
-  const result = await client.query(REJECTED_BETWEEN_IDS, [rootId, targetId]);
+  const result = await client.query(
+    rule === "reviewer"
+      ? REJECTED_BETWEEN_IDS_FOR_REVIEWER
+      : REJECTED_BETWEEN_IDS,
+    [rootId, targetId]
+  );
   return result.rowCount === 1;
+}
+
+/**
+ * A cut whose rejection rows left the cut character reachable from the page.
+ * It cannot happen within the groups lock; if it does, the edit rolls back
+ * and the caller answers with a safe, id-free refusal (#903).
+ */
+export class RejectionDidNotSplitError extends Error {
+  readonly code = "rejection_did_not_split" as const;
+
+  constructor() {
+    super("the rejection did not separate the character from the page");
+    this.name = "RejectionDidNotSplitError";
+  }
+}
+
+/**
+ * Every character reachable from `origin` over live counting links, to
+ * closure, on the edit's own client and under its lock. It walks through
+ * suppressed characters, because a suppressed member still links what it
+ * links, and never enters `avoid`.
+ */
+async function reachFrom(
+  client: PoolClient,
+  origin: string,
+  avoid: ReadonlySet<string>
+): Promise<Set<string>> {
+  const seen = new Set<string>([origin]);
+  let frontier = [origin];
+  while (frontier.length > 0) {
+    const edges = await client.query<{ a: string; b: string }>(
+      COUNTING_LINKS_FROM,
+      [frontier]
+    );
+    const next: string[] = [];
+    for (const edge of edges.rows)
+      for (const id of [edge.a, edge.b])
+        if (!seen.has(id) && !avoid.has(id)) {
+          seen.add(id);
+          next.push(id);
+        }
+    frontier = next;
+  }
+  return seen;
 }
 
 export function createGroupEdits(
@@ -90,15 +160,129 @@ export function createGroupEdits(
   | "addGroupConnection"
   | "removeGroupConnection"
   | "setGroupExcluded"
+  | "rejectFromGroup"
+  | "undoRejection"
 > {
   return {
-    canAddGroupConnection: async (root, target) =>
-      !(await rejected(pool, root, target)),
+    rejectFromGroup: (root, subject, onMerged) =>
+      withEdit(
+        pool,
+        async (client, recomputed) => {
+          const read = await loadGroupRead(client, root, new Date());
+          const originId = read?.graph.idOf(root);
+          const subjectId = read?.graph.idOf(subject);
+          if (!read || !originId || !subjectId) return "missing";
+          const graph = read.graph;
+          const page = groupPageMembers(originId, graph);
+          const own = graph.sharedIdentity(originId);
+          // The row the reviewer acted on, merged from Warcraft Logs aliases
+          // (#423): every alias of it on the page is cut together, or the
+          // row would stay on the page under its other name.
+          const cut = new Set(
+            [...graph.sharedIdentity(subjectId), subjectId].filter(
+              (id) => page.has(id) && !own.has(id) && !graph.suppressed.has(id)
+            )
+          );
+          if (!cut.has(subjectId)) return "missing";
+          // R: what the page still reaches without the cut characters.
+          const reach = await reachFrom(client, originId, cut);
+          // D: every direct link of a cut character, at any age.
+          const direct = await client.query<{ a: string; b: string }>(
+            DIRECT_LINKS_FROM,
+            [[...cut]]
+          );
+          const pairs = direct.rows.flatMap(({ a, b }) => {
+            if (cut.has(a) && reach.has(b)) return [{ cut: a, other: b }];
+            if (cut.has(b) && reach.has(a)) return [{ cut: b, other: a }];
+            return [];
+          });
+          // On the page with no direct link to what it reaches: through the
+          // fold-in alone, as after a lost observation write. The cut still
+          // writes (X, O), the pair the fold-in's skip and the undo need, as
+          // the spec's premise says every cut does.
+          if (pairs.length === 0)
+            pairs.push({ cut: subjectId, other: originId });
+          await client.query(
+            `INSERT INTO character_connections
+                 (character_low_id, character_high_id, kind, rejection_id,
+                  rejected_from_character_id, rejected_character_id, observed_at)
+               SELECT LEAST(pair.cut, pair.other), GREATEST(pair.cut, pair.other),
+                      'rejected', action.id, $1, pair.cut, now()
+               FROM unnest($2::uuid[], $3::uuid[]) AS pair(cut, other)
+               CROSS JOIN (SELECT gen_random_uuid() AS id) action
+               ON CONFLICT DO NOTHING`,
+            [
+              originId,
+              pairs.map((pair) => pair.cut),
+              pairs.map((pair) => pair.other)
+            ]
+          );
+          // The split, asserted rather than assumed: no cut character may be
+          // reachable from the page once the rows are written.
+          const after = await reachFrom(client, originId, new Set());
+          if ([...cut].some((id) => after.has(id)))
+            throw new RejectionDidNotSplitError();
+          await recompute(client, recomputed, originId);
+          for (const id of cut) await recompute(client, recomputed, id);
+          return "rejected";
+        },
+        onMerged
+      ),
+    undoRejection: (root, subject, onMerged) =>
+      withEdit(
+        pool,
+        async (client, recomputed) => {
+          const read = await loadGroupRead(client, root, new Date());
+          const originId = read?.graph.idOf(root);
+          if (!read || !originId) return "missing";
+          // Only a listed rejection can be undone: a suppressed subject is
+          // not listed, so it answers exactly as an unknown one does.
+          const listed = read.rejected.find((entry) =>
+            entry.keys.some(
+              (candidate) =>
+                canonicalCharacterId(candidate) ===
+                canonicalCharacterId(subject)
+            )
+          );
+          if (!listed) return "missing";
+          const deleted = await client.query(
+            `DELETE FROM character_connections
+             WHERE kind = 'rejected' AND rejected_from_character_id = $1
+               AND rejection_id IN (
+                 SELECT rejection_id FROM character_connections
+                 WHERE kind = 'rejected' AND rejected_from_character_id = $1
+                   AND rejected_character_id = ANY($2::uuid[])
+               )`,
+            [originId, listed.characterIds]
+          );
+          if (!deleted.rowCount) return "missing";
+          await recompute(client, recomputed, originId);
+          for (const id of listed.characterIds)
+            await recompute(client, recomputed, id);
+          return "undone";
+        },
+        onMerged
+      ),
+    canAddGroupConnection: async (root, target, options) =>
+      !(await rejected(
+        pool,
+        root,
+        target,
+        options?.origin === "bot" ? "strict" : "reviewer"
+      )),
     addGroupConnection: (root, target, onMerged, options) =>
       withEdit(
         pool,
-        async (client, merges) => {
-          if (await rejected(client, root, target)) return "rejected";
+        async (client, recomputed) => {
+          if (
+            await rejected(
+              client,
+              root,
+              target,
+              options?.origin === "bot" ? "strict" : "reviewer"
+            )
+          )
+            return "rejected";
           // A bot never overwrites a row; a reviewer converts a worker's row
           // to a reviewer link, keeping any exclusion.
           const conflict =
@@ -138,7 +322,7 @@ export function createGroupEdits(
               )
             ).rows[0]?.id;
           if (!id) return "duplicate";
-          merges.push(...(await recomputeComponent(client, id)).merges);
+          await recompute(client, recomputed, id);
           return inserted.rows[0]?.inserted === true ? "added" : "duplicate";
         },
         onMerged
@@ -146,7 +330,7 @@ export function createGroupEdits(
     removeGroupConnection: (root, target, onMerged) =>
       withEdit(
         pool,
-        async (client, merges) => {
+        async (client, recomputed) => {
           const read = await loadGroupRead(client, root, new Date());
           const id = read?.graph.idOf(root);
           if (!read || !id) return "missing";
@@ -174,7 +358,7 @@ export function createGroupEdits(
             removed += result.rowCount ?? 0;
           }
           if (!removed) return "missing";
-          merges.push(...(await recomputeComponent(client, id)).merges);
+          await recompute(client, recomputed, id);
           return "removed";
         },
         onMerged

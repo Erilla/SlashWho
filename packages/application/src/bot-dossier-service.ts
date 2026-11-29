@@ -3,7 +3,8 @@ import type {
   BotCreateDossierResponse,
   BotDossierState
 } from "@slashwho/contracts";
-import type { Repositories } from "@slashwho/database";
+import { reportWebRejoins } from "./group-merge-alert";
+import type { DiscoveryQueue, Repositories } from "@slashwho/database";
 import {
   canonicalCharacterId,
   parseRaiderIoCharacterUrl,
@@ -175,6 +176,10 @@ export function createBotDossierService(options: {
     ApplicantDossierService,
     "readStored" | "readStatus" | "refreshCharacter"
   >;
+  /** Where a bot add's rejoin goes: the worker sends the alert (#903). */
+  queue?: Pick<DiscoveryQueue, "enqueueGroupRejoinNotice">;
+  /** Logs a bot add's rejoin before it is enqueued, as a web add's is. */
+  logger?: { info(value: Record<string, unknown>): void };
   config: ApplicationConfig;
 }): BotDossierService {
   /**
@@ -189,9 +194,16 @@ export function createBotDossierService(options: {
   ): Promise<"added" | "duplicate" | "rejected"> {
     const connections = options.repositories.manualConnections;
     return connections.addGroupConnection
-      ? connections.addGroupConnection(root, target, undefined, {
-          origin: "bot"
-        })
+      ? connections.addGroupConnection(
+          root,
+          target,
+          (_merges, rejoins) =>
+            reportWebRejoins(rejoins, {
+              logger: options.logger,
+              queue: options.queue
+            }),
+          { origin: "bot" }
+        )
       : connections.add(root, target, { origin: "bot" });
   }
 

@@ -62,13 +62,27 @@ export const LINKS_IGNORING_REJECTIONS = countingLinksWithStrength({
 });
 
 export const COUNTING_LINKS = `SELECT DISTINCT a, b FROM (${COUNTING_LINKS_WITH_STRENGTH}) counting`;
+
+/**
+ * Every direct link touching any of $1 that "Not the same person" must
+ * reject: the counting links, rejection rule included, at any age. Its
+ * only difference from `COUNTING_LINKS_FROM` is expiry, so a cut also
+ * rejects an expired link, and its re-observation cannot rejoin (#903).
+ */
+export const DIRECT_LINKS_FROM = `SELECT DISTINCT a, b FROM (${countingLinksWithStrength()}) direct_links WHERE a = ANY($1::uuid[]) OR b = ANY($1::uuid[])`;
 export const COUNTING_LINKS_FROM = `SELECT a, b FROM (${COUNTING_LINKS}) counting_from WHERE a = ANY($1::uuid[]) OR b = ANY($1::uuid[])`;
 
 /**
- * Whether the counting component of `$1` and that of `$2` (character ids)
- * hold any rejected pair between them: the group-against-group check that a
- * manual add (web or bot) and #813's link step make before linking, so a
- * link never rejoins what a reviewer separated.
+ * Whether the counting components of `$1` and `$2` (character ids) hold any
+ * rejected pair between them, or within them: the group-against-group check
+ * a manual add and #813's link step make before linking, so a link never
+ * rejoins what a reviewer separated (#903).
+ *
+ * This is the strict rule, for links no reviewer chose (a bot add, an
+ * applicant link). Two characters already in one component can share it
+ * only through a transient rejoin, such as an observed link a later
+ * discovery made; a manual or applicant row never expires, so allowing one
+ * then would make that rejoin permanent with no alert.
  */
 export const REJECTED_BETWEEN_IDS = `
   WITH RECURSIVE edges AS (${COUNTING_LINKS}),
@@ -85,3 +99,13 @@ export const REJECTED_BETWEEN_IDS = `
     AND c.character_low_id = LEAST(a.id, b.id)
     AND c.character_high_id = GREATEST(a.id, b.id)
   LIMIT 1`;
+
+/**
+ * The reviewer's rule, for a web add a reviewer makes: as the strict rule,
+ * except that two characters already in one component answer false. The
+ * reviewer is looking at that group, and a link inside it merges nothing.
+ */
+export const REJECTED_BETWEEN_IDS_FOR_REVIEWER = `${REJECTED_BETWEEN_IDS.replace(
+  "\n  LIMIT 1",
+  "\n    AND NOT EXISTS (SELECT 1 FROM reach same WHERE same.side = 0 AND same.id = $2::uuid)\n  LIMIT 1"
+)}`;
