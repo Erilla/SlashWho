@@ -92,6 +92,23 @@ found. It is shared by every viewer, unlike the per-viewer visibility filter.
 Reads ignore suppressed makers' rows and maker self-exclusions, including recorded Warcraft Logs aliases. Include and Remove clear the stored group's rows, suppressed makers included; Exclude and manual adds act from the opened page.
 _Avoid_: Removal request, suppression, blacklisted alt
 
+**Not the same person**:
+A reviewer's statement, made from one dossier page, that a character on that
+page belongs to someone else. It separates the character, and every
+character reachable from the page only through it, from the page's group:
+no link between the two sides counts while the rejection stands, whatever
+kind of link it is. It is listed, and can be undone, on the page it was made
+from only. A later link can rejoin the character; that rejoin raises an
+alert, and the reviewer can reject again.
+_Avoid_: Unlink, remove, exclude (an excluded character stays in the group)
+
+**Expired link**:
+An observed link not re-observed for 90 days. It stops joining groups, because
+a sold, renamed or reused character can carry a link that is no longer true.
+Its far end stays on its observer's page and on no other. Re-observation
+renews it. Manual connections and rejections never expire.
+_Avoid_: Stale link, retracted link (a retraction deletes the observation)
+
 **Terminal tier**:
 A raid tier whose evidence for one character is stored indefinitely and never
 re-queried. A tier becomes terminal only when its current-content window has

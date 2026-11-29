@@ -15,6 +15,25 @@ chat-sized summary that costs no provider budget.
 - No Chinese-region support (#86).
 - No confidence scoring from SlashWho. See decision 1.
 
+## Phase 3 change to v1 (#903)
+
+The user decided on 2026-11-29 to add one outcome to v1, rather than open a
+v2.
+
+- **The `create` outcome.** It gains `rejected`. A reviewer rejected a pair
+  between this character's group and the root's ("Not the same person"),
+  so the character is neither searched nor linked.
+  - It is settled, not failed: it never makes the response 503, and a
+    response whose outcomes are all `existing` or `rejected` is 200.
+- **`addCharacter`** answers 409 `connection_rejected` for such a pair.
+- **Reads.** The stored reads (`summary`, `status`) keep their subject list,
+  filtered to the characters the dossier page shows. A cut character
+  leaves them.
+- **Pinned in `tests/fixtures/contracts/bot-client-v1.json`**, as
+  `createRejected` and `addCharacterRejected`.
+- **It survives a phase 3 rollback.** It ships in phase 3's first commit,
+  which a rollback keeps, so reverting phase 3 does not undo it.
+
 ## What already exists
 
 - `classifyCaller` (`packages/application/src/auth.ts`) classifies a valid
