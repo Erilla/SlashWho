@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CharacterKey, DiscoverySource } from "@slashwho/domain";
-import { groupMemberFacts } from "@slashwho/domain";
+import { groupMemberFacts, rejectedPairKey } from "@slashwho/domain";
 import {
   pageMembers,
   resolveGroupSubjects,
@@ -45,7 +45,8 @@ function graph(
     sharedIdentity: overrides.sharedIdentity ?? ((id) => new Set([id])),
     latestSnapshot: overrides.latestSnapshot ?? new Map(),
     snapshotMembers: overrides.snapshotMembers ?? new Map(),
-    snapshotSources: overrides.snapshotSources ?? new Map()
+    snapshotSources: overrides.snapshotSources ?? new Map(),
+    rejectedPairs: overrides.rejectedPairs ?? new Set()
   };
 }
 
@@ -197,6 +198,28 @@ describe("page members", () => {
       names: ["o", "y"],
       links: [{ a: "o", b: "y", strength: "raiderio" }],
       groupOf: new Map()
+    });
+    expect([...pageMembers("o", g)]).toEqual(["o"]);
+  });
+
+  it("never folds in a snapshot member rejected against a page member (#903)", () => {
+    // O's own snapshot still holds X after "Not the same person" cut X from
+    // O's page: the links no longer reach X, and the fold-in must not either.
+    const g = graph({
+      names: ["o", "a", "x", "y"],
+      links: [{ a: "o", b: "a", strength: "raiderio" }],
+      snapshotMembers: new Map([["o", ["o", "a", "x", "y"]]]),
+      rejectedPairs: new Set([rejectedPairKey("x", "a")])
+    });
+    expect([...pageMembers("o", g)].sort()).toEqual(["a", "o", "y"]);
+  });
+
+  it("checks the fold-in against the origin itself", () => {
+    const g = graph({
+      names: ["o", "x"],
+      links: [],
+      snapshotMembers: new Map([["o", ["o", "x"]]]),
+      rejectedPairs: new Set([rejectedPairKey("o", "x")])
     });
     expect([...pageMembers("o", g)]).toEqual(["o"]);
   });

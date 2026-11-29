@@ -574,6 +574,30 @@ const keysOf = (subject: RankedSubject): CharacterKey[] => [
  * The graph with each character's group recomputed from the links, so the
  * pages test the read logic whatever state the stored groups are in.
  */
+/** Every character reachable from `origin`, never walking through a suppressed one. */
+function reachable(
+  origin: string,
+  links: readonly { a: string; b: string }[],
+  suppressed: ReadonlySet<string>
+): Set<string> {
+  const adjacent = new Map<string, string[]>();
+  for (const link of links) {
+    adjacent.set(link.a, [...(adjacent.get(link.a) ?? []), link.b]);
+    adjacent.set(link.b, [...(adjacent.get(link.b) ?? []), link.a]);
+  }
+  const seen = new Set([origin]);
+  const queue = [origin];
+  for (let i = 0; i < queue.length; i++) {
+    for (const next of adjacent.get(queue[i]!) ?? []) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      // A suppressed character is reached, but never walked through.
+      if (!suppressed.has(next)) queue.push(next);
+    }
+  }
+  return seen;
+}
+
 function withRecomputedGroups(graph: GroupGraph): GroupGraph {
   const groupOf = new Map<string, string>();
   for (const members of components(graph.characters.keys(), graph.links)) {
@@ -692,16 +716,38 @@ export function comparePages(
 
     // Members: every key today shows, the group page must show too, an
     // undiscovered manual target included.
+    // A removal is explained, and reported rather than failed, only when a
+    // rejection is what removed it: the character is reachable from O over
+    // the links as they would be without any rejection, and not over the
+    // counting links (#903). Anything else removed still fails.
+    let reach: { counting: Set<string>; unrejected: Set<string> } | null = null;
+    const removedByRejection = (candidate: CharacterKey) => {
+      const id = graph.idOf(candidate);
+      if (id === undefined) return false;
+      reach ??= {
+        counting: reachable(originId, graph.links, graph.suppressed),
+        unrejected: reachable(
+          originId,
+          audit.linksIgnoringRejections,
+          graph.suppressed
+        )
+      };
+      return reach.unrejected.has(id) && !reach.counting.has(id);
+    };
     const todayKeys = new Set<string>();
     for (const row of todayRows) {
       for (const candidate of keysOf(row.subject)) {
         const canonical = canonicalCharacterId(candidate);
         todayKeys.add(canonical);
         if (!nextByKey.has(canonical)) {
-          failures.push({
+          const finding = {
             check: "removed",
             detail: `${describeKey(candidate)} from ${page}`
-          });
+          };
+          if (removedByRejection(candidate)) {
+            bump("removedByRejection");
+            reports.push({ ...finding, check: "removed_rejected" });
+          } else failures.push(finding);
         }
       }
     }

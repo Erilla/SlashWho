@@ -1805,6 +1805,35 @@ export function createApplicantDossierService(options: {
     } else {
       subjects = await pendingSubjects(key, repositories, at);
     }
+    // The bot reads keep today's subject list, but never show a character
+    // the dossier page would not: one "Not the same person" cut from this
+    // page, or one only an expired link reached (#903). Filtering, rather
+    // than resolving from the group, keeps group growth and members nobody
+    // has opened out of the bot's "collecting" state. A pending manual
+    // target has no character row, so it is in no group and stays.
+    if (repositories.groupReads) {
+      const group = await repositories.groupReads.read(key, at);
+      const originId = group?.graph.idOf(key);
+      if (group && originId !== undefined) {
+        const members = groupPageMembers(originId, group.graph);
+        // A subject the read never loaded is kept only when it really is a
+        // pending manual target of a page member. Anything else unknown
+        // here was reached through a character the page no longer shows,
+        // such as one merged in from a cut manual target's snapshot.
+        const onPage = (subject: DossierSubject) => {
+          const id = group.graph.idOf(subject.key);
+          if (id !== undefined) return members.has(id);
+          const canonical = canonicalCharacterId(subject.key);
+          return group.graph.undiscoveredManualTargets.some(
+            (row) =>
+              members.has(row.makerId) &&
+              canonicalCharacterId(row.targetKey) === canonical
+          );
+        };
+        subjects = subjects.filter(onPage);
+        skipped = skipped.filter(onPage);
+      }
+    }
     const evidence = await readStoredEvidence(subjects, repositories, at);
     const keys = subjects.flatMap((subject) => [
       subject.key,

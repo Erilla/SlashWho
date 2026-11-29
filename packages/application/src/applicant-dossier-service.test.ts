@@ -92,6 +92,7 @@ function withGroupRead(repositories: Repositories): GroupRead {
     undiscoveredManualTargets: [],
     discoveredExclusions: [],
     suppressed: new Set(),
+    rejectedPairs: new Set(),
     warcraftLogsIds: new Map(),
     sharedIdentity: (id) => new Set([id]),
     latestSnapshot: new Map([[snapshot.characters[0]!.characterId, snapshot]]),

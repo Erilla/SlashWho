@@ -721,14 +721,6 @@ function countMerges(
 }
 
 /**
- * Counting links touching any of $1:
- * - observed links, except pairs that have a rejection row;
- * - every resolved manual connection, excluded or not.
- * In phase 1 nothing writes rejections; honouring them now keeps a phase 3
- * rollback safe.
- */
-
-/**
  * Appends the ledger row. `written_at` is the clock at this insert, the last
  * statement of its family's write and after every lock wait, rather than the
  * column default's transaction start: a writer can wait out a 5 s

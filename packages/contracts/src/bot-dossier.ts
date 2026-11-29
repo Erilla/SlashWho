@@ -185,7 +185,14 @@ export const botCreateDossierOutcomeSchema = z
       "rate_limited",
       "suppressed",
       "not_found",
-      "failed"
+      "failed",
+      /**
+       * A reviewer rejected a pair between this character's group and the
+       * root's ("Not the same person"), so nothing was searched or linked.
+       * Settled, not a failure: retrying gives the same answer until the
+       * rejection is undone (#903, a v1 addition).
+       */
+      "rejected"
     ]),
     /** Present when the outcome is a queued or joined job. */
     jobId: z.uuid().optional()

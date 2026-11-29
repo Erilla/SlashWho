@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import {
   canonicalCharacterId,
   familyOf,
+  rejectedPairKey,
   type CharacterKey,
   type GroupGraph,
   type GroupSweepState,
@@ -137,6 +138,12 @@ export async function loadGroupRead(
     `SELECT * FROM (${COUNTING_LINKS_WITH_STRENGTH}) links WHERE a = ANY($1::uuid[]) AND b = ANY($1::uuid[])`,
     [ids]
   );
+  const rejectedRows = await client.query<{ low: string; high: string }>(
+    `SELECT DISTINCT character_low_id AS low, character_high_id AS high
+    FROM character_connections WHERE kind = 'rejected'
+      AND (character_low_id = ANY($1::uuid[]) OR character_high_id = ANY($1::uuid[]))`,
+    [ids]
+  );
   const manualRows = await client.query<{
     maker: string;
     target: string | null;
@@ -257,6 +264,9 @@ export async function loadGroupRead(
       targetId: row.target
     })),
     suppressed,
+    rejectedPairs: new Set(
+      rejectedRows.rows.map((row) => rejectedPairKey(row.low, row.high))
+    ),
     warcraftLogsIds,
     sharedIdentity: (id) =>
       new Set(

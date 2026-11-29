@@ -212,14 +212,26 @@ export interface ManualConnectionCharacter {
 }
 
 export interface ManualConnectionRepository {
+  /**
+   * The group-against-group rejection check. A reviewer's add may link
+   * inside one group; a bot's (`origin: "bot"`) uses the strict rule.
+   */
   canAddGroupConnection?(
     root: CharacterKey,
-    target: CharacterKey
+    target: CharacterKey,
+    options?: { origin: "bot" }
   ): Promise<boolean>;
+  /**
+   * Writes a manual link under the groups lock after the group-against-group
+   * rejection check, and recomputes in the same transaction. A reviewer's add
+   * (the default) converts a worker's row to a reviewer link; a bot add never
+   * overwrites a row, as `add` with `{ origin: "bot" }` never does.
+   */
   addGroupConnection?(
     root: CharacterKey,
     target: CharacterKey,
-    onMerged?: (merges: readonly CharacterGroupMerge[]) => void | Promise<void>
+    onMerged?: (merges: readonly CharacterGroupMerge[]) => void | Promise<void>,
+    options?: { origin: "bot" }
   ): Promise<"added" | "duplicate" | "rejected">;
   removeGroupConnection?(
     root: CharacterKey,

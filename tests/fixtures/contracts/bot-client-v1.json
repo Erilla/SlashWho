@@ -27,6 +27,45 @@
       ]
     }
   },
+  "createRejected": {
+    "endpoint": "POST /api/v1/dossiers",
+    "note": "A v1 addition (#903): a character whose group a reviewer rejected against the root's is settled as \"rejected\", never \"failed\". Nothing is searched or linked for it, and it alone never makes the response 503.",
+    "request": {
+      "characters": [
+        "https://raider.io/characters/eu/silvermoon/ryii",
+        "https://raider.io/characters/eu/silvermoon/other"
+      ]
+    },
+    "response": {
+      "root": {
+        "region": "eu",
+        "realm": "silvermoon",
+        "name": "ryii"
+      },
+      "state": "ready",
+      "snapshotId": "6b0f9e7a-2a51-4c8e-9a39-3d1c1a0f6b11",
+      "lastCollectedAt": "2026-10-22T09:45:52.977Z",
+      "evidenceRunIds": [],
+      "outcomes": [
+        {
+          "key": {
+            "region": "eu",
+            "realm": "silvermoon",
+            "name": "ryii"
+          },
+          "outcome": "existing"
+        },
+        {
+          "key": {
+            "region": "eu",
+            "realm": "silvermoon",
+            "name": "other"
+          },
+          "outcome": "rejected"
+        }
+      ]
+    }
+  },
   "status": {
     "endpoint": "GET /api/v1/dossiers/eu/silvermoon/ryii/status",
     "response": {
@@ -120,6 +159,19 @@
     "response": {
       "kind": "linked",
       "jobId": "54f14e37-7df7-43db-91d5-21e797d1d145"
+    }
+  },
+  "addCharacterRejected": {
+    "endpoint": "POST /api/v1/dossiers/eu/silvermoon/ryii/characters",
+    "note": "A v1 addition (#903): HTTP 409 when a reviewer rejected a pair between the two groups.",
+    "request": {
+      "characterUrl": "https://raider.io/characters/eu/silvermoon/other"
+    },
+    "response": {
+      "error": {
+        "code": "connection_rejected",
+        "message": "Undo the rejection before adding this manual connection."
+      }
     }
   },
   "refresh": {

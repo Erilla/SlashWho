@@ -8,6 +8,7 @@ import type {
 } from "@slashwho/database";
 import {
   canonicalCharacterId,
+  rejectedPairKey,
   type CharacterKey,
   type GroupGraph
 } from "@slashwho/domain";
@@ -903,6 +904,52 @@ describe("page comparison", () => {
     ]);
   });
 
+  it("explains a removal a rejection made, and still fails an unrelated one beside it (#903)", () => {
+    // X was cut from O's page: O reaches it, and the character beyond it,
+    // only when the rejection is ignored. U was never reachable at all, so
+    // the cut must not explain it away.
+    const graph = graphOf({
+      names: ["o", "a", "x", "beyond", "u"],
+      links: [{ a: "o", b: "a", strength: "raiderio" }],
+      rejectedPairs: new Set([rejectedPairKey("o", "x")])
+    });
+    const legacy = legacyPages([
+      page("o", [
+        row("o", "input"),
+        row("a", "claimed"),
+        row("x", "claimed"),
+        row("beyond", "claimed"),
+        row("u", "claimed")
+      ])
+    ]);
+    const result = comparePages(
+      baseAudit({
+        graph,
+        linksIgnoringRejections: [
+          ...graph.links,
+          { a: "o", b: "x", strength: "raiderio" },
+          { a: "x", b: "beyond", strength: "raiderio" }
+        ],
+        roots: [key("o")]
+      }),
+      legacy,
+      CONFIG
+    );
+    expect(result.failures).toEqual([
+      { check: "removed", detail: "eu/draenor/u from eu/draenor/o" }
+    ]);
+    expect(result.reports).toEqual(
+      expect.arrayContaining([
+        { check: "removed_rejected", detail: "eu/draenor/x from eu/draenor/o" },
+        {
+          check: "removed_rejected",
+          detail: "eu/draenor/beyond from eu/draenor/o"
+        }
+      ])
+    );
+    expect(result.counts.removedByRejection).toBe(2);
+  });
+
   it("labels a manual connection made from an application as manually added, so origin weakens nothing", () => {
     // Break caught: reading the applicant-sheet origin into the label would
     // make the group page's manual row differ from today's page and raise a
@@ -1449,6 +1496,7 @@ function graphOf(
     undiscoveredManualTargets: overrides.undiscoveredManualTargets ?? [],
     discoveredExclusions: overrides.discoveredExclusions ?? [],
     suppressed: overrides.suppressed ?? new Set(),
+    rejectedPairs: overrides.rejectedPairs ?? new Set(),
     warcraftLogsIds,
     sharedIdentity:
       overrides.sharedIdentity ??
@@ -1477,9 +1525,12 @@ function graphOf(
 function baseAudit(
   overrides: Partial<CharacterGroupsAudit> = {}
 ): CharacterGroupsAudit {
+  const graph = overrides.graph ?? graphOf({});
   const audit = {
     now: NOW,
-    graph: graphOf({}),
+    graph,
+    // No rejection unless a test says so: the links are the same either way.
+    linksIgnoringRejections: graph.links,
     groups: new Map(),
     maintenance: { lastCycleStartedAt: null, lastCycleCompletedAt: null },
     observations: [],

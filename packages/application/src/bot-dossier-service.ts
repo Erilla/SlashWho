@@ -45,6 +45,7 @@ export type AddBotDossierCharacterResult =
   | { kind: "not_found"; code: "character_not_found" }
   | { kind: "suppressed"; code: "suppressed_character" }
   | { kind: "rate_limited"; retryAfterSeconds: number }
+  | { kind: "rejected"; code: "connection_rejected" }
   | { kind: "failed"; code: "search_failed" | "upstream_unavailable" };
 
 export type BotRefreshResult =
@@ -176,6 +177,24 @@ export function createBotDossierService(options: {
   >;
   config: ApplicationConfig;
 }): BotDossierService {
+  /**
+   * Writes the bot's link. Through the groups path where the repositories
+   * have it, so the write repeats the rejection check under the groups lock
+   * and recomputes in the same transaction; otherwise (in-memory adapters)
+   * the plain add, which knows no groups.
+   */
+  async function addBotLink(
+    root: CharacterKey,
+    target: CharacterKey
+  ): Promise<"added" | "duplicate" | "rejected"> {
+    const connections = options.repositories.manualConnections;
+    return connections.addGroupConnection
+      ? connections.addGroupConnection(root, target, undefined, {
+          origin: "bot"
+        })
+      : connections.add(root, target, { origin: "bot" });
+  }
+
   return {
     async create(input, scope) {
       const declared = declaredCharacters(input.characters);
@@ -228,7 +247,20 @@ export function createBotDossierService(options: {
       const outcomes: BotCreateDossierOutcome[] = [rootOutcome];
       let retryAfterSeconds: number | undefined;
 
+      const connections = options.repositories.manualConnections;
       for (const key of others) {
+        // A rejected pair between the two groups links nothing and spends
+        // nothing: checked before the search, and again under the groups
+        // lock when the link is written (#903).
+        if (
+          connections.canAddGroupConnection &&
+          !(await connections.canAddGroupConnection(root, key, {
+            origin: "bot"
+          }))
+        ) {
+          outcomes.push({ key, outcome: "rejected" });
+          continue;
+        }
         const result = await options.search.create(
           {
             characterUrl: toRaiderIoUrl(key),
@@ -244,9 +276,10 @@ export function createBotDossierService(options: {
           // Written on every accepted character, including a replay that
           // joined an existing run: if the process died between the enqueue and
           // this write, the retry must repair the missing link.
-          await options.repositories.manualConnections.add(root, key, {
-            origin: "bot"
-          });
+          if ((await addBotLink(root, key)) === "rejected") {
+            outcomes.push({ key, outcome: "rejected" });
+            continue;
+          }
         } else if (outcome.outcome === "rate_limited") {
           const retry =
             result.kind === "rate_limited" ? result.retryAfterSeconds : 1;
@@ -259,8 +292,11 @@ export function createBotDossierService(options: {
         await options.dossiers.readStatus(root, scope)
       );
       const state: BotDossierState = status?.state ?? "collecting";
+      // A rejected character is settled, like an existing one: nothing was
+      // queued for it, and it never makes the response a failure.
       const everyExisting = outcomes.every(
-        (outcome) => outcome.outcome === "existing"
+        (outcome) =>
+          outcome.outcome === "existing" || outcome.outcome === "rejected"
       );
       const anyFailed = outcomes.some(
         (outcome) => outcome.outcome === "failed"
@@ -300,6 +336,17 @@ export function createBotDossierService(options: {
       if (await options.repositories.suppressions.isActive(target, at)) {
         return { kind: "suppressed", code: "suppressed_character" };
       }
+      // Checked before any search is spent, and again when the link is
+      // written (#903).
+      const connections = options.repositories.manualConnections;
+      if (
+        connections.canAddGroupConnection &&
+        !(await connections.canAddGroupConnection(root, target, {
+          origin: "bot"
+        }))
+      ) {
+        return { kind: "rejected", code: "connection_rejected" };
+      }
       const existing = (
         await options.repositories.manualConnections.list(root)
       ).some((connection) => sameKey(connection.key, target));
@@ -325,9 +372,8 @@ export function createBotDossierService(options: {
         case "job":
         case "character":
         case "group_ready":
-          await options.repositories.manualConnections.add(root, target, {
-            origin: "bot"
-          });
+          if ((await addBotLink(root, target)) === "rejected")
+            return { kind: "rejected", code: "connection_rejected" };
           return {
             kind: "linked",
             ...(result.kind === "job" ? { jobId: result.jobId } : {})

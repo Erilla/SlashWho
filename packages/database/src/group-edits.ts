@@ -4,7 +4,7 @@ import {
   canonicalCharacterId,
   type CharacterKey
 } from "@slashwho/domain";
-import { COUNTING_LINKS } from "./counting-links";
+import { REJECTED_BETWEEN_IDS } from "./counting-links";
 import {
   lockRebuildShared,
   lockGroups,
@@ -44,16 +44,13 @@ async function rejected(
   root: CharacterKey,
   target: CharacterKey
 ): Promise<boolean> {
-  // COUNTING_LINKS currently materialises the full counting graph before this
-  // traversal selects two components. Keep the rejection rule exact; a scoped
-  // traversal is a separate optimisation for larger stored graphs.
-  const result = await client.query(
-    `WITH RECURSIVE edges AS (${COUNTING_LINKS}), undirected AS (SELECT a, b FROM edges UNION SELECT b, a FROM edges),
-    seeds(side, id) AS (SELECT 0, id FROM characters WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3
-      UNION ALL SELECT 1, id FROM characters WHERE region = $4 AND realm_slug = $5 AND normalized_name = $6),
-    reach(side, id) AS (SELECT * FROM seeds UNION SELECT r.side, e.b FROM reach r JOIN undirected e ON e.a = r.id)
-    SELECT 1 FROM character_connections c JOIN reach a ON a.side = 0 JOIN reach b ON b.side = 1
-    WHERE c.kind = 'rejected' AND c.character_low_id = LEAST(a.id, b.id) AND c.character_high_id = GREATEST(a.id, b.id) LIMIT 1`,
+  const ids = await client.query<{
+    root: string | null;
+    target: string | null;
+  }>(
+    `SELECT
+       (SELECT id FROM characters WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3) AS root,
+       (SELECT id FROM characters WHERE region = $4 AND realm_slug = $5 AND normalized_name = $6) AS target`,
     [
       root.region,
       root.realm,
@@ -63,6 +60,25 @@ async function rejected(
       target.name
     ]
   );
+  const row = ids.rows[0];
+  // An undiscovered end is in no component, so it can hold no rejection.
+  if (!row?.root || !row.target) return false;
+  return rejectedBetweenIds(client, row.root, row.target);
+}
+
+/**
+ * The group-against-group rejection check over character ids. Exported for
+ * the bot's add and #813's link step, so all three ask the same question.
+ */
+export async function rejectedBetweenIds(
+  client: Pick<PoolClient | Pool, "query">,
+  rootId: string,
+  targetId: string
+): Promise<boolean> {
+  // REJECTED_BETWEEN_IDS materialises the full counting graph before its
+  // traversal selects two components. Keep the rejection rule exact; a scoped
+  // traversal is a separate optimisation for larger stored graphs.
+  const result = await client.query(REJECTED_BETWEEN_IDS, [rootId, targetId]);
   return result.rowCount === 1;
 }
 
@@ -78,11 +94,19 @@ export function createGroupEdits(
   return {
     canAddGroupConnection: async (root, target) =>
       !(await rejected(pool, root, target)),
-    addGroupConnection: (root, target, onMerged) =>
+    addGroupConnection: (root, target, onMerged, options) =>
       withEdit(
         pool,
         async (client, merges) => {
           if (await rejected(client, root, target)) return "rejected";
+          // A bot never overwrites a row; a reviewer converts a worker's row
+          // to a reviewer link, keeping any exclusion.
+          const conflict =
+            options?.origin === "bot"
+              ? "ON CONFLICT DO NOTHING"
+              : `ON CONFLICT (root_character_id, connected_region, connected_realm_slug, connected_normalized_name)
+             DO UPDATE SET origin = 'dossier', applicant_application_id = NULL
+             WHERE manual_dossier_connections.origin <> 'dossier'`;
           const inserted = await client.query<{
             root_character_id: string;
             inserted: boolean;
@@ -90,12 +114,10 @@ export function createGroupEdits(
             `INSERT INTO manual_dossier_connections
                (root_character_id, connected_region, connected_realm_slug,
                 connected_normalized_name, origin, applicant_application_id)
-             SELECT id, $4, $5, $6, 'dossier', NULL
+             SELECT id, $4, $5, $6, $7, NULL
              FROM characters
              WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3
-             ON CONFLICT (root_character_id, connected_region, connected_realm_slug, connected_normalized_name)
-             DO UPDATE SET origin = 'dossier', applicant_application_id = NULL
-             WHERE manual_dossier_connections.origin <> 'dossier'
+             ${conflict}
              RETURNING root_character_id, (xmax = 0) AS inserted`,
             [
               root.region,
@@ -103,7 +125,8 @@ export function createGroupEdits(
               root.name,
               target.region,
               target.realm,
-              target.name
+              target.name,
+              options?.origin ?? "dossier"
             ]
           );
           const id =

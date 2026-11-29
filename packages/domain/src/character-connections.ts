@@ -277,7 +277,18 @@ export type GroupGraph = Readonly<{
   >; // by root id; consumers restrict facts to page members
   snapshotMembers?: ReadonlyMap<string, readonly string[]>;
   snapshotSources?: ReadonlyMap<string, ReadonlyMap<string, DiscoverySource>>;
+  /**
+   * Every rejected pair among the read's characters, as `rejectedPairKey`
+   * values. The links already leave rejected pairs out; the fold-in needs
+   * the pairs themselves (#903).
+   */
+  rejectedPairs: ReadonlySet<string>;
 }>;
+
+/** One key per unordered pair, for `GroupGraph.rejectedPairs`. */
+export function rejectedPairKey(a: string, b: string): string {
+  return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
 
 /** Walk current links within the stored group, then fold in the opened snapshot. */
 export function groupPageMembers(
@@ -307,8 +318,21 @@ export function groupPageMembers(
       }
     }
   }
+  // The fold-in. A snapshot member with a rejected pair against any member
+  // the walk reached is skipped: "Not the same person" separated it from
+  // this page, and O's own snapshot must not bring it back (#903). The walk
+  // is finished first, so the check sees every live member, never a
+  // half-built page.
+  const walked = [...members];
   for (const id of graph.snapshotMembers?.get(originId) ?? []) {
-    if (!graph.suppressed.has(id)) members.add(id);
+    if (graph.suppressed.has(id) || members.has(id)) continue;
+    if (
+      walked.some((member) =>
+        graph.rejectedPairs.has(rejectedPairKey(id, member))
+      )
+    )
+      continue;
+    members.add(id);
   }
   return members;
 }

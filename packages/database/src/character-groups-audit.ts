@@ -1,8 +1,12 @@
-import { COUNTING_LINKS_WITH_STRENGTH } from "./counting-links";
+import {
+  COUNTING_LINKS_WITH_STRENGTH,
+  LINKS_IGNORING_REJECTIONS
+} from "./counting-links";
 import type { Pool, PoolClient } from "pg";
 import {
   canonicalCharacterId,
   familyOf,
+  rejectedPairKey,
   type CharacterKey,
   type GroupGraph,
   type ObservationSource,
@@ -58,6 +62,12 @@ export type CharacterGroupsAudit = Readonly<{
   now: Date;
   /** The phase 2 read model, suppression and all; `groupOf` is the stored groups. */
   graph: GroupGraph;
+  /**
+   * The counting links as they would be were no pair rejected: the replay
+   * explains a removal as a rejection's only when the removed character is
+   * reachable over these and not over `graph.links` (#903).
+   */
+  linksIgnoringRejections: readonly StrengthLink[];
   groups: ReadonlyMap<
     string,
     Readonly<{ recomputedAt: Date; members: readonly string[] }>
@@ -97,13 +107,6 @@ export type CharacterGroupsAudit = Readonly<{
    */
   ungroupedSince: ReadonlyMap<string, Date>;
 }>;
-
-/**
- * Counting links over every character, each labelled with its strength:
- * observed links by source family, except pairs with a rejection row, and
- * every resolved manual connection. Mirrors `COUNTING_LINKS_FROM` in
- * `character-connections.ts` without its `= ANY` filters.
- */
 
 /** Each root's latest snapshot, as `getCurrent` chooses it, before suppression. */
 const LATEST_SNAPSHOTS = `
@@ -210,11 +213,23 @@ async function load(
     b: string;
     source: ObservationSource | null;
   }>(COUNTING_LINKS_WITH_STRENGTH);
-  const links = linkRows.rows.map((row): StrengthLink => ({
+  const toLink = (row: {
+    a: string;
+    b: string;
+    source: ObservationSource | null;
+  }): StrengthLink => ({
     a: row.a,
     b: row.b,
     strength: row.source === null ? "manual" : familyOf(row.source)
-  }));
+  });
+  const links = linkRows.rows.map(toLink);
+  const linksIgnoringRejections = (
+    await client.query<{
+      a: string;
+      b: string;
+      source: ObservationSource | null;
+    }>(LINKS_IGNORING_REJECTIONS)
+  ).rows.map(toLink);
 
   const manualRows = await client.query<{
     maker: string;
@@ -426,6 +441,11 @@ async function load(
      FROM character_groups_maintenance WHERE id = 1`
   );
 
+  const rejectedRows = await client.query<{ low: string; high: string }>(
+    `SELECT DISTINCT character_low_id AS low, character_high_id AS high
+     FROM character_connections WHERE kind = 'rejected'`
+  );
+
   const rootIds = new Set(
     rawMembershipRows.rows
       .map((row) => row.character_id)
@@ -467,6 +487,9 @@ async function load(
       ]);
     },
     latestSnapshot,
+    rejectedPairs: new Set(
+      rejectedRows.rows.map((row) => rejectedPairKey(row.low, row.high))
+    ),
     snapshotMembers: latestRawMembership,
     snapshotSources: new Map(
       [...latestRawMembership.keys()].map((id) => [
@@ -483,6 +506,7 @@ async function load(
   return {
     now,
     graph,
+    linksIgnoringRejections,
     groups,
     maintenance: {
       lastCycleStartedAt:
