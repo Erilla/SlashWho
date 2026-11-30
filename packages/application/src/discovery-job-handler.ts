@@ -166,6 +166,7 @@ export type FingerprintAlertNotifier = {
       | "applicant_new_intents"
       | "applicant_backlog_pressure"
       | "applicant_input_truncated"
+      | "applicant_unrecognised_links"
       | "character_groups_merged"
       | "character_groups_rejoined";
     details: Record<string, number>;

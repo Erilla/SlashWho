@@ -22,9 +22,34 @@ Every observed count increase has its own outbox intent. Two responses for the s
 
 When the same character appears in multiple rows, the alert uses the later occurrence for a count increase. This matches append-only form responses; a reorder or insertion of a duplicate between polls can make the applicant details ambiguous even though intake counts remain correct.
 
+## Accepted links
+
+A character link is read from any of these hosts, with the same path as on the canonical host:
+
+- Raider.IO: `raider.io`, `www.raider.io`, `raiderio.com` and `www.raiderio.com`, as `/characters/<region>/<realm>/<name>`.
+- Warcraft Logs: `www.warcraftlogs.com` and `warcraftlogs.com`, as `/character/<region>/<realm>/<name>` or `/character/id/<n>`.
+
+A link on an alternative host names the same character as its canonical link, so a response re-submitted on another host counts as a re-submission, not a new character. Links on any other host are ignored.
+
+A new response (one above `submitted_serial_mark`) whose link cell is not empty but holds no recognised link is counted in the poll log's `unrecognised` field and raises a count-only `applicant_unrecognised_links` maintainer alert with `responses`. Each response is counted once, in the poll that first sees it, and the alert carries no cell contents. When it fires, look at the newest responses in the Sheet: an applicant may have used a link format the parser does not know yet.
+
 Set `APPLICANT_WATCHER_ENABLED=false` to pause reads and dispatch. The outbox remains durable. Watch count-only `applicant_sheet_poll`, `applicant_sheet_poll_failed`, `applicant_sheet_drain`, `applicant_sheet_drain_failed` and `applicant_sheet_tick_failed` events. `applicant_poll_failed` is sent once polls have been failing continuously for 15 minutes (at most hourly), with `failures` and `failingMinutes`. It is checked on every tick, including ticks the failure back-off skips, so it does not wait for the next retry. A repeated failure, a backlog near its configured limit, or a spent allowance requires operator attention. The first activation intentionally drops all previously visible responses as baseline. Do not reset the `applicant_source_*` tables unless a new baseline is intended. Revoking access causes failed polls without changing the durable cursor.
 
 A change to what the link parser accepts is handled by `applicantParserVersion` in `apps/worker/src/applicant-candidates.ts`. Bump it whenever the parser starts or stops reading a kind of link; a unit test pins the parser's outcomes on a fixed corpus to each version and fails until you do. The first poll under a new version re-baselines: it records the new counts without creating intents, so responses the new parser reads for the first time are not announced, and the poll logs `rebaselined: true`. Submissions deferred before the change are still admitted. A genuinely new response that arrives between the last poll under the old version and the first under the new one is absorbed into the baseline and gets no alert or run, so check the Sheet for responses from around a deploy that changes the version.
+
+A change that only adds hosts can instead recover what the previous version skipped, through `applicantParserRecovery` in the same file. On the first poll under the new version, and only when the stored `parser_version` is the recovery's `fromVersion`, each link that only the added hosts made readable, in a response whose Forms serial is above `afterSerial`, becomes a new intent instead of being absorbed. Each response the previous version read nothing from also records its application and sends its `applicant_new_intents` alert, once. A link on an added host in a response the previous version did read (because it also had a link on an old host) gets an intent but no second alert. Responses at or below `afterSerial`, and every response the previous version read, are re-baselined as before. The poll logs `rebaselined: true` and the number of links recovered as `recovered`.
+
+### Recovering the raiderio.com responses (#933)
+
+Version 3 added `raiderio.com`, `www.raiderio.com`, `www.raider.io` and bare `warcraftlogs.com`, and recovers responses from 2026-11-26 00:00 sheet time (serial 46352) on. On test, four responses submitted between 2026-11-26 and 2026-11-29 used `raiderio.com` links and were skipped. After deploying it:
+
+1. Before the deploy, confirm `SELECT parser_version, submitted_serial_mark FROM applicant_source_state;` shows version 2. Under any other stored version nothing is recovered.
+2. In the worker logs, find the first `applicant_sheet_poll` after the deploy. Expect `rebaselined: true`, `recovered` of at least 4 (one per link on an added host, so a response listing several characters contributes one for each), and `unrecognised: 0`.
+3. Expect one `applicant_new_intents` alert for each recovered response, and none for any older response.
+4. Confirm the intents: `SELECT count(*), min(observed_at), max(observed_at) FROM applicant_source_intents WHERE observed_at >= '<deploy time>';` should count the recovered links, all observed at that first poll. Applications for multi-character responses appear in `applicant_source_applications` with a `submitted_serial` between 46352 and the mark.
+5. The next poll should log `rebaselined: false`, `created: 0` and `recovered: 0`, with no alert.
+
+Recovery happens once; it cannot run again after the stored version moves to 3.
 
 Choose the Sheet URL and column before first activation. Changing either after polling has begun requires an explicit new baseline procedure for the durable source counts (run `DELETE FROM applicant_source_application_members; DELETE FROM applicant_source_applications;` before clearing the intents, and reset `submitted_serial_mark` to NULL). Never use `TRUNCATE … CASCADE` on these tables: it cascades through `manual_dossier_connections.applicant_application_id` and wipes `manual_dossier_connections`, every reviewer's manual link with it. A `DELETE` only sets that column to NULL, and the links stay. Changing the environment setting alone can treat existing responses in the new source as new submissions.
 
