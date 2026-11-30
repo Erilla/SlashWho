@@ -2589,6 +2589,8 @@ describe("worker runtime", () => {
       backlog: 0,
       invalid: 0,
       truncated: 0,
+      unrecognised: 0,
+      recovered: 0,
       newApplicants: [],
       applications: { recorded: 3, ambiguous: 1, overCap: 2 }
     });
@@ -2621,6 +2623,8 @@ describe("worker runtime", () => {
         backlog: 0,
         invalid: 0,
         truncated: 0,
+        unrecognised: 0,
+        recovered: 0,
         applications: { recorded: 3, ambiguous: 1, overCap: 2 },
         durationMs: 25
       },
@@ -2636,6 +2640,46 @@ describe("worker runtime", () => {
     const pollRecord = applicantRecords(logger)[0]!;
     expect(pollRecord).not.toHaveProperty("risen");
     expect(pollRecord).not.toHaveProperty("unmarkedOccurrences");
+    await runtime.stop();
+  });
+
+  it("alerts count-only when new responses had no recognised link", async () => {
+    // Break caught (#933): raiderio.com links were skipped without a count
+    // or an alert, and four applications went unseen for days.
+    vi.mocked(pollApplicantSheet).mockResolvedValueOnce({
+      baseline: false,
+      rebaselined: false,
+      created: 0,
+      backlog: 0,
+      invalid: 0,
+      truncated: 0,
+      unrecognised: 2,
+      recovered: 0,
+      newApplicants: [],
+      applications: { recorded: 0, ambiguous: 0, overCap: 0 }
+    });
+    vi.mocked(drainApplicantIntents).mockResolvedValueOnce({
+      admitted: 0,
+      suppressed: 0,
+      deferred: 0,
+      pointsBlocked: false
+    });
+    const notify = vi.fn<(alert: { event: string }) => Promise<undefined>>(
+      async () => undefined
+    );
+    const fakes = runtimeFakes();
+    const runtime = await createWorkerRuntime(applicantConfig, {
+      ...fakes.dependencies,
+      createEvidenceGateway: applicantGateway,
+      createFingerprintAlertNotifier: () => ({ notify })
+    });
+
+    await fakes.applicantSheetTickHandler?.();
+
+    expect(notify).toHaveBeenCalledWith({
+      event: "applicant_unrecognised_links",
+      details: { responses: 2 }
+    });
     await runtime.stop();
   });
 
@@ -2698,6 +2742,8 @@ describe("worker runtime", () => {
       backlog: 0,
       invalid: 0,
       truncated: 0,
+      unrecognised: 0,
+      recovered: 0,
       newApplicants: [],
       applications: { recorded: 0, ambiguous: 0, overCap: 0 }
     });
@@ -2988,6 +3034,8 @@ describe("worker runtime", () => {
         backlog: 0,
         invalid: 0,
         truncated: 0,
+        unrecognised: 0,
+        recovered: 0,
         newApplicants: [],
         applications: { recorded: 0, ambiguous: 0, overCap: 0 }
       });
@@ -3025,6 +3073,8 @@ describe("worker runtime", () => {
         backlog: 0,
         invalid: 0,
         truncated: 0,
+        unrecognised: 0,
+        recovered: 0,
         newApplicants: [],
         applications: { recorded: 0, ambiguous: 0, overCap: 0 }
       });
@@ -3147,6 +3197,8 @@ describe("worker runtime", () => {
         backlog: 0,
         invalid: 0,
         truncated: 0,
+        unrecognised: 0,
+        recovered: 0,
         newApplicants: [],
         applications: { recorded: 0, ambiguous: 0, overCap: 0 }
       };
@@ -3221,6 +3273,8 @@ describe("worker runtime", () => {
           backlog: 0,
           invalid: 0,
           truncated: 0,
+          unrecognised: 0,
+          recovered: 0,
           newApplicants: [],
           applications: { recorded: 0, ambiguous: 0, overCap: 0 }
         };
@@ -3299,6 +3353,8 @@ describe("worker runtime", () => {
           backlog: 0,
           invalid: 0,
           truncated: 0,
+          unrecognised: 0,
+          recovered: 0,
           newApplicants: [],
           applications: { recorded: 0, ambiguous: 0, overCap: 0 }
         };

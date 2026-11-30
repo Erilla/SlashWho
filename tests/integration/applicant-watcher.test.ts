@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createPostgresRepositories,
   runMigrations,
@@ -1230,4 +1230,283 @@ it("says an over-cap response will not be linked", async () => {
   expect(result.newApplicants).toEqual([
     expect.objectContaining({ otherCharacters: 5, linking: "over_cap" })
   ]);
+});
+
+describe("an additive parser change (#933)", () => {
+  // The previous parser could not read a raiderio.com link at all; an
+  // unreadable host stands in for it on the polls made under that version.
+  const unreadable = (cell: string) =>
+    cell.replaceAll("raiderio.com", "raiderio.invalid");
+  const recovery = {
+    fromVersion: 7_000,
+    afterSerial: 100,
+    addedHosts: ["raiderio.com", "www.raiderio.com"]
+  };
+  const pollVersion = (
+    rows: Array<[number, string]>,
+    parserVersion: number,
+    options: { hide?: boolean; defer?: string } = {}
+  ) =>
+    pollApplicantSheet({
+      pool,
+      readRows: async () =>
+        rows.map(([serial, cell], index) => ({
+          row: index + 2,
+          battletag: "tag#1",
+          discordId: "1",
+          characterName: `Row${index + 2}`,
+          linkCell: options.hide ? unreadable(cell) : cell,
+          submittedSerial: serial
+        })),
+      backlogLimit: 100,
+      isSuppressed: async (identity) =>
+        identity === options.defer ? "defer" : false,
+      parserVersion,
+      parserRecovery: recovery,
+      linkingEnabled: true
+    });
+  const old1 = "https://raider.io/characters/eu/example/olda";
+  const old2 = "https://raider.io/characters/eu/example/oldb";
+  const before = "https://raiderio.com/characters/eu/example/early";
+  const missed1 = "https://raiderio.com/characters/eu/example/misa";
+  const missed2 =
+    "https://www.raiderio.com/characters/eu/example/misb https://raiderio.com/characters/eu/example/misc";
+  const sheet: Array<[number, string]> = [
+    [90, old1],
+    [95, before],
+    [101, missed1],
+    [102, old2],
+    [103, missed2]
+  ];
+  const id = (name: string) => `character:["eu","example","${name}"]`;
+
+  it("admits only the responses the previous version skipped inside the window, once", async () => {
+    await resetApplicantSource();
+    // Under the previous version: the old-format rows are counted, and the
+    // mark passes every row, including the ones it could not read.
+    await pollVersion([[90, old1]], 7_000, { hide: true });
+    const counted = await pollVersion(sheet, 7_000, { hide: true });
+    expect(counted).toMatchObject({ created: 1 }); // old2
+    expect(counted.newApplicants).toEqual([
+      expect.objectContaining({ characterUrl: old2 })
+    ]);
+    expect(counted.unrecognised).toBe(3);
+    const mark = await pool.query(
+      "SELECT submitted_serial_mark FROM applicant_source_state"
+    );
+    expect(mark.rows[0].submitted_serial_mark).toBe(103);
+    const intentsBefore = (await intents()).length;
+
+    const result = await pollVersion(sheet, 7_001);
+    expect(result).toMatchObject({
+      rebaselined: true,
+      created: 3,
+      recovered: 3,
+      unrecognised: 0
+    });
+    // One alert per recovered response; the old ones never alert again, and
+    // the response from before the window is absorbed.
+    expect(result.newApplicants).toEqual([
+      expect.objectContaining({ characterName: "Row4", characterUrl: missed1 }),
+      expect.objectContaining({
+        characterName: "Row6",
+        characterUrl: "https://www.raiderio.com/characters/eu/example/misb",
+        otherCharacters: 1,
+        linking: "pending"
+      })
+    ]);
+    expect((await intents()).slice(intentsBefore)).toEqual([
+      id("misa"),
+      id("misb"),
+      id("misc")
+    ]);
+    expect(await applications()).toEqual([
+      {
+        root_identity: id("misb"),
+        submitted_serial: 103,
+        over_cap: false,
+        members: [id("misc")]
+      }
+    ]);
+
+    // Nothing is admitted or announced twice.
+    const again = await pollVersion(sheet, 7_001);
+    expect(again).toMatchObject({
+      rebaselined: false,
+      created: 0,
+      recovered: 0
+    });
+    expect(again.newApplicants).toEqual([]);
+    expect((await intents()).slice(intentsBefore)).toHaveLength(3);
+    expect(await applications()).toHaveLength(1);
+  });
+
+  it("does not recover again after a rollback and redeploy", async () => {
+    // Break caught in review: the previous build rewrites parser_version on
+    // its own re-baseline, so a redeploy after a rollback recovered the same
+    // responses again, each with a second intent and alert.
+    await resetApplicantSource();
+    await pollVersion([[90, old1]], 7_000, { hide: true });
+    await pollVersion(sheet, 7_000, { hide: true });
+    expect(await pollVersion(sheet, 7_001)).toMatchObject({ recovered: 3 });
+    const recoveredIntents = (await intents()).length;
+    // Rolled back: the old parser re-baselines and stops reading them.
+    expect(await pollVersion(sheet, 7_000, { hide: true })).toMatchObject({
+      rebaselined: true,
+      created: 0
+    });
+    const redeployed = await pollVersion(sheet, 7_001);
+    expect(redeployed).toMatchObject({
+      rebaselined: true,
+      created: 0,
+      recovered: 0
+    });
+    expect(redeployed.newApplicants).toEqual([]);
+    expect(await intents()).toHaveLength(recoveredIntents);
+  });
+
+  it("keeps a deferral's own details beside a recovered link for the same character", async () => {
+    // Break caught in review: deferred entries were shifted past recovered
+    // occurrences too, so a deferral landed on the recovered response's index
+    // and alerted with its details.
+    await resetApplicantSource();
+    const shared = "https://raider.io/characters/eu/example/both";
+    await pollVersion([[90, shared]], 7_000, { hide: true });
+    await pollVersion(
+      [
+        [90, shared],
+        [95, shared]
+      ],
+      7_000,
+      { hide: true, defer: id("both") }
+    );
+    const result = await pollVersion(
+      [
+        [90, shared],
+        [95, shared],
+        [101, "https://raiderio.com/characters/eu/example/both"]
+      ],
+      7_001
+    );
+    expect(result).toMatchObject({ created: 2, recovered: 1 });
+    expect(result.newApplicants.map((alert) => alert.characterName)).toEqual([
+      "Row4",
+      "Row3"
+    ]);
+  });
+
+  it("recovers nothing the previous version read, or anything at the floor", async () => {
+    // Pins two guards: a character linked on an added host at the floor is
+    // absorbed, and its old-host response inside the window, which the
+    // previous version already counted and announced, is not recovered.
+    await resetApplicantSource();
+    const twice = "https://raider.io/characters/eu/example/twice";
+    const rows: Array<[number, string]> = [
+      [90, old1],
+      [100, "https://raiderio.com/characters/eu/example/twice"],
+      [102, twice]
+    ];
+    await pollVersion([[90, old1]], 7_000, { hide: true });
+    await pollVersion(rows, 7_000, { hide: true });
+    const result = await pollVersion(rows, 7_001);
+    expect(result).toMatchObject({
+      rebaselined: true,
+      created: 0,
+      recovered: 0
+    });
+    expect(result.newApplicants).toEqual([]);
+  });
+
+  it("re-baselines as before when the stored version is not the one recovered from", async () => {
+    await resetApplicantSource();
+    await pollVersion([[90, old1]], 6_999, { hide: true });
+    await pollVersion(sheet, 6_999, { hide: true });
+    const result = await pollVersion(sheet, 7_001);
+    expect(result).toMatchObject({
+      rebaselined: true,
+      created: 0,
+      recovered: 0
+    });
+    expect(result.newApplicants).toEqual([]);
+  });
+
+  it("starts a link the previous version skipped beside one it read, without a second alert", async () => {
+    await resetApplicantSource();
+    const mixed = `${old1} ${missed1}`;
+    await pollVersion([[90, old2]], 7_000, { hide: true });
+    const first = await pollVersion(
+      [
+        [90, old2],
+        [101, mixed]
+      ],
+      7_000,
+      { hide: true }
+    );
+    expect(first.newApplicants).toEqual([
+      expect.objectContaining({ characterUrl: old1 })
+    ]);
+    const result = await pollVersion(
+      [
+        [90, old2],
+        [101, mixed]
+      ],
+      7_001
+    );
+    expect(result).toMatchObject({ created: 1, recovered: 1 });
+    expect(result.newApplicants).toEqual([]);
+    expect((await intents()).at(-1)).toBe(id("misa"));
+  });
+
+  it("recovers a deferred response's application in a later poll", async () => {
+    await resetApplicantSource();
+    await pollVersion([[90, old1]], 7_000, { hide: true });
+    await pollVersion(sheet, 7_000, { hide: true });
+    const deferred = await pollApplicantSheet({
+      pool,
+      readRows: async () =>
+        sheet.map(([serial, cell], index) => ({
+          row: index + 2,
+          linkCell: cell,
+          battletag: "t",
+          discordId: "1",
+          characterName: "N",
+          submittedSerial: serial
+        })),
+      backlogLimit: 100,
+      isSuppressed: async () => "defer",
+      parserVersion: 7_001,
+      parserRecovery: recovery
+    });
+    expect(deferred).toMatchObject({ created: 0, recovered: 3 });
+    expect(deferred.newApplicants).toHaveLength(2);
+    const later = await pollVersion(sheet, 7_001);
+    expect(later).toMatchObject({ created: 3 });
+    expect(later.newApplicants).toEqual([]);
+    expect(await applications()).toEqual([
+      expect.objectContaining({
+        root_identity: id("misb"),
+        submitted_serial: 103
+      })
+    ]);
+  });
+});
+
+it("counts a new response whose link cell has no recognised link, once", async () => {
+  await resetApplicantSource();
+  await pollRows([[5, tx]]);
+  const result = await pollRows([
+    [5, tx],
+    [20, "https://example.com/characters/eu/hyjal/elsewhere"],
+    [21, "   "],
+    [22, "I'll send it later"]
+  ]);
+  expect(result).toMatchObject({ created: 0, unrecognised: 2 });
+  expect(result.newApplicants).toEqual([]);
+  const again = await pollRows([
+    [5, tx],
+    [20, "https://example.com/characters/eu/hyjal/elsewhere"],
+    [21, "   "],
+    [22, "I'll send it later"]
+  ]);
+  expect(again.unrecognised).toBe(0);
 });

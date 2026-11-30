@@ -1,4 +1,6 @@
 import {
+  applicantRaiderIoHosts,
+  applicantWarcraftLogsHosts,
   parseApplicantCharacterUrl,
   parseWarcraftLogsCharacterIdUrl,
   type CharacterKey
@@ -20,13 +22,55 @@ export type CandidateParse = {
  * re-baselines on a new version, so responses a new parser can read for the
  * first time are not announced as new applicants.
  */
-export const applicantParserVersion = 2;
+export const applicantParserVersion = 3;
+
+/**
+ * A parser change that only adds hosts can recover the responses the previous
+ * version skipped, instead of absorbing them into the re-baseline. It applies
+ * once: on the first poll under the new version, and only when the stored
+ * version is `fromVersion`. A link is recovered when only `addedHosts` made it
+ * readable and its response's Forms serial is above `afterSerial`; anything
+ * older is re-baselined as before.
+ */
+export type ApplicantParserRecovery = {
+  fromVersion: number;
+  afterSerial: number;
+  addedHosts: readonly string[];
+};
+
+/**
+ * Version 3 (#933) added `raiderio.com`, `www.raiderio.com`, `www.raider.io`
+ * and bare `warcraftlogs.com`. Raider.IO links on `raiderio.com` began
+ * arriving on 2026-11-26 and were skipped until this version, so responses
+ * from 2026-11-26 00:00 sheet time (serial 46352) on are recovered.
+ */
+export const applicantParserRecovery: ApplicantParserRecovery = {
+  fromVersion: 2,
+  afterSerial: 46_352,
+  addedHosts: [
+    "www.raider.io",
+    "raiderio.com",
+    "www.raiderio.com",
+    "warcraftlogs.com"
+  ]
+};
+
+const acceptedHosts: readonly string[] = [
+  ...applicantRaiderIoHosts,
+  ...applicantWarcraftLogsHosts
+];
 
 const maxCellLength = 4096;
 const urlPattern = /https:\/\/[^\s<>"'`]+/gi;
 
-/** Only literal, recognized HTTPS character links leave this parser. */
-export function parseApplicantCandidates(value: unknown): CandidateParse {
+/**
+ * Only literal, recognized HTTPS character links leave this parser. `ignoreHosts`
+ * reads the cell as a parser without those hosts would have.
+ */
+export function parseApplicantCandidates(
+  value: unknown,
+  ignoreHosts: readonly string[] = []
+): CandidateParse {
   if (typeof value !== "string")
     return { candidates: [], invalid: 0, truncated: false };
   const truncated = value.length > maxCellLength;
@@ -43,7 +87,11 @@ export function parseApplicantCandidates(value: unknown): CandidateParse {
       invalid += 1;
       continue;
     }
-    if (!["raider.io", "www.warcraftlogs.com"].includes(url.hostname)) continue;
+    if (
+      !acceptedHosts.includes(url.hostname) ||
+      ignoreHosts.includes(url.hostname)
+    )
+      continue;
     url.search = "";
     url.hash = "";
     const clean = url.toString().replace(/\/$/, "");

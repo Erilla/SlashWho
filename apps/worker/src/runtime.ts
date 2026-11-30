@@ -1033,6 +1033,8 @@ function createApplicantSheetTick(
         backlog: poll.backlog,
         invalid: poll.invalid,
         truncated: poll.truncated,
+        unrecognised: poll.unrecognised,
+        recovered: poll.recovered,
         applications: poll.applications,
         durationMs: elapsedMs(clock, pollStartedAt)
       });
@@ -1042,6 +1044,14 @@ function createApplicantSheetTick(
         logger,
         config.applicantWatcher.dossierBaseUrl
       );
+      // A new response with a link cell but no recognised link would
+      // otherwise vanish silently, as raiderio.com links did (#933). Each
+      // response is counted once, so this alert is not throttled.
+      if (poll.unrecognised > 0)
+        await fingerprintAlertNotifier?.notify({
+          event: "applicant_unrecognised_links",
+          details: { responses: poll.unrecognised }
+        });
       if (poll.truncated > 0 && Date.now() - applicantAlertedAt > 3_600_000) {
         applicantAlertedAt = Date.now();
         await fingerprintAlertNotifier?.notify({

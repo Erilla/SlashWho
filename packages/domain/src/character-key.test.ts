@@ -75,7 +75,28 @@ describe("applicant character identity", () => {
   });
 
   it.each([
+    "https://raider.io/characters/eu/example/Aria",
+    "https://www.raider.io/characters/eu/example/Aria",
+    "https://raiderio.com/characters/eu/example/Aria",
+    "https://www.raiderio.com/characters/eu/example/Aria",
+    "https://RAIDERIO.COM/characters/EU/Example/aria/",
+    "https://www.warcraftlogs.com/character/eu/example/Aria",
+    "https://warcraftlogs.com/character/eu/example/Aria"
+  ])("reads %s as the same character", (value) => {
+    expect(parseApplicantCharacterUrl(value)).toEqual({
+      region: "eu",
+      realm: "example",
+      name: "aria"
+    });
+  });
+
+  it.each([
     "https://raider.io.evil/characters/eu/silvermoon/Ryii",
+    "https://raiderio.com.evil/characters/eu/example/Aria",
+    "https://evilraiderio.com/characters/eu/example/Aria",
+    "https://raiderio.com/character/eu/example/Aria",
+    "https://warcraftlogs.com/characters/eu/example/Aria",
+    "https://classic.warcraftlogs.com/character/eu/example/Aria",
     "https://www.warcraftlogs.com/character/eu/silvermoon/Ryii/extra",
     "https://user@www.warcraftlogs.com/character/eu/silvermoon/Ryii",
     "https://www.warcraftlogs.com/character/eu/silvermoon/Ryii?view=profile",
@@ -90,7 +111,8 @@ describe("applicant character identity", () => {
 describe("Warcraft Logs character ID URL", () => {
   it.each([
     "https://www.warcraftlogs.com/character/id/40989140",
-    "https://www.warcraftlogs.com/character/ID/40989140/"
+    "https://www.warcraftlogs.com/character/ID/40989140/",
+    "https://warcraftlogs.com/character/id/40989140"
   ])("reads the stable character ID from %s", (value) => {
     expect(parseWarcraftLogsCharacterIdUrl(value)).toBe(40989140);
   });

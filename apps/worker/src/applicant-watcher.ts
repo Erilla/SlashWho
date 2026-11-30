@@ -9,8 +9,10 @@ import {
   type IntakeRow
 } from "./applicant-applications";
 import {
+  applicantParserRecovery,
   applicantParserVersion,
-  parseApplicantCandidates
+  parseApplicantCandidates,
+  type ApplicantParserRecovery
 } from "./applicant-candidates";
 import {
   characterIdentity,
@@ -92,6 +94,20 @@ type DeferredObservation = {
   at: Date;
   index: number;
   mark: number | null | "unmarked";
+  /** Read for the first time under an additive parser change, and recovered. */
+  recovered?: true;
+};
+
+/**
+ * What only an additive parser change reads, from responses inside its
+ * recovery window: per identity, the indexes of those occurrences, and the
+ * responses the previous version read nothing from.
+ */
+export type ApplicantRecoveryInput = {
+  fromVersion: number;
+  afterSerial: number;
+  occurrences: ReadonlyMap<string, readonly number[]>;
+  rows: readonly IntakeRow[];
 };
 type IntentRow = {
   sequence: string;
@@ -105,6 +121,10 @@ type IntentRow = {
  * new parser version it re-baselines: a count may rise only because the parser
  * now reads a response that was already there, so rises become the new counts,
  * and only submissions already deferred before the change are still admitted.
+ *
+ * The exception is an additive change from `recovery.fromVersion`: occurrences
+ * only the added hosts made readable, in responses inside the recovery window,
+ * are admitted as new instead of absorbed. Everything else still re-baselines.
  */
 export async function reconcileApplicantCounts(
   pool: Pool,
@@ -116,7 +136,8 @@ export async function reconcileApplicantCounts(
     observedAt: Date
   ) => Promise<boolean | "defer">,
   parserVersion = applicantParserVersion,
-  intake?: { rows: readonly IntakeRow[] }
+  intake?: { rows: readonly IntakeRow[] },
+  recovery?: ApplicantRecoveryInput
 ): Promise<{
   baseline: boolean;
   rebaselined: boolean;
@@ -129,6 +150,9 @@ export async function reconcileApplicantCounts(
   /** New occurrences from deferred entries written before marks existed, or while the mark was NULL. */
   unmarkedOccurrences: { identity: string; index: number }[];
   applications: { recorded: number; ambiguous: number; overCap: number };
+  /** Occurrences an additive parser change recovered, recorded or deferred. */
+  recovered: number;
+  recoveredIdentities: ReadonlySet<string>;
 }> {
   const client = await pool.connect();
   try {
@@ -139,9 +163,10 @@ export async function reconcileApplicantCounts(
     );
     const state = await client.query<{
       parser_version: number;
+      parser_recovered_version: number | null;
       submitted_serial_mark: number | null;
     }>(
-      "SELECT parser_version, submitted_serial_mark FROM applicant_source_state WHERE source = $1",
+      "SELECT parser_version, parser_recovered_version, submitted_serial_mark FROM applicant_source_state WHERE source = $1",
       [source]
     );
     const startMark = state.rows[0]?.submitted_serial_mark ?? null;
@@ -153,7 +178,9 @@ export async function reconcileApplicantCounts(
     );
     if (state.rowCount === 0) {
       await client.query(
-        "INSERT INTO applicant_source_state (source, initialized_at, last_polled_at, parser_version, submitted_serial_mark) VALUES ($1, $2, $2, $3, $4)",
+        // A first baseline has nothing a recovery under this version could
+        // add, so it is recorded as done.
+        "INSERT INTO applicant_source_state (source, initialized_at, last_polled_at, parser_version, parser_recovered_version, submitted_serial_mark) VALUES ($1, $2, $2, $3, $3, $4)",
         [
           source,
           at,
@@ -176,10 +203,22 @@ export async function reconcileApplicantCounts(
         startMark: null,
         risen: new Set(),
         unmarkedOccurrences: [],
-        applications: { recorded: 0, ambiguous: 0, overCap: 0 }
+        applications: { recorded: 0, ambiguous: 0, overCap: 0 },
+        recovered: 0,
+        recoveredIdentities: new Set()
       };
     }
-    const rebaselined = state.rows[0]?.parser_version !== parserVersion;
+    const storedVersion = state.rows[0]?.parser_version;
+    const rebaselined = storedVersion !== parserVersion;
+    // Recovery runs once per version. A rollback rewrites parser_version but
+    // not parser_recovered_version, so a redeploy after it does not recover
+    // the same responses, with their alerts, a second time.
+    const recovering =
+      rebaselined &&
+      recovery !== undefined &&
+      storedVersion === recovery.fromVersion &&
+      (state.rows[0]?.parser_recovered_version ?? Number.NEGATIVE_INFINITY) <
+        parserVersion;
     const existing = await client.query<CountRow>(
       "SELECT identity, occurrence_count, deferred_observed_ats FROM applicant_source_counts WHERE source = $1",
       [source]
@@ -200,6 +239,8 @@ export async function reconcileApplicantCounts(
     const unmarkedOccurrences: { identity: string; index: number }[] = [];
     const applicationCounts = { recorded: 0, ambiguous: 0, overCap: 0 };
     const risen = new Set<string>();
+    const recoveredIdentities = new Set<string>();
+    let recovered = 0;
     for (const identity of new Set([...previous.keys(), ...counts.keys()])) {
       const current = counts.get(identity) ?? 0;
       const deferred = deferredAt.get(identity) ?? [];
@@ -211,7 +252,20 @@ export async function reconcileApplicantCounts(
       const shift = rebaselined
         ? Math.max(0, current - counted - deferred.length)
         : 0;
-      const before = counted + shift;
+      // Of those, the ones only the added hosts made readable inside the
+      // recovery window are new responses. The rest are absorbed as before.
+      const recoverable =
+        recovering && recovery
+          ? (recovery.occurrences.get(identity) ?? [])
+          : [];
+      const recoveredIndexes = recoverable.slice(
+        Math.max(0, recoverable.length - shift)
+      );
+      // Recovered occurrences keep their own indexes; only the absorbed ones
+      // are taken to sit ahead of the deferred ones.
+      const absorbed = shift - recoveredIndexes.length;
+      const indexBase = counted + absorbed;
+      const before = indexBase;
       const pendingTimes =
         current < before
           ? []
@@ -221,18 +275,30 @@ export async function reconcileApplicantCounts(
                 typeof value === "string"
                   ? {
                       at: new Date(value),
-                      index: before + index,
+                      index: indexBase + index,
                       mark: "unmarked" as const
                     }
                   : {
                       at: new Date(value.at),
-                      index: value.index + shift,
+                      index: value.index + absorbed,
                       mark:
                         value.mark === undefined
                           ? ("unmarked" as const)
                           : value.mark
                     }
               );
+      if (current >= before)
+        for (const index of recoveredIndexes)
+          pendingTimes.push({
+            at,
+            index,
+            mark: recovery!.afterSerial,
+            recovered: true
+          });
+      if (recoveredIndexes.length > 0) {
+        recoveredIdentities.add(identity);
+        recovered += recoveredIndexes.length;
+      }
       while (pendingTimes.length < current - before)
         pendingTimes.push({
           at,
@@ -279,14 +345,16 @@ export async function reconcileApplicantCounts(
         // per-occurrence alert. Neither records an application.
         if (occurrence.mark === "unmarked" || occurrence.mark === null)
           unmarkedOccurrences.push({ identity, index: occurrence.index });
+        // A recovered occurrence's application can only be a response the
+        // previous version read nothing from.
         if (
           intake &&
-          !rebaselined &&
+          (!rebaselined || occurrence.recovered) &&
           occurrence.mark !== "unmarked" &&
           occurrence.mark !== null
         )
           await recordApplication(client, {
-            rows: intake.rows,
+            rows: occurrence.recovered ? recovery!.rows : intake.rows,
             rootIdentity: identity,
             rootSequence: sequence,
             rootSuppressed: suppressed,
@@ -294,13 +362,17 @@ export async function reconcileApplicantCounts(
             carriedMark: occurrence.mark,
             counts: applicationCounts
           });
-        newOccurrences.push({ identity, index: occurrence.index });
+        // A recovered response alerts once, per response, from the poll.
+        if (!occurrence.recovered)
+          newOccurrences.push({ identity, index: occurrence.index });
         if (suppressed) suppressedCount++;
         else backlog++;
         admitted++;
       }
       const recorded = current < before ? current : before + admitted;
       // An entry from before marks existed keeps its stored shape.
+      // A deferred recovered occurrence carries the window's floor as its mark,
+      // so a later poll records its application like any other deferral.
       const stored = remaining.map(({ at, index, mark }) =>
         mark === "unmarked" ? { at, index } : { at, index, mark }
       );
@@ -317,8 +389,14 @@ export async function reconcileApplicantCounts(
       created += admitted;
     }
     await client.query(
-      "UPDATE applicant_source_state SET last_polled_at = $2, parser_version = $3, submitted_serial_mark = GREATEST(submitted_serial_mark, $4::double precision) WHERE source = $1",
-      [source, at, parserVersion, Number.isFinite(maxSerial) ? maxSerial : null]
+      "UPDATE applicant_source_state SET last_polled_at = $2, parser_version = $3, submitted_serial_mark = GREATEST(submitted_serial_mark, $4::double precision), parser_recovered_version = CASE WHEN $5::boolean THEN $3 ELSE parser_recovered_version END WHERE source = $1",
+      [
+        source,
+        at,
+        parserVersion,
+        Number.isFinite(maxSerial) ? maxSerial : null,
+        recovering
+      ]
     );
     await client.query("COMMIT");
     return {
@@ -330,7 +408,9 @@ export async function reconcileApplicantCounts(
       startMark,
       risen,
       unmarkedOccurrences,
-      applications: applicationCounts
+      applications: applicationCounts,
+      recovered,
+      recoveredIdentities
     };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -427,6 +507,8 @@ export async function pollApplicantSheet(input: {
     observedAt: Date
   ) => Promise<boolean | "defer">;
   parserVersion?: number;
+  /** Defaults to the shipped parser's own; tests pair it with `parserVersion`. */
+  parserRecovery?: ApplicantParserRecovery;
   linkingEnabled?: boolean;
 }): Promise<{
   baseline: boolean;
@@ -435,6 +517,10 @@ export async function pollApplicantSheet(input: {
   backlog: number;
   invalid: number;
   truncated: number;
+  /** New responses with a non-empty link cell but no recognised link. */
+  unrecognised: number;
+  /** Occurrences an additive parser change recovered instead of absorbing. */
+  recovered: number;
   newApplicants: NewApplicant[];
   applications: { recorded: number; ambiguous: number; overCap: number };
 }> {
@@ -453,20 +539,53 @@ export async function pollApplicantSheet(input: {
   let invalid = 0;
   let truncated = 0;
   const intakeRows: IntakeRow[] = [];
+  // Serials of responses with a non-empty link cell and nothing recognised.
+  const unrecognisedSerials: number[] = [];
+  const recovery = input.parserRecovery ?? applicantParserRecovery;
+  const recoveryOccurrences = new Map<string, number[]>();
+  const recoveryRows: IntakeRow[] = [];
   for (const row of rows) {
     const parsed = parseApplicantCandidates(row.linkCell);
-    intakeRows.push({
+    const submittedSerial =
+      "submittedSerial" in row && typeof row.submittedSerial === "number"
+        ? row.submittedSerial
+        : undefined;
+    const intakeRow: IntakeRow = {
       row: row.row,
-      submittedSerial:
-        "submittedSerial" in row && typeof row.submittedSerial === "number"
-          ? row.submittedSerial
-          : undefined,
+      submittedSerial,
       identities: parsed.candidates.map((candidate) => candidate.identity)
-    });
+    };
+    intakeRows.push(intakeRow);
     invalid += parsed.invalid;
     truncated += Number(parsed.truncated);
+    if (
+      submittedSerial !== undefined &&
+      parsed.candidates.length === 0 &&
+      typeof row.linkCell === "string" &&
+      row.linkCell.trim() !== ""
+    )
+      unrecognisedSerials.push(submittedSerial);
+    // What the previous parser read from a response inside the recovery
+    // window; only the rest can be recovered.
+    const previouslyRead =
+      submittedSerial !== undefined &&
+      submittedSerial > recovery.afterSerial &&
+      parsed.candidates.length > 0
+        ? new Set(
+            parseApplicantCandidates(
+              row.linkCell,
+              recovery.addedHosts
+            ).candidates.map((candidate) => candidate.identity)
+          )
+        : undefined;
+    if (previouslyRead?.size === 0) recoveryRows.push(intakeRow);
     for (const candidate of parsed.candidates) {
       counts.set(candidate.identity, (counts.get(candidate.identity) ?? 0) + 1);
+      if (previouslyRead && !previouslyRead.has(candidate.identity)) {
+        const indexes = recoveryOccurrences.get(candidate.identity) ?? [];
+        indexes.push(counts.get(candidate.identity)! - 1);
+        recoveryOccurrences.set(candidate.identity, indexes);
+      }
       const applicant: NewApplicant = {
         battletag: displayField("battletag" in row ? row.battletag : undefined),
         discordId: displayField("discordId" in row ? row.discordId : undefined),
@@ -493,7 +612,13 @@ export async function pollApplicantSheet(input: {
     input.now?.(),
     input.isSuppressed,
     input.parserVersion,
-    { rows: intakeRows }
+    { rows: intakeRows },
+    {
+      fromVersion: recovery.fromVersion,
+      afterSerial: recovery.afterSerial,
+      occurrences: recoveryOccurrences,
+      rows: recoveryRows
+    }
   );
   const {
     newOccurrences,
@@ -501,6 +626,7 @@ export async function pollApplicantSheet(input: {
     risen,
     unmarkedOccurrences,
     applications,
+    recoveredIdentities,
     ...state
   } = reconciliation;
   const perOccurrence = (list: { identity: string; index: number }[]) =>
@@ -515,50 +641,63 @@ export async function pollApplicantSheet(input: {
         }
       ];
     });
+  // One alert per response, whether its links were recorded or deferred; a
+  // deferred link later inserted never alerts again.
+  const perResponse = (list: readonly IntakeRow[]) =>
+    list.flatMap((row) => {
+      const applicant = rowDetails.get(row.row);
+      if (!applicant) return [];
+      const others = row.identities.length - 1;
+      const resolvedPath = input.resolveDossierPath?.(row.identities[0]!);
+      return [
+        {
+          ...applicant,
+          ...(resolvedPath ? { dossierPath: resolvedPath } : {}),
+          ...(others > 0
+            ? {
+                otherCharacters: others,
+                linking: !input.linkingEnabled
+                  ? ("disabled" as const)
+                  : row.identities.length > applicationLinkCap
+                    ? ("over_cap" as const)
+                    : ("pending" as const)
+              }
+            : {})
+        }
+      ];
+    });
+  // A recovered response is new: the previous parser read nothing from it.
+  const recoveredResponses = perResponse(
+    recoveryRows.filter((row) =>
+      row.identities.some((identity) => recoveredIdentities.has(identity))
+    )
+  );
   let newApplicants: NewApplicant[];
   if (state.baseline) newApplicants = [];
-  // A re-baseline records no applications; only submissions deferred before
-  // the change are admitted, and each keeps its own per-occurrence alert.
+  // A re-baseline records applications only for recovered responses; other
+  // submissions deferred before the change keep their per-occurrence alert.
   else if (state.rebaselined || startMark === null)
-    newApplicants = perOccurrence(newOccurrences);
-  else {
-    // One alert per response first seen in this poll, whether its links were
-    // recorded or deferred; a deferred link later inserted never alerts again.
-    newApplicants = intakeRows
-      .filter(
+    newApplicants = recoveredResponses.concat(perOccurrence(newOccurrences));
+  else
+    newApplicants = perResponse(
+      intakeRows.filter(
         (row) =>
           row.submittedSerial !== undefined &&
           row.submittedSerial > startMark &&
           row.identities.some((identity) => risen.has(identity))
       )
-      .flatMap((row) => {
-        const applicant = rowDetails.get(row.row);
-        if (!applicant) return [];
-        const others = row.identities.length - 1;
-        const resolvedPath = input.resolveDossierPath?.(row.identities[0]!);
-        return [
-          {
-            ...applicant,
-            ...(resolvedPath ? { dossierPath: resolvedPath } : {}),
-            ...(others > 0
-              ? {
-                  otherCharacters: others,
-                  linking: !input.linkingEnabled
-                    ? ("disabled" as const)
-                    : row.identities.length > applicationLinkCap
-                      ? ("over_cap" as const)
-                      : ("pending" as const)
-                }
-              : {})
-          }
-        ];
-      })
-      .concat(perOccurrence(unmarkedOccurrences));
-  }
+    ).concat(perOccurrence(unmarkedOccurrences));
+  // Counted once, in the poll whose start mark the response is above; the
+  // first poll after deploy has no mark to compare with.
+  const unrecognised =
+    state.baseline || startMark === null
+      ? 0
+      : unrecognisedSerials.filter((serial) => serial > startMark).length;
   return {
     ...state,
     invalid,
     truncated,
+    unrecognised,
     newApplicants,
     applications
   };

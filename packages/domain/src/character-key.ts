@@ -98,10 +98,32 @@ function parseWarcraftLogsCharacterUrl(url: URL): CharacterKey {
   return parseCharacterPath(url, "character");
 }
 
+/**
+ * Hosts an applicant's Raider.IO link may use. Raider.IO also serves character
+ * pages on `raiderio.com`, and either host with `www.`; the path is the same.
+ */
+export const applicantRaiderIoHosts: readonly string[] = [
+  "raider.io",
+  "www.raider.io",
+  "raiderio.com",
+  "www.raiderio.com"
+];
+
+/** Hosts an applicant's Warcraft Logs link may use; the bare host redirects. */
+export const applicantWarcraftLogsHosts: readonly string[] = [
+  "www.warcraftlogs.com",
+  "warcraftlogs.com"
+];
+
+/**
+ * Reads an applicant's character link on any accepted host. A link on an
+ * alternative host names the same character as its canonical equivalent.
+ */
 export function parseApplicantCharacterUrl(input: string): CharacterKey {
   const url = parseAbsoluteHttpsUrl(input);
-  if (url.hostname === "raider.io") return parseRaiderIoCharacterUrl(input);
-  if (url.hostname === "www.warcraftlogs.com")
+  if (applicantRaiderIoHosts.includes(url.hostname))
+    return parseCharacterPath(url, "characters");
+  if (applicantWarcraftLogsHosts.includes(url.hostname))
     return parseWarcraftLogsCharacterUrl(url);
   return invalidCharacterUrl();
 }
@@ -122,7 +144,7 @@ export function parseWarcraftLogsCharacterIdUrl(
   } catch {
     return undefined;
   }
-  if (url.hostname !== "www.warcraftlogs.com") return undefined;
+  if (!applicantWarcraftLogsHosts.includes(url.hostname)) return undefined;
   const parts = url.pathname.split("/").filter(Boolean);
   const [kind, idSegment, idText] = parts;
   if (

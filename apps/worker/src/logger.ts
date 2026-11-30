@@ -81,6 +81,11 @@ const allowlist = new Set([
   "backlog",
   "invalid",
   "truncated",
+  // applicant_sheet_poll: new responses with no recognised link, links an
+  // additive parser change recovered, and application counts (#933).
+  "unrecognised",
+  "recovered",
+  "applications",
   "failures",
   "admitted",
   "suppressed",

@@ -1,4 +1,6 @@
 export {
+  applicantRaiderIoHosts,
+  applicantWarcraftLogsHosts,
   isValidCharacterKey,
   parseApplicantCharacterUrl,
   parseRaiderIoCharacterUrl,
