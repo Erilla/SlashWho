@@ -90,6 +90,22 @@ const allowlist = new Set([
   "admitted",
   "suppressed",
   "deferred",
+  // applicant_sheet_drain: whether the Warcraft Logs allowance paused it.
+  "pointsBlocked",
+  // applicant_links: one count per link outcome (#914, #931), never which
+  // application or character it was. `expired` and `deleted` are also
+  // applicant_applications_cleanup's counts of closed applications.
+  "linked",
+  "waiting",
+  "same_character",
+  "skipped_region",
+  "skipped_excluded",
+  "skipped_cross_group",
+  "skipped_rejected",
+  "needed_link_pairs",
+  "expired",
+  "failed",
+  "deleted",
   // Maintenance cleanup counts.
   "removedEvidenceRuns",
   "removedCollectionStages",

@@ -1,6 +1,11 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 
+import type {
+  ApplicantLinkCounts,
+  closeStaleApplicantApplications
+} from "./applicant-links";
+import type { drainApplicantIntents } from "./applicant-watcher";
 import { createWorkerLogger, redactSensitive } from "./logger";
 
 describe("worker logger", () => {
@@ -460,6 +465,59 @@ describe("worker logger", () => {
       },
       { event: "worker_stopping", signal: "SIGTERM" },
       { event: "worker_ready", port: 8080 }
+    ];
+
+    for (const written of records) logger.info(written);
+
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual(
+      records.map((written) => ({
+        level: 30,
+        time: expect.any(Number),
+        ...written
+      }))
+    );
+  });
+
+  it("keeps every count of the applicant link, drain and cleanup records", () => {
+    // Break caught: #914 and #931 added link outcome counts without allowing
+    // them, so every applicant_links record dropped all but `suppressed`. The
+    // records are typed by their results, so a count added there without an
+    // entry here fails the build, and one without an allowlist entry fails
+    // below.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => lines.push(line)
+    });
+    const linked = {
+      linked: 1,
+      waiting: 2,
+      suppressed: 3,
+      same_character: 4,
+      skipped_region: 5,
+      skipped_excluded: 6,
+      skipped_cross_group: 7,
+      skipped_rejected: 8,
+      needed_link_pairs: 9,
+      expired: 10,
+      failed: 11
+    } satisfies Record<keyof ApplicantLinkCounts, number>;
+    const drained = {
+      admitted: 1,
+      suppressed: 2,
+      deferred: 3,
+      pointsBlocked: true
+    } satisfies Record<
+      keyof Awaited<ReturnType<typeof drainApplicantIntents>>,
+      unknown
+    >;
+    const cleaned = { expired: 1, deleted: 2 } satisfies Record<
+      keyof Awaited<ReturnType<typeof closeStaleApplicantApplications>>,
+      number
+    >;
+    const records: Record<string, unknown>[] = [
+      { event: "applicant_links", ...linked, durationMs: 1 },
+      { event: "applicant_sheet_drain", ...drained, durationMs: 1 },
+      { event: "applicant_applications_cleanup", ...cleaned }
     ];
 
     for (const written of records) logger.info(written);
