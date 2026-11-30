@@ -163,9 +163,10 @@ export async function reconcileApplicantCounts(
     );
     const state = await client.query<{
       parser_version: number;
+      parser_recovered_version: number | null;
       submitted_serial_mark: number | null;
     }>(
-      "SELECT parser_version, submitted_serial_mark FROM applicant_source_state WHERE source = $1",
+      "SELECT parser_version, parser_recovered_version, submitted_serial_mark FROM applicant_source_state WHERE source = $1",
       [source]
     );
     const startMark = state.rows[0]?.submitted_serial_mark ?? null;
@@ -177,7 +178,9 @@ export async function reconcileApplicantCounts(
     );
     if (state.rowCount === 0) {
       await client.query(
-        "INSERT INTO applicant_source_state (source, initialized_at, last_polled_at, parser_version, submitted_serial_mark) VALUES ($1, $2, $2, $3, $4)",
+        // A first baseline has nothing a recovery under this version could
+        // add, so it is recorded as done.
+        "INSERT INTO applicant_source_state (source, initialized_at, last_polled_at, parser_version, parser_recovered_version, submitted_serial_mark) VALUES ($1, $2, $2, $3, $3, $4)",
         [
           source,
           at,
@@ -207,10 +210,15 @@ export async function reconcileApplicantCounts(
     }
     const storedVersion = state.rows[0]?.parser_version;
     const rebaselined = storedVersion !== parserVersion;
+    // Recovery runs once per version. A rollback rewrites parser_version but
+    // not parser_recovered_version, so a redeploy after it does not recover
+    // the same responses, with their alerts, a second time.
     const recovering =
       rebaselined &&
       recovery !== undefined &&
-      storedVersion === recovery.fromVersion;
+      storedVersion === recovery.fromVersion &&
+      (state.rows[0]?.parser_recovered_version ?? Number.NEGATIVE_INFINITY) <
+        parserVersion;
     const existing = await client.query<CountRow>(
       "SELECT identity, occurrence_count, deferred_observed_ats FROM applicant_source_counts WHERE source = $1",
       [source]
@@ -253,8 +261,11 @@ export async function reconcileApplicantCounts(
       const recoveredIndexes = recoverable.slice(
         Math.max(0, recoverable.length - shift)
       );
-      const indexBase = counted + shift;
-      const before = indexBase - recoveredIndexes.length;
+      // Recovered occurrences keep their own indexes; only the absorbed ones
+      // are taken to sit ahead of the deferred ones.
+      const absorbed = shift - recoveredIndexes.length;
+      const indexBase = counted + absorbed;
+      const before = indexBase;
       const pendingTimes =
         current < before
           ? []
@@ -269,7 +280,7 @@ export async function reconcileApplicantCounts(
                     }
                   : {
                       at: new Date(value.at),
-                      index: value.index + shift,
+                      index: value.index + absorbed,
                       mark:
                         value.mark === undefined
                           ? ("unmarked" as const)
@@ -378,8 +389,14 @@ export async function reconcileApplicantCounts(
       created += admitted;
     }
     await client.query(
-      "UPDATE applicant_source_state SET last_polled_at = $2, parser_version = $3, submitted_serial_mark = GREATEST(submitted_serial_mark, $4::double precision) WHERE source = $1",
-      [source, at, parserVersion, Number.isFinite(maxSerial) ? maxSerial : null]
+      "UPDATE applicant_source_state SET last_polled_at = $2, parser_version = $3, submitted_serial_mark = GREATEST(submitted_serial_mark, $4::double precision), parser_recovered_version = CASE WHEN $5::boolean THEN $3 ELSE parser_recovered_version END WHERE source = $1",
+      [
+        source,
+        at,
+        parserVersion,
+        Number.isFinite(maxSerial) ? maxSerial : null,
+        recovering
+      ]
     );
     await client.query("COMMIT");
     return {

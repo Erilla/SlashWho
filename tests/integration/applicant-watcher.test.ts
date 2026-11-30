@@ -1245,7 +1245,7 @@ describe("an additive parser change (#933)", () => {
   const pollVersion = (
     rows: Array<[number, string]>,
     parserVersion: number,
-    options: { hide?: boolean } = {}
+    options: { hide?: boolean; defer?: string } = {}
   ) =>
     pollApplicantSheet({
       pool,
@@ -1259,7 +1259,8 @@ describe("an additive parser change (#933)", () => {
           submittedSerial: serial
         })),
       backlogLimit: 100,
-      isSuppressed: async () => false,
+      isSuppressed: async (identity) =>
+        identity === options.defer ? "defer" : false,
       parserVersion,
       parserRecovery: recovery,
       linkingEnabled: true
@@ -1338,6 +1339,82 @@ describe("an additive parser change (#933)", () => {
     expect(again.newApplicants).toEqual([]);
     expect((await intents()).slice(intentsBefore)).toHaveLength(3);
     expect(await applications()).toHaveLength(1);
+  });
+
+  it("does not recover again after a rollback and redeploy", async () => {
+    // Break caught in review: the previous build rewrites parser_version on
+    // its own re-baseline, so a redeploy after a rollback recovered the same
+    // responses again, each with a second intent and alert.
+    await resetApplicantSource();
+    await pollVersion([[90, old1]], 7_000, { hide: true });
+    await pollVersion(sheet, 7_000, { hide: true });
+    expect(await pollVersion(sheet, 7_001)).toMatchObject({ recovered: 3 });
+    const recoveredIntents = (await intents()).length;
+    // Rolled back: the old parser re-baselines and stops reading them.
+    expect(await pollVersion(sheet, 7_000, { hide: true })).toMatchObject({
+      rebaselined: true,
+      created: 0
+    });
+    const redeployed = await pollVersion(sheet, 7_001);
+    expect(redeployed).toMatchObject({
+      rebaselined: true,
+      created: 0,
+      recovered: 0
+    });
+    expect(redeployed.newApplicants).toEqual([]);
+    expect(await intents()).toHaveLength(recoveredIntents);
+  });
+
+  it("keeps a deferral's own details beside a recovered link for the same character", async () => {
+    // Break caught in review: deferred entries were shifted past recovered
+    // occurrences too, so a deferral landed on the recovered response's index
+    // and alerted with its details.
+    await resetApplicantSource();
+    const shared = "https://raider.io/characters/eu/example/both";
+    await pollVersion([[90, shared]], 7_000, { hide: true });
+    await pollVersion(
+      [
+        [90, shared],
+        [95, shared]
+      ],
+      7_000,
+      { hide: true, defer: id("both") }
+    );
+    const result = await pollVersion(
+      [
+        [90, shared],
+        [95, shared],
+        [101, "https://raiderio.com/characters/eu/example/both"]
+      ],
+      7_001
+    );
+    expect(result).toMatchObject({ created: 2, recovered: 1 });
+    expect(result.newApplicants.map((alert) => alert.characterName)).toEqual([
+      "Row4",
+      "Row3"
+    ]);
+  });
+
+  it("recovers nothing the previous version read, or anything at the floor", async () => {
+    // Pins two guards: a character linked on an added host at the floor is
+    // absorbed, and its old-host response inside the window, which the
+    // previous version already counted and announced, is not recovered.
+    await resetApplicantSource();
+    const twice = "https://raider.io/characters/eu/example/twice";
+    const rows: Array<[number, string]> = [
+      [90, old1],
+      [100, "https://raiderio.com/characters/eu/example/twice"],
+      [102, twice]
+    ];
+    await pollVersion([[90, old1]], 7_000, { hide: true });
+    await pollVersion(rows, 7_000, { hide: true });
+    const result = await pollVersion(rows, 7_001);
+    expect(result).toMatchObject({
+      rebaselined: true,
+      created: 0,
+      recovered: 0
+    });
+    expect(result.newApplicants).toEqual([]);
   });
 
   it("re-baselines as before when the stored version is not the one recovered from", async () => {

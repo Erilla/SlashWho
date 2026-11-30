@@ -540,6 +540,13 @@
       "when": 1792357200000,
       "tag": "0077_character_groups_phase_3",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1792443600000,
+      "tag": "0078_applicant_parser_recovery",
+      "breakpoints": true
     }
   ]
 }
