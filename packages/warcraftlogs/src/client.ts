@@ -1,5 +1,8 @@
 import type { CharacterKey } from "@slashwho/domain";
-import type { ThrottleObserver } from "@slashwho/upstream-http";
+import type {
+  ThrottleObserver,
+  TimeoutObserver
+} from "@slashwho/upstream-http";
 
 import type { ClientContext } from "./collect/context";
 import { collectFirstKillReports } from "./collect/first-kill";
@@ -27,6 +30,13 @@ export type CreateWarcraftLogsClientOptions = Readonly<{
   /** Overrides the Warcraft Logs origin for deterministic local integration tests. */
   baseUrl?: string | undefined;
   onThrottle?: ThrottleObserver;
+  /**
+   * How long one GraphQL request may take, body read included (#893).
+   * Defaults to `WARCRAFT_LOGS_REQUEST_DEADLINE_MS`.
+   */
+  requestDeadlineMs?: number;
+  /** Called for each request its own deadline ended, to be counted. */
+  onTimeout?: TimeoutObserver;
   /** Times each request for `onRequest`. Injected so tests control it. */
   monotonic?: () => number;
 }>;
@@ -46,7 +56,11 @@ export function createWarcraftLogsClient(
     clientId: options.clientId,
     clientSecret: options.clientSecret,
     ...(baseUrl ? { baseUrl } : {}),
-    ...(options.onThrottle ? { onThrottle: options.onThrottle } : {})
+    ...(options.onThrottle ? { onThrottle: options.onThrottle } : {}),
+    ...(options.requestDeadlineMs === undefined
+      ? {}
+      : { requestDeadlineMs: options.requestDeadlineMs }),
+    ...(options.onTimeout ? { onTimeout: options.onTimeout } : {})
   });
   const ctx: ClientContext = {
     graphql,

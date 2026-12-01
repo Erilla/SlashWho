@@ -764,11 +764,12 @@ describe("Warcraft Logs gateway", () => {
 
       expect(await client.getRateLimit()).toEqual({
         kind: "limitation",
-        code: "unavailable"
+        code: "unavailable",
+        failureCode: "timeout"
       });
       await expect(
         client.getFirstKillReports(key, { requestCap: 3, parseRequestCap: 10 })
-      ).resolves.toEqual({ kind: "limitation", code: "unavailable" });
+      ).resolves.toMatchObject({ kind: "limitation", code: "unavailable" });
     } finally {
       timeout.mockRestore();
     }
@@ -6015,7 +6016,11 @@ describe("Warcraft Logs gateway", () => {
 
         const result = await client.resolveCharacter(key);
 
-        expect(result).toEqual({ kind: "limitation", code: "unavailable" });
+        expect(result).toEqual({
+          kind: "limitation",
+          code: "unavailable",
+          failureCode: "auth"
+        });
         expect(counts()).toEqual({ tokens: 2, requests: 2 });
       }
     });
@@ -6030,7 +6035,12 @@ describe("Warcraft Logs gateway", () => {
 
         const result = await client.resolveCharacter(key);
 
-        expect(result).toEqual({ kind: "limitation", code: "unavailable" });
+        // A missing token endpoint is not a refusal of our credentials.
+        expect(result).toEqual({
+          kind: "limitation",
+          code: "unavailable",
+          ...(status === 404 ? {} : { failureCode: "auth" })
+        });
         expect(JSON.stringify(result)).not.toContain("client-secret-marker");
         expect(counts().requests).toBe(0);
       }
