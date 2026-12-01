@@ -355,6 +355,14 @@ describe("character groups: rejections (#903)", () => {
         await idOf(key("o")),
         await idOf(key("x"))
       ]);
+      // B reaches O's page only through X's snapshot, so the bot shows it
+      // only once it has evidence (#932). Give it some, so the cut is what
+      // takes it away.
+      await pool.query(
+        `INSERT INTO character_evidence_runs
+           (region, realm_slug, normalized_name, status, completed_at, evidence_version)
+         VALUES ('eu', 'silvermoon', 'b', 'complete', now(), 2)`
+      );
       const { dossiers } = services();
       const names = async () => {
         const summary = await dossiers.readStored(key("o"));
@@ -611,7 +619,7 @@ describe("character groups: rejections (#903)", () => {
       await edits().rejectFromGroup!(key("o"), key("x"));
       const rejected = async (origin: string) =>
         (
-          await repositories.groupReads!.read(key(origin), new Date())
+          await repositories.groupReads.read(key(origin), new Date())
         )?.rejected.map((entry) => entry.displayName) ?? [];
       expect(await rejected("o")).toEqual(["x"]);
       expect(await rejected("a")).toEqual([]);

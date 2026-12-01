@@ -6,17 +6,11 @@ import {
   canonicalCharacterId,
   components,
   rejectedPairKey,
-  pathStrengths,
   type CharacterKey,
-  type GroupGraph,
-  type LinkStrength
+  type GroupGraph
 } from "@slashwho/domain";
-import type { RankedSubject, ResolvedSubjects } from "./dossier-subjects";
-import {
-  pageMembers,
-  resolveGroupSubjects,
-  type GroupSubjects
-} from "./group-subjects";
+import type { RankedSubject } from "./dossier-subjects";
+import { resolveGroupSubjects, type GroupSubjects } from "./group-subjects";
 
 /**
  * One thing the replay found. `detail` names characters by
@@ -582,29 +576,7 @@ export function auditDrift(audit: CharacterGroupsAudit): {
   return { failures, reports };
 }
 
-const LABEL_RANK = {
-  raiderio_declared: 3,
-  fingerprint_derived: 2,
-  manually_added: 1
-} as const;
-type Label = keyof typeof LABEL_RANK;
-
-/** The label a dossier row is serialised with; null for an applicant's own row. */
-function labelOf(source: RankedSubject["source"]): Label | null {
-  if (source === "submitted") return null;
-  if (source === "manually_added") return "manually_added";
-  if (source === "fingerprint") return "fingerprint_derived";
-  return "raiderio_declared";
-}
-
-const LABEL_OF_STRENGTH: Record<LinkStrength, Label> = {
-  raiderio: "raiderio_declared",
-  fingerprint: "fingerprint_derived",
-  manual: "manually_added"
-};
-
-type PageRow = Readonly<{ subject: RankedSubject; excluded: boolean }>;
-
+/** The keys a dossier row stands for: its own and its Warcraft Logs aliases. */
 const keysOf = (subject: RankedSubject): CharacterKey[] => [
   subject.key,
   ...(subject.warcraftLogsAliases ?? [])
@@ -614,30 +586,6 @@ const keysOf = (subject: RankedSubject): CharacterKey[] => [
  * The graph with each character's group recomputed from the links, so the
  * pages test the read logic whatever state the stored groups are in.
  */
-/** Every character reachable from `origin`, never walking through a suppressed one. */
-function reachable(
-  origin: string,
-  links: readonly { a: string; b: string }[],
-  suppressed: ReadonlySet<string>
-): Set<string> {
-  const adjacent = new Map<string, string[]>();
-  for (const link of links) {
-    adjacent.set(link.a, [...(adjacent.get(link.a) ?? []), link.b]);
-    adjacent.set(link.b, [...(adjacent.get(link.b) ?? []), link.a]);
-  }
-  const seen = new Set([origin]);
-  const queue = [origin];
-  for (let i = 0; i < queue.length; i++) {
-    for (const next of adjacent.get(queue[i]!) ?? []) {
-      if (seen.has(next)) continue;
-      seen.add(next);
-      // A suppressed character is reached, but never walked through.
-      if (!suppressed.has(next)) queue.push(next);
-    }
-  }
-  return seen;
-}
-
 function withRecomputedGroups(graph: GroupGraph): GroupGraph {
   const groupOf = new Map<string, string>();
   for (const members of components(graph.characters.keys(), graph.links)) {
@@ -647,321 +595,86 @@ function withRecomputedGroups(graph: GroupGraph): GroupGraph {
 }
 
 /**
- * Today's dossier pages against phase 2's resolution over the recomputed
- * groups, page by page. Identities are compared as sets of keys (a row's key
- * and its Warcraft Logs aliases), never by which key leads the row.
- * - Fails on a removed character, a weakened label, an exclusion no row in
- *   the group explains, an exclusion today's page applies and the group
- *   page drops, a missing limitation code no shared exclusion explains, and
- *   a page over the ceiling.
- * - Reports growth, research state changes, shared exclusions and the
- *   limitations they remove.
+ * Each root's page over the recomputed groups, checked against its own
+ * latest snapshot. Nothing here compares with another resolver: the
+ * snapshot-only read these pages were once compared with is gone (#932).
+ * - `page_missing`: a root with a latest snapshot resolves to no page.
+ * - `snapshot_member_missing`: a member of the root's own latest snapshot
+ *   is not on the root's page. A suppressed member, and one with a rejected
+ *   pair against a page member ("Not the same person"), are meant to be
+ *   absent, and are not checked.
+ * - `over_ceiling`: the page has characters past the ceiling.
  * - Skips a page any of whose characters published under 10 minutes ago.
- * - Skips, and reports as `page_moved`, a page resolved from a snapshot other
- *   than the latest the audit read.
  *
- * `resolve` is the phase 2 resolution; tests replace it.
+ * `resolve` is the group resolution; tests replace it.
  */
-export function comparePages(
+export function checkPages(
   audit: CharacterGroupsAudit,
-  legacy: ReadonlyMap<string, ResolvedSubjects | null>,
   config: ReplayConfig,
   resolve: Resolve = resolveGroupSubjects
 ): {
   failures: ReplayFinding[];
-  reports: ReplayFinding[];
   counts: Record<string, number>;
 } {
   const failures: ReplayFinding[] = [];
-  const reports: ReplayFinding[] = [];
   const graph = withRecomputedGroups(audit.graph);
   const describeKey = keyDescriber(graph);
   const young = youngObservers(audit);
-  const exclusionRows = [
-    ...graph.manual.filter((row) => row.excluded),
-    ...graph.discoveredExclusions
-  ];
-  const isSelfExclusion = (row: { makerId: string; targetId: string }) =>
-    graph.sharedIdentity(row.makerId).has(row.targetId);
-  const counts: Record<string, number> = {
-    pages: 0,
-    pendingPages: 0,
-    movedPages: 0,
-    provisional: 0,
-    unchanged: 0,
-    grew: 0,
-    lost: 0,
-    researchStateChanged: 0,
-    sharedExclusions: 0,
-    selfExclusions: exclusionRows.filter(isSelfExclusion).length
-  };
-  const bump = (name: string, by = 1) => {
-    counts[name] = (counts[name] ?? 0) + by;
-  };
+  const counts: Record<string, number> = { pages: 0, pendingPages: 0 };
 
   for (const key of audit.roots) {
-    const today = legacy.get(canonicalCharacterId(key)) ?? null;
-    if (!today) continue;
     const originId = graph.idOf(key);
-    const todayRows: PageRow[] = [
-      ...[...today.selected, ...today.skipped].map((subject) => ({
-        subject,
-        excluded: false
-      })),
-      ...today.excludedOrdered.map((subject) => ({ subject, excluded: true }))
-    ];
-    const pageIds = [
-      ...(originId === undefined ? [] : [originId]),
-      ...todayRows.flatMap((row) =>
-        keysOf(row.subject).flatMap((candidate) => graph.idOf(candidate) ?? [])
-      )
-    ];
-    if (pageIds.some((id) => young.has(id))) {
-      bump("pendingPages");
-      continue;
-    }
     const page = describeKey(key);
-    // Today's page was resolved after the audit's read. One built from a
-    // snapshot published in between is not comparable with the audit's
-    // groups, and would show its changes as removals.
-    if (!audit.latestSnapshotIds.has(today.snapshot.id)) {
-      bump("movedPages");
-      reports.push({ check: "page_moved", detail: page });
+    const own =
+      originId === undefined
+        ? []
+        : (graph.snapshotMembers?.get(originId) ?? []);
+    const next = originId === undefined ? null : resolve(key, graph, config);
+    const rows = next
+      ? [...next.selected, ...next.skipped, ...next.excluded]
+      : [];
+    const pageIds = rows.flatMap((row) =>
+      keysOf(row).flatMap((candidate) => graph.idOf(candidate) ?? [])
+    );
+    // A page any of whose characters, or its own snapshot's, published under
+    // 10 minutes ago may still have its write pending.
+    if (
+      [...(originId === undefined ? [] : [originId]), ...own, ...pageIds].some(
+        (id) => young.has(id)
+      )
+    ) {
+      counts.pendingPages! += 1;
       continue;
     }
-    bump("pages");
-    if (today.provisional) bump("provisional");
-    const next = originId === undefined ? null : resolve(key, graph, config);
+    counts.pages! += 1;
     if (!next || originId === undefined) {
       failures.push({ check: "page_missing", detail: page });
       continue;
     }
-    const nextRows: PageRow[] = [
-      ...[...next.selected, ...next.skipped].map((subject) => ({
-        subject,
-        excluded: false
-      })),
-      ...next.excluded.map((subject) => ({ subject, excluded: true }))
-    ];
-    const nextByKey = new Map<string, PageRow>();
-    for (const row of nextRows) {
-      for (const candidate of keysOf(row.subject))
-        nextByKey.set(canonicalCharacterId(candidate), row);
-    }
-    const originCanonical = canonicalCharacterId(key);
-    const holdsOrigin = (row: PageRow) =>
-      keysOf(row.subject).some(
-        (candidate) => canonicalCharacterId(candidate) === originCanonical
-      );
-
-    // Members: every key today shows, the group page must show too, an
-    // undiscovered manual target included.
-    // A removal is explained, and reported rather than failed, only when a
-    // rejection is what removed it: the character is reachable from O over
-    // the links as they would be without any rejection, and not over the
-    // counting links (#903). Anything else removed still fails.
-    // Likewise expiry: reachable were no link expired, and not now. A far
-    // end of O's own expired link is never removed from O's page, so its
-    // removal is never explained.
-    let reach: {
-      counting: Set<string>;
-      unrejected: Set<string>;
-      unexpired: Set<string>;
-    } | null = null;
-    const reachOf = () =>
-      (reach ??= {
-        counting: reachable(originId, graph.links, graph.suppressed),
-        unrejected: reachable(
-          originId,
-          audit.linksIgnoringRejections,
-          graph.suppressed
-        ),
-        unexpired: reachable(
-          originId,
-          audit.linksIgnoringExpiry,
-          graph.suppressed
-        )
-      });
-    const ownFarEnds = new Set(
-      (graph.expiredOwnLinks.get(originId) ?? []).map((link) => link.farEnd)
+    const onPage = new Set(
+      rows.flatMap((row) => keysOf(row).map(canonicalCharacterId))
     );
-    const removedBy = (
-      candidate: CharacterKey
-    ): "removed_rejected" | "removed_expired" | null => {
-      const id = graph.idOf(candidate);
-      if (id === undefined) return null;
-      const known = reachOf();
-      if (known.counting.has(id)) return null;
-      if (known.unrejected.has(id)) return "removed_rejected";
-      if (known.unexpired.has(id) && !ownFarEnds.has(id))
-        return "removed_expired";
-      return null;
-    };
-    const todayKeys = new Set<string>();
-    for (const row of todayRows) {
-      for (const candidate of keysOf(row.subject)) {
-        const canonical = canonicalCharacterId(candidate);
-        todayKeys.add(canonical);
-        if (!nextByKey.has(canonical)) {
-          const finding = {
-            check: "removed",
-            detail: `${describeKey(candidate)} from ${page}`
-          };
-          const explained = removedBy(candidate);
-          if (explained) {
-            bump(
-              explained === "removed_rejected"
-                ? "removedByRejection"
-                : "removedByExpiry"
-            );
-            reports.push({ ...finding, check: explained });
-          } else failures.push(finding);
-        }
-      }
-    }
-
-    // Labels, the opened character's own row aside. Where the two reads
-    // lead an identity with different keys, today's key is compared with
-    // the label its own path earns.
-    let strengths: Map<string, LinkStrength> | null = null;
-    const strengthOf = (id: string | undefined) => {
-      if (id === undefined) return undefined;
-      if (strengths === null) {
-        const members = pageMembers(originId, graph);
-        strengths = pathStrengths(
-          originId,
-          graph.links.filter(
-            (link) => members.has(link.a) && members.has(link.b)
-          )
-        );
-      }
-      return strengths.get(id);
-    };
-    for (const row of todayRows) {
-      if (holdsOrigin(row)) continue;
-      const found = nextByKey.get(canonicalCharacterId(row.subject.key));
-      if (!found) continue;
-      const before = labelOf(row.subject.source);
-      if (before === null) continue;
-      let after: Label | null;
+    for (const id of own) {
+      if (id === originId || graph.suppressed.has(id)) continue;
       if (
-        canonicalCharacterId(found.subject.key) ===
-        canonicalCharacterId(row.subject.key)
-      ) {
-        after = labelOf(found.subject.source);
-      } else {
-        const strength = strengthOf(graph.idOf(row.subject.key));
-        after = strength === undefined ? null : LABEL_OF_STRENGTH[strength];
-      }
-      if (after !== null && LABEL_RANK[after] < LABEL_RANK[before]) {
-        failures.push({
-          check: "label_weakened",
-          detail: `${describeKey(row.subject.key)} on ${page}`
-        });
-      }
-    }
-
-    // Excluded state, following Warcraft Logs aliases: a row is excluded
-    // when any of its keys is named.
-    const originGroup = graph.groupOf.get(originId);
-    const todayExcluded = new Set(
-      todayRows
-        .filter((row) => row.excluded)
-        .flatMap((row) => keysOf(row.subject).map(canonicalCharacterId))
-    );
-    let shared = 0;
-    for (const row of nextRows) {
-      if (!row.excluded) continue;
-      const ids = new Set(
-        keysOf(row.subject).flatMap((candidate) => graph.idOf(candidate) ?? [])
-      );
-      const canonicals = new Set(keysOf(row.subject).map(canonicalCharacterId));
-      const explained =
-        exclusionRows.some(
-          (exclusion) =>
-            ids.has(exclusion.targetId) &&
-            graph.groupOf.get(exclusion.makerId) === originGroup &&
-            !isSelfExclusion(exclusion)
-        ) ||
-        graph.undiscoveredManualTargets.some(
-          (target) =>
-            target.excluded &&
-            canonicals.has(canonicalCharacterId(target.targetKey)) &&
-            graph.groupOf.get(target.makerId) === originGroup
-        );
-      if (!explained) {
-        failures.push({
-          check: "exclusion_unexplained",
-          detail: `${describeKey(row.subject.key)} on ${page}`
-        });
-      } else if (
-        !keysOf(row.subject).some((candidate) =>
-          todayExcluded.has(canonicalCharacterId(candidate))
+        pageIds.some((member) =>
+          graph.rejectedPairs.has(rejectedPairKey(id, member))
         )
-      ) {
-        shared += 1;
-        reports.push({
-          check: "shared_exclusion",
-          detail: `${describeKey(row.subject.key)} on ${page}`
-        });
-      }
-    }
-    bump("sharedExclusions", shared);
-    for (const row of todayRows) {
-      if (!row.excluded) continue;
-      const found = keysOf(row.subject)
-        .map((candidate) => nextByKey.get(canonicalCharacterId(candidate)))
-        .find((candidate) => candidate !== undefined);
-      if (found && !found.excluded && !holdsOrigin(found)) {
-        failures.push({
-          check: "exclusion_lost",
-          detail: `${describeKey(row.subject.key)} on ${page}`
-        });
-      }
-    }
-
-    // Limitation codes and research state.
-    const code = today.snapshot.limitationCode;
-    if (code && !next.research.limitationCodes.includes(code)) {
-      if (shared > 0) {
-        reports.push({
-          check: "limitation_removed",
-          detail: `${code} on ${page}`
-        });
-      } else {
-        failures.push({
-          check: "limitation_missing",
-          detail: `${code} on ${page}`
-        });
-      }
-    }
-    // A provisional page's snapshot is borrowed from another root, and
-    // today's read exposes no assembled state for the page itself, so its
-    // state is not comparable.
-    if (!today.provisional && today.snapshot.state !== next.research.state) {
-      bump("researchStateChanged");
-      reports.push({
-        check: "research_state_changed",
-        detail: `${today.snapshot.state} to ${next.research.state} on ${page}`
+      )
+        continue;
+      const character = graph.characters.get(id);
+      if (character && onPage.has(canonicalCharacterId(character.key)))
+        continue;
+      failures.push({
+        check: "snapshot_member_missing",
+        detail: `${describer(graph)(id)} from ${page}`
       });
     }
-
     if (next.skipped.length > 0) {
       failures.push({ check: "over_ceiling", detail: page });
     }
-
-    const nextKeys = new Set(nextByKey.keys());
-    const extra = [...nextKeys].filter((id) => !todayKeys.has(id)).length;
-    if (extra > 0) {
-      bump("grew");
-      reports.push({ check: "grew", detail: `${extra} more on ${page}` });
-    } else if ([...todayKeys].some((id) => !nextKeys.has(id))) {
-      bump("lost");
-    } else {
-      bump("unchanged");
-    }
   }
-  return { failures, reports, counts };
+  return { failures, counts };
 }
 
 /**
@@ -1004,13 +717,12 @@ const isoOrNull = (at: Date | null) => (at === null ? null : at.toISOString());
 /** The whole replay: the pages, the ledger checks, drift and maintenance. */
 export function replayCharacterGroups(
   audit: CharacterGroupsAudit,
-  legacy: ReadonlyMap<string, ResolvedSubjects | null>,
   config: ReplayConfig
 ): ReplayReport {
   const ledger = auditLedger(audit);
   const drift = auditDrift(audit);
   const maintenance = auditMaintenance(audit);
-  const pages = comparePages(audit, legacy, config);
+  const pages = checkPages(audit, config);
   const start = windowStart(audit);
   return {
     failures: [
@@ -1019,7 +731,7 @@ export function replayCharacterGroups(
       ...drift.failures,
       ...maintenance.failures
     ],
-    reports: [...pages.reports, ...drift.reports],
+    reports: drift.reports,
     counts: pages.counts,
     coverage: ledger.coverage,
     windowStart: start > 0 ? new Date(start).toISOString() : null,

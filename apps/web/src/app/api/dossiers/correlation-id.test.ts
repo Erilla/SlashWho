@@ -199,7 +199,8 @@ const dossiers = createApplicantDossierService({
     runs: {},
     recentSearches: {},
     suppressions: {},
-    characters: {}
+    characters: {},
+    groupReads: {}
   } as unknown as Pick<
     Repositories,
     | "snapshots"
@@ -209,7 +210,8 @@ const dossiers = createApplicantDossierService({
     | "recentSearches"
     | "suppressions"
     | "characters"
-  >,
+    | "groupReads"
+  > & { groupReads: NonNullable<Repositories["groupReads"]> },
   search,
   queue: {
     enqueueCharacterEvidence: vi.fn(),

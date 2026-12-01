@@ -108,7 +108,6 @@ describe("consistent group dossier projection", () => {
       ["ryii", "claimed"]
     ]);
     expect(resolved?.research?.state).toBe("partial");
-    expect(resolved?.provisional).toBe(false);
   });
 
   async function grouped() {
@@ -623,8 +622,8 @@ describe("consistent group dossier projection", () => {
     expect(
       await repositories.manualConnections.addGroupConnection!(rootKey, altKey)
     ).toBe("duplicate");
-    const root = await repositories.groupReads!.read(rootKey, new Date());
-    const alt = await repositories.groupReads!.read(altKey, new Date());
+    const root = await repositories.groupReads.read(rootKey, new Date());
+    const alt = await repositories.groupReads.read(altKey, new Date());
     expect(root!.groupId).toBe(alt!.groupId);
   });
 
@@ -688,8 +687,8 @@ describe("consistent group dossier projection", () => {
         rootKey,
         third,
         async (merges) => {
-          const root = await repositories.groupReads!.read(rootKey, new Date());
-          const other = await repositories.groupReads!.read(third, new Date());
+          const root = await repositories.groupReads.read(rootKey, new Date());
+          const other = await repositories.groupReads.read(third, new Date());
           expect(root!.groupId).toBe(other!.groupId);
           events.push(...merges);
         }
@@ -808,8 +807,8 @@ describe("consistent group dossier projection", () => {
       )
     ).toBe("added");
     expect(calls).toBe(1);
-    const root = await repositories.groupReads!.read(rootKey, new Date());
-    const other = await repositories.groupReads!.read(third, new Date());
+    const root = await repositories.groupReads.read(rootKey, new Date());
+    const other = await repositories.groupReads.read(third, new Date());
     expect(root!.groupId).toBe(other!.groupId);
   });
 
@@ -877,7 +876,7 @@ describe("consistent group dossier projection", () => {
       await pool.query<{ id: string }>("SELECT id FROM characters")
     ).rows.map((row) => row.id);
     await repositories.characterConnections!.recomputeGroupsOf(ids);
-    const group = (await repositories.groupReads!.read(rootKey, new Date()))!;
+    const group = (await repositories.groupReads.read(rootKey, new Date()))!;
     const resolved = await resolveSubjects(
       rootKey,
       {
@@ -961,7 +960,7 @@ describe("consistent group dossier projection", () => {
       "ryii",
       "other"
     ]);
-    const after = await repositories.groupReads!.read(rootKey, new Date());
+    const after = await repositories.groupReads.read(rootKey, new Date());
     expect(after?.ownSnapshot?.characters.map((c) => c.key.name)).toEqual([
       "ryii",
       "third"
