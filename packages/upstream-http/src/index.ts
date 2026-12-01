@@ -3,6 +3,7 @@ export {
   isUpstreamFailure,
   type UpstreamError,
   type UpstreamFailure,
+  type UpstreamFailureCode,
   type UpstreamFailureKind
 } from "./failure";
 export { finiteNumber, nonEmptyString, record } from "./narrow";
@@ -18,3 +19,9 @@ export {
   type ClientCredentialsTokenSource,
   type ClientCredentialsTokenSourceOptions
 } from "./token-source";
+export {
+  reportTimeout,
+  requestDeadline,
+  type RequestDeadline,
+  type TimeoutObserver
+} from "./deadline";

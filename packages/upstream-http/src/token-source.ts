@@ -1,3 +1,4 @@
+import { requestDeadline, type RequestDeadline } from "./deadline";
 import { createUpstreamError, type UpstreamFailure } from "./failure";
 import { finiteNumber, nonEmptyString, record } from "./narrow";
 import { classifyResponse, type ThrottleObserver } from "./response";
@@ -30,6 +31,12 @@ export type ClientCredentialsTokenSource = Readonly<{
   invalidate(token: string): void;
 }>;
 
+/** The token request's own deadline passed (#893). */
+const tokenTimeout: UpstreamFailure = {
+  kind: "transient",
+  failureCode: "timeout"
+};
+
 type CachedToken = Readonly<{ value: string; expiresAt: number }>;
 
 /**
@@ -48,7 +55,7 @@ export function createClientCredentialsTokenSource(
 
   async function token(signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted();
-    pending ??= fetchToken(AbortSignal.timeout(deadlineMs)).finally(() => {
+    pending ??= fetchToken(requestDeadline(deadlineMs)).finally(() => {
       pending = undefined;
     });
     const value = await pending;
@@ -59,12 +66,13 @@ export function createClientCredentialsTokenSource(
   // The signal is the token request's own deadline, never a caller's: the
   // request is shared, so its expiry is an upstream failure, not a
   // cancellation, and is reported like any other (#564).
-  async function fetchToken(deadline: AbortSignal): Promise<string> {
+  async function fetchToken(deadline: RequestDeadline): Promise<string> {
     if (cached && cached.expiresAt > Date.now()) return cached.value;
 
     let response: Response;
     try {
-      response = await options.fetch(options.url.toString(), {
+      response = await deadline.race(
+        options.fetch(options.url.toString(), {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -73,13 +81,14 @@ export function createClientCredentialsTokenSource(
           ).toString("base64")}`
         },
         body: "grant_type=client_credentials",
-        signal: deadline
-      });
+        signal: deadline.signal
+      })
+      );
     } catch {
-      throw fail({ kind: "transient" });
+      throw fail(deadline.expired() ? tokenTimeout : { kind: "transient" });
     }
 
-    if (deadline.aborted) throw fail({ kind: "transient" });
+    if (deadline.expired()) throw fail(tokenTimeout);
     if (!response.ok) {
       // The token endpoint answers for our credentials, never for the thing
       // a caller asked about: a refusal here is ours, so it must not read as
@@ -94,8 +103,8 @@ export function createClientCredentialsTokenSource(
     }
 
     try {
-      const body = record(await response.json());
-      if (deadline.aborted) throw new Error("token_deadline");
+      const body = record(await deadline.race(response.json()));
+      if (deadline.expired()) throw new Error("token_deadline");
       const value = body && nonEmptyString(body.access_token);
       const expiresIn = body && finiteNumber(body.expires_in);
       if (!value || expiresIn === null || expiresIn <= 0) {
@@ -107,7 +116,7 @@ export function createClientCredentialsTokenSource(
       };
       return value;
     } catch {
-      if (deadline.aborted) throw fail({ kind: "transient" });
+      if (deadline.expired()) throw fail(tokenTimeout);
       throw fail({ kind: "schema_drift" });
     }
   }

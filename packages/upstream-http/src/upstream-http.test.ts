@@ -189,6 +189,41 @@ describe("createClientCredentialsTokenSource", () => {
     ).rejects.toMatchObject({ kind: "transient" });
   });
 
+  it("reads a token body that never arrives as a timeout, by its own deadline", async () => {
+    // Break caught: the deadline aborted only the fetch, so a body stream
+    // that ignored the abort held the shared token request open for ever.
+    const hungBody = new Response(
+      new ReadableStream({ start: () => undefined })
+    );
+    const tokens = createClientCredentialsTokenSource({
+      provider: "test",
+      fetch: async () => hungBody,
+      url,
+      clientId: "id",
+      clientSecret: "secret",
+      deadlineMs: 10
+    });
+    await expect(tokens.token()).rejects.toMatchObject({
+      kind: "transient",
+      failureCode: "timeout"
+    });
+  });
+
+  it("reads a token endpoint that never connects as a timeout", async () => {
+    const tokens = createClientCredentialsTokenSource({
+      provider: "test",
+      fetch: () => new Promise<Response>(() => undefined),
+      url,
+      clientId: "id",
+      clientSecret: "secret",
+      deadlineMs: 10
+    });
+    await expect(tokens.token()).rejects.toMatchObject({
+      kind: "transient",
+      failureCode: "timeout"
+    });
+  });
+
   it("throws the caller's own abort reason rather than an upstream failure", async () => {
     const controller = new AbortController();
     const reason = new Error("caller gave up");

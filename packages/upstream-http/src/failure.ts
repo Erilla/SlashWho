@@ -25,8 +25,17 @@ export type UpstreamFailure =
       kind: "transient";
       status?: number;
       retryAfterMs?: number;
+      /**
+       * Why the request failed, where that is known beyond its status. A
+       * closed set: `timeout` is the request's own deadline (#893), never
+       * the caller giving up, which throws the caller's reason instead.
+       */
+      failureCode?: UpstreamFailureCode;
     }
   | { kind: "schema_drift" };
+
+/** A transient failure's closed cause; see `UpstreamFailure`. */
+export type UpstreamFailureCode = "timeout";
 
 export type UpstreamFailureKind = UpstreamFailure["kind"];
 
