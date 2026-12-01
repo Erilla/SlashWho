@@ -15,9 +15,9 @@ import {
   botDossierStatusOf,
   botDossierSummaryOf,
   createApplicantDossierService,
-  createBotDossierService,
-  legacyResolveSubjects
+  createBotDossierService
 } from "../../packages/application/src";
+import { resolveSubjects } from "../../packages/application/src/dossier-subjects";
 import { runMigrations } from "../../packages/database/src";
 import { startPostgres } from "./postgres";
 import {
@@ -286,7 +286,7 @@ describe("bot dossier reads", () => {
     });
     await seedSnapshot(repositories, root);
     await repositories.manualConnections.add(root, alt, { origin: "bot" });
-    const resolved = await legacyResolveSubjects(root, repositories, config);
+    const resolved = await resolveSubjects(root, repositories, config);
     const subject = resolved?.selected.find(
       (character) => character.key.name === alt.name
     );

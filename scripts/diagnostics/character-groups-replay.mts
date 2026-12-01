@@ -1,16 +1,12 @@
 #!/usr/bin/env tsx
-// Replay character groups against today's dossiers, read-only (#738).
+// Replay character groups: the pages, the ledger, drift and maintenance,
+// read-only (#738).
 // Run: corepack pnpm ops:replay-groups   (with DATABASE_URL set; see the runbook)
 // Exits 1 on any failure. Never prints a suppressed character's key.
 import { Pool } from "pg";
-import { canonicalCharacterId } from "@slashwho/domain";
-import {
-  createPostgresRepositories,
-  loadCharacterGroupsAudit
-} from "@slashwho/database";
+import { loadCharacterGroupsAudit } from "@slashwho/database";
 import {
   applicationConfigSchema,
-  legacyResolveSubjects,
   replayCharacterGroups
 } from "@slashwho/application";
 import { requiredEnvironment, runIfMain } from "../lib/cli.mts";
@@ -31,8 +27,8 @@ export function replayConfig(
 }
 
 /**
- * Every session on the replay's pool is read-only, the legacy half's reads
- * included, so nothing the replay calls can write whatever it does.
+ * Every session on the replay's pool is read-only, so nothing the replay
+ * calls can write whatever it does.
  */
 export function replayPoolConfig(connectionString: string): {
   connectionString: string;
@@ -48,16 +44,8 @@ export async function main(): Promise<void> {
   const config = replayConfig();
   const pool = new Pool(replayPoolConfig(requiredEnvironment("DATABASE_URL")));
   try {
-    const repositories = createPostgresRepositories(pool);
     const audit = await loadCharacterGroupsAudit(pool);
-    const legacy = new Map();
-    for (const key of audit.roots) {
-      legacy.set(
-        canonicalCharacterId(key),
-        await legacyResolveSubjects(key, repositories, config)
-      );
-    }
-    const report = replayCharacterGroups(audit, legacy, config);
+    const report = replayCharacterGroups(audit, config);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     if (report.failures.length > 0) process.exitCode = 1;
   } finally {

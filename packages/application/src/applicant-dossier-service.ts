@@ -15,6 +15,8 @@ import type {
   CompletedEvidenceSelection,
   EvidenceRunPhase,
   EvidenceRunProgress,
+  GroupRead,
+  GroupReadRepository,
   RecentDossierSearch,
   Repositories,
   StoredCharacterMythicKill,
@@ -77,11 +79,7 @@ import {
   searchDossierTier,
   type SearchDossierTierResult
 } from "./search-dossier-tier";
-import {
-  legacyResolveSubjects,
-  resolveSubjects,
-  type DossierSubject
-} from "./dossier-subjects";
+import { resolveSubjects, type DossierSubject } from "./dossier-subjects";
 import { dossierRaiderIoFirstKill } from "./raiderio-first-kill-evidence";
 import {
   TIER_SEARCH_SPACING_MS,
@@ -1510,10 +1508,12 @@ export function createApplicantDossierService(options: {
     | "manualConnections"
     | "recentSearches"
     | "runs"
-    | "groupReads"
     | "suppressions"
     | "characters"
-  >;
+  > & {
+    /** Every dossier read resolves from the group read (#932). */
+    groupReads: GroupReadRepository;
+  };
   queue: Pick<
     DiscoveryQueue,
     | "enqueueCharacterEvidence"
@@ -1783,6 +1783,56 @@ export function createApplicantDossierService(options: {
     return subjects;
   }
 
+  /**
+   * The characters the root declared, whose evidence is always requested:
+   * the root, its own snapshot's members (discovery enqueues their evidence
+   * before it publishes, #766) and the root's own manual targets. Canonical
+   * ids, so a row matches through any of its keys.
+   */
+  function declaredBy(
+    originId: string,
+    group: GroupRead,
+    own: StoredSnapshot
+  ): ReadonlySet<string> {
+    const declared = new Set([
+      canonicalCharacterId(own.rootKey),
+      ...own.characters.map((character) => canonicalCharacterId(character.key))
+    ]);
+    // An undiscovered target needs no entry: it is pending, and a pending
+    // subject is always kept.
+    for (const row of group.graph.manual) {
+      const target = group.graph.characters.get(row.targetId);
+      if (row.makerId === originId && target)
+        declared.add(canonicalCharacterId(target.key));
+    }
+    return declared;
+  }
+
+  /**
+   * Whether the bot shows a group page member: one the root declared, a
+   * pending one, or one with completed evidence or an active evidence or
+   * discovery run on any of its keys. Anything else is a member nobody
+   * requested evidence for, and stored-only reads never collect, so showing it
+   * would hold the bot at "collecting" until someone opened the page. It
+   * joins once it has evidence or a run (#932, a user decision on
+   * 2026-12-01). Decided from what the read already loaded: no extra query.
+   */
+  function requestedForBot(
+    subject: DossierSubject,
+    evidence: IdentityEvidence | undefined,
+    declared: ReadonlySet<string>,
+    running: ReadonlySet<string>
+  ): boolean {
+    if (subject.pending === true) return true;
+    if (evidence?.collectedAt) return true;
+    return [subject.key, ...(subject.warcraftLogsAliases ?? [])].some(
+      (candidate) => {
+        const id = canonicalCharacterId(candidate);
+        return declared.has(id) || running.has(id);
+      }
+    );
+  }
+
   async function characterHasDossier(
     key: CharacterKey,
     own: StoredSnapshot | null,
@@ -1830,61 +1880,55 @@ export function createApplicantDossierService(options: {
   }> {
     let subjects: DossierSubject[];
     let skipped: DossierSubject[] = [];
-    if (own) {
-      const resolved = await legacyResolveSubjects(
-        key,
-        repositories,
-        options.config
-      );
-      if (!resolved) {
-        subjects = await pendingSubjects(key, repositories, at);
-      } else {
-        skipped = [];
-        for (const subject of resolved.skipped) {
-          if (!(await repositories.suppressions.isActive(subject.key, at))) {
-            skipped.push(subject);
-          }
-        }
-        subjects = [];
-        for (const subject of resolved.selected) {
-          if (!(await repositories.suppressions.isActive(subject.key, at))) {
-            subjects.push(subject);
-          }
-        }
+    // Set on the group path only: the characters the root declared.
+    let declared: ReadonlySet<string> | null = null;
+    const resolved = own
+      ? await resolveSubjects(key, repositories, options.config)
+      : null;
+    const group = resolved?.group;
+    const originId = group?.graph.idOf(key);
+    if (resolved && group && originId !== undefined) {
+      // The group page's subjects (#932). A manual target with no character
+      // row is still undiscovered, so it is pending, as the bot has always
+      // shown it.
+      const shaped = (subject: DossierSubject): DossierSubject =>
+        group.graph.idOf(subject.key) === undefined
+          ? { ...subject, pending: true }
+          : subject;
+      skipped = [];
+      for (const subject of resolved.skipped) {
+        if (!(await repositories.suppressions.isActive(subject.key, at)))
+          skipped.push(shaped(subject));
       }
+      subjects = [];
+      for (const subject of resolved.selected) {
+        if (!(await repositories.suppressions.isActive(subject.key, at)))
+          subjects.push(shaped(subject));
+      }
+      declared = declaredBy(originId, group, own!);
     } else {
       subjects = await pendingSubjects(key, repositories, at);
-    }
-    // The bot reads keep today's subject list, but never show a character
-    // the dossier page would not: one "Not the same person" cut from this
-    // page, or one only an expired link reached (#903). Filtering, rather
-    // than resolving from the group, keeps group growth and members nobody
-    // has opened out of the bot's "collecting" state. A pending manual
-    // target has no character row, so it is in no group and stays.
-    if (repositories.groupReads) {
-      const group = await repositories.groupReads.read(key, at);
-      const originId = group?.graph.idOf(key);
-      if (group && originId !== undefined) {
-        const members = groupPageMembers(originId, group.graph);
-        // A subject the read never loaded is kept only when it really is a
-        // pending manual target of a page member. Anything else unknown
-        // here was reached through a character the page no longer shows,
-        // such as one merged in from a cut manual target's snapshot.
-        const onPage = (subject: DossierSubject) => {
-          const id = group.graph.idOf(subject.key);
+      // No group page to resolve from: today's root-and-manual list, never
+      // showing a character the page would not, such as one cut by "Not the
+      // same person" (#903). A pending manual target has no character row,
+      // so it is in no group and stays.
+      const pageGroup = group ?? (await repositories.groupReads.read(key, at));
+      const pageOrigin = pageGroup?.graph.idOf(key);
+      if (pageGroup && pageOrigin !== undefined) {
+        const members = groupPageMembers(pageOrigin, pageGroup.graph);
+        subjects = subjects.filter((subject) => {
+          const id = pageGroup.graph.idOf(subject.key);
           if (id !== undefined) return members.has(id);
           const canonical = canonicalCharacterId(subject.key);
-          return group.graph.undiscoveredManualTargets.some(
+          return pageGroup.graph.undiscoveredManualTargets.some(
             (row) =>
               members.has(row.makerId) &&
               canonicalCharacterId(row.targetKey) === canonical
           );
-        };
-        subjects = subjects.filter(onPage);
-        skipped = skipped.filter(onPage);
+        });
       }
     }
-    const evidence = await readStoredEvidence(subjects, repositories, at);
+    let evidence = await readStoredEvidence(subjects, repositories, at);
     const keys = subjects.flatMap((subject) => [
       subject.key,
       ...(subject.warcraftLogsAliases ?? [])
@@ -1896,6 +1940,19 @@ export function createApplicantDossierService(options: {
     const activeIds = new Set(
       activeRuns.map((run) => canonicalCharacterId(run.key))
     );
+    if (declared) {
+      // A member left out has no active run, so the run ids and the
+      // discovery flag below need no filtering.
+      const running = new Set([
+        ...activeIds,
+        ...activeDiscoveryRuns.map((run) => canonicalCharacterId(run.rootKey))
+      ]);
+      const shown = subjects.map((subject, index) =>
+        requestedForBot(subject, evidence[index], declared, running)
+      );
+      subjects = subjects.filter((_subject, index) => shown[index]);
+      evidence = evidence.filter((_item, index) => shown[index]);
+    }
     const views = subjects.map((subject, index) => {
       const active = [subject.key, ...(subject.warcraftLogsAliases ?? [])].some(
         (key) => activeIds.has(canonicalCharacterId(key))
@@ -2089,7 +2146,6 @@ export function createApplicantDossierService(options: {
         (await scopedRepositories(scope).recentSearches?.listRecent(limit)) ??
         [];
       const groups = scopedRepositories(scope).groupReads;
-      if (!groups) return searches;
       return Promise.all(
         searches.map(async (search) => {
           const group = await groups.read(search.key, new Date());
@@ -2358,8 +2414,7 @@ export function createApplicantDossierService(options: {
           assemblyContext(repositories, signal, overrides, scope)
         );
       }
-      const { snapshot, selected, skipped, excludedOrdered, provisional } =
-        resolved;
+      const { group, selected, skipped, excludedOrdered } = resolved;
 
       // The existing dossier stays readable while this cadence-gated background
       // sweep checks for members who joined current or historical guilds. Its
@@ -2367,25 +2422,20 @@ export function createApplicantDossierService(options: {
       // Do not retain the request's measurement scope after the response ends.
       void Promise.resolve()
         .then(() =>
-          resolved.group
-            ? options.search.scheduleConnectedCharacterSweep?.(
-                key,
-                undefined,
-                resolved.group
-              )
-            : options.search.scheduleConnectedCharacterSweep?.(key)
+          options.search.scheduleConnectedCharacterSweep?.(
+            key,
+            undefined,
+            group
+          )
         )
         .catch(() => {
           options.logger?.info({ event: "fingerprint_sweep_schedule_failed" });
         });
 
       const at = new Date();
-      const facts = resolved.group
-        ? groupMemberFacts(resolved.group, key)
-        : null;
+      const facts = groupMemberFacts(group, key);
       const groupStale =
-        !!facts &&
-        !resolved.group!.negativeUntil &&
+        !group.negativeUntil &&
         !facts.runs.some((run) =>
           ["queued", "running", "retrying"].includes(run.status)
         ) &&
@@ -2410,31 +2460,12 @@ export function createApplicantDossierService(options: {
         subjects: selected,
         skippedSubjects: skipped,
         excludedSubjects: excludedOrdered,
-        research:
-          resolved.research ??
-          (provisional
-            ? {
-                state: "provisional",
-                message:
-                  "Linked characters are shown from an existing dossier while this character's own research runs; the list may change."
-              }
-            : snapshot?.state === "complete"
-              ? {
-                  state: "complete",
-                  message: "Linked-character research is complete."
-                }
-              : {
-                  state: "partial",
-                  message:
-                    snapshot?.limitationCode === "privacy_hidden"
-                      ? "Raider.IO shows no public account claim for this character, so additional linked characters may exist; this dossier is not exhaustive."
-                      : "Additional linked characters may exist; this dossier is not exhaustive."
-                }),
+        research: resolved.research,
         ...assemblyContext(repositories, signal, overrides, scope)
       });
       // The characters "Not the same person" cut from this page, listed
       // on this page only, for its undo (#903). No id leaves the database.
-      const rejected = (resolved.group?.rejected ?? []).map((entry) => ({
+      const rejected = group.rejected.map((entry) => ({
         characterUrl: entry.raiderIoUrl,
         displayName: entry.displayName
       }));

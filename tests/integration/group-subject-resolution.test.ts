@@ -76,7 +76,7 @@ describe("group subject snapshot privacy", () => {
       state: "complete",
       message: "Linked-character research is complete."
     });
-    const read = (await repositories.groupReads!.read(rootKey, at))!;
+    const read = (await repositories.groupReads.read(rootKey, at))!;
     const facts = groupMemberFacts(read, rootKey);
     expect(facts.runs.map((run) => run.rootKey)).toEqual([rootKey]);
     expect(
@@ -105,7 +105,7 @@ describe("group subject snapshot privacy", () => {
         DOSSIER_CHARACTER_CEILING: 50
       })
     ).toBeNull();
-    const read = (await repositories.groupReads!.read(rootKey, new Date()))!;
+    const read = (await repositories.groupReads.read(rootKey, new Date()))!;
     // The PostgreSQL loader currently filters suppressed publications itself.
     // Pin the resolver's boundary too when an adapter supplies stored snapshots.
     expect(
@@ -144,7 +144,7 @@ describe("group subject snapshot privacy", () => {
     expect(
       resolved!.selected.find((row) => row.key.name === visible.name)!.guild
     ).toBeNull();
-    const read = (await repositories.groupReads!.read(rootKey, new Date()))!;
+    const read = (await repositories.groupReads.read(rootKey, new Date()))!;
     const originId = read.graph.idOf(rootKey)!;
     expect(read.graph.latestSnapshot.get(originId)!.refreshedAt).toEqual(
       read.ownSnapshot!.refreshedAt

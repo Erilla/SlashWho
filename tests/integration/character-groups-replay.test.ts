@@ -1,5 +1,4 @@
 import {
-  canonicalCharacterId,
   DISCOVERY_SOURCES,
   familyOf,
   type ObservationSource,
@@ -12,12 +11,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   continuationCycleWrite,
   firstSweepCycleWrite,
-  legacyResolveSubjects,
   liveSweepCompletionWrite,
   raiderIoPublicationWrite,
   replayCharacterGroups,
   type ReplayReport,
-  type ResolvedSubjects,
   type SweepForWrite
 } from "../../packages/application/src";
 import { resolveGroupSubjects } from "../../packages/application/src/group-subjects";
@@ -73,22 +70,10 @@ describe("character groups replay", () => {
   /** The full replay, as the command-line script runs it. */
   async function replay(now: Date = settled()): Promise<{
     audit: CharacterGroupsAudit;
-    legacy: Map<string, ResolvedSubjects | null>;
     report: ReplayReport;
   }> {
     const audit = await loadCharacterGroupsAudit(pool, now);
-    const legacy = new Map<string, ResolvedSubjects | null>();
-    for (const root of audit.roots) {
-      legacy.set(
-        canonicalCharacterId(root),
-        await legacyResolveSubjects(root, repositories, CONFIG)
-      );
-    }
-    return {
-      audit,
-      legacy,
-      report: replayCharacterGroups(audit, legacy, CONFIG)
-    };
+    return { audit, report: replayCharacterGroups(audit, CONFIG) };
   }
 
   const member = (
@@ -358,10 +343,10 @@ describe("character groups replay", () => {
 
     const { report } = await replay();
     expect(report.failures).toEqual([]);
-    expect(report.counts).toMatchObject({ pages: 3, unchanged: 3, grew: 0 });
+    expect(report.counts).toMatchObject({ pages: 3 });
   });
 
-  it("2. reports the smaller of two containing shapes as grown and the larger unchanged", async () => {
+  it("2. passes two roots whose snapshots hold different shapes of one account", async () => {
     await publishRaiderIo("papa", [member("quebec", "claimed")]);
     await publishRaiderIo("romeo", [
       member("papa", "claimed"),
@@ -372,11 +357,7 @@ describe("character groups replay", () => {
 
     const { report } = await replay();
     expect(report.failures).toEqual([]);
-    const grew = report.reports
-      .filter((finding) => finding.check === "grew")
-      .map((finding) => finding.detail);
-    expect(grew).toEqual(["3 more on eu/draenor/papa"]);
-    expect(report.counts).toMatchObject({ pages: 5, grew: 1, unchanged: 4 });
+    expect(report.counts).toMatchObject({ pages: 5 });
   });
 
   it("3. never removes a manually connected character, its discoveries, or an undiscovered manual target", async () => {
@@ -388,9 +369,9 @@ describe("character groups replay", () => {
     await repositories.manualConnections.add(key("oscar"), key("uniform"));
     await completeCycle();
 
-    const { audit, legacy, report } = await replay();
-    const today = legacy.get(canonicalCharacterId(key("oscar")))!;
-    expect(today.selected.map((subject) => subject.key.name).sort()).toEqual([
+    const { audit, report } = await replay();
+    const next = resolveGroupSubjects(key("oscar"), audit.graph, CONFIG)!;
+    expect(next.selected.map((subject) => subject.key.name).sort()).toEqual([
       "alpha",
       "mike",
       "oscar",
@@ -405,19 +386,16 @@ describe("character groups replay", () => {
         origin: "dossier"
       }
     ]);
-    // The group read shapes the target field for field as today's read does.
-    const uniform = (subjects: readonly { key: CharacterKey }[]) =>
-      subjects.find((subject) => subject.key.name === "uniform");
-    const next = resolveGroupSubjects(key("oscar"), audit.graph, CONFIG)!;
-    expect(uniform(next.selected)).toMatchObject({
+    // An undiscovered manual target: its key's name, no class, level 0.
+    expect(
+      next.selected.find((subject) => subject.key.name === "uniform")
+    ).toMatchObject({
+      key: key("uniform"),
+      displayName: "uniform",
+      className: null,
       source: "manually_added",
       level: 0
     });
-    const legacyShape: { key: CharacterKey; hasManualConnection?: boolean } = {
-      ...uniform(next.selected)!
-    };
-    delete legacyShape.hasManualConnection;
-    expect(uniform(today.selected)).toMatchObject(legacyShape);
     expect(report.failures).toEqual([]);
     expect(report.coverage).toMatchObject({ manual_added: 2 });
   });
@@ -613,9 +591,6 @@ describe("character groups replay", () => {
     );
     expect(report.failures).toEqual([]);
     expect(report.coverage).toMatchObject({ live_sweep_completion: 1 });
-    expect(
-      report.reports.filter((finding) => finding.check === "grew")
-    ).toContainEqual({ check: "grew", detail: "2 more on eu/draenor/oscar" });
   });
 
   it("8. retracts nothing after an unread sweep", async () => {
@@ -707,7 +682,12 @@ describe("character groups replay", () => {
 
     const minuteLater = await replay(new Date(Date.now() + 60_000));
     expect(minuteLater.report.failures).toEqual([]);
-    expect(minuteLater.report.counts).toMatchObject({ pendingPages: 3 });
+    // Charlie, whose link was never written, is a page of its own and not
+    // young; Oscar and Alpha wait.
+    expect(minuteLater.report.counts).toMatchObject({
+      pages: 1,
+      pendingPages: 2
+    });
 
     // Once it has had its 10 minutes, the same state is a lost write.
     const settledReplay = await replay();
@@ -721,8 +701,8 @@ describe("character groups replay", () => {
 
   it("11. follows a historic alias's excluded state, whichever key leads the identity", async () => {
     // One Warcraft Logs identity under a discovered-excluded key (zulu) and a
-    // manual-excluded key (alfa). Today's read leads with zulu, the group
-    // read with alfa, so only a comparison by identity set passes.
+    // manual-excluded key (alfa). The group read leads with alfa and
+    // excludes the whole identity.
     await publishRaiderIo("alfa", []);
     await publishRaiderIo("oscar", [member("zulu", "claimed")]);
     await repositories.manualConnections.add(key("oscar"), key("alfa"));
@@ -749,14 +729,7 @@ describe("character groups replay", () => {
     );
     await completeCycle();
 
-    const { audit, legacy, report } = await replay();
-    const today = legacy.get(canonicalCharacterId(key("oscar")))!;
-    expect(
-      today.excludedOrdered.map((subject) => [
-        subject.key.name,
-        subject.warcraftLogsAliases?.map((alias) => alias.name)
-      ])
-    ).toEqual([["zulu", ["alfa"]]]);
+    const { audit, report } = await replay();
     const next = resolveGroupSubjects(key("oscar"), audit.graph, CONFIG)!;
     expect(
       next.excluded.map((subject) => [
@@ -765,44 +738,6 @@ describe("character groups replay", () => {
       ])
     ).toEqual([["alfa", ["zulu"]]]);
     expect(report.failures).toEqual([]);
-  });
-
-  it("12. reports a sibling's discovered exclusion as shared, beside a manual one", async () => {
-    await publishRaiderIo("oscar", [
-      member("papa", "claimed"),
-      member("xray", "claimed")
-    ]);
-    await publishRaiderIo("papa", [
-      member("oscar", "claimed"),
-      member("xray", "claimed")
-    ]);
-    await publishRaiderIo("tango", []);
-    await repositories.manualConnections.add(key("oscar"), key("tango"));
-    await repositories.manualConnections.setExcluded(
-      key("oscar"),
-      key("tango"),
-      true
-    );
-    await repositories.manualConnections.setDiscoveredExcluded!(
-      key("papa"),
-      key("xray"),
-      true
-    );
-    await completeCycle();
-
-    const { report } = await replay();
-    expect(report.failures).toEqual([]);
-    const shared = report.reports.filter(
-      (finding) => finding.check === "shared_exclusion"
-    );
-    expect(shared).toContainEqual({
-      check: "shared_exclusion",
-      detail: "eu/draenor/xray on eu/draenor/oscar"
-    });
-    expect(shared).toContainEqual({
-      check: "shared_exclusion",
-      detail: "eu/draenor/tango on eu/draenor/papa"
-    });
   });
 
   it("13. fails a publication whose worker died between the snapshot commit and the write", async () => {

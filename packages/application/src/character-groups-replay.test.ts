@@ -3,11 +3,9 @@ import type {
   CharacterGroupsAudit,
   CharacterGroupsLedgerRow,
   CharacterGroupsObservation,
-  CharacterGroupsPublication,
-  StoredSnapshot
+  CharacterGroupsPublication
 } from "@slashwho/database";
 import {
-  canonicalCharacterId,
   rejectedPairKey,
   type CharacterKey,
   type GroupGraph
@@ -15,11 +13,11 @@ import {
 import {
   auditDrift,
   auditLedger,
-  comparePages,
+  checkPages,
   replayCharacterGroups
 } from "./character-groups-replay";
-import type { RankedSubject, ResolvedSubjects } from "./dossier-subjects";
-import { resolveGroupSubjects, type GroupSubjects } from "./group-subjects";
+import type { RankedSubject } from "./dossier-subjects";
+import { resolveGroupSubjects } from "./group-subjects";
 
 const CONFIG = { DOSSIER_CHARACTER_CEILING: 50 };
 
@@ -976,574 +974,98 @@ describe("drift", () => {
   });
 });
 
-describe("page comparison", () => {
-  it("matches alias identities as sets, whichever key each side makes primary", () => {
-    // One Warcraft Logs identity with a manual-excluded key (a1) and a
-    // discovered-excluded key (a2). Today's read lists manual exclusions
-    // last, so it leads with a2; the group read leads with a1, which sorts
-    // first. Matching by primary would call a2 removed and its Raider.IO
-    // label weakened to a1's manual one.
+describe("page checks", () => {
+  // O's own latest snapshot holds A, S and X. S is suppressed and X was cut
+  // from O's page ("Not the same person"), so only A must be on the page.
+  function pageAudit(
+    overrides: Partial<Omit<GroupGraph, "characters" | "idOf">> = {}
+  ) {
     const graph = graphOf({
-      names: ["o", "a1", "a2"],
-      links: [
-        { a: "o", b: "a1", strength: "manual" },
-        { a: "o", b: "a2", strength: "raiderio" }
-      ],
-      manual: [{ makerId: "o", targetId: "a1", excluded: true }],
-      discoveredExclusions: [{ makerId: "o", targetId: "a2" }],
-      warcraftLogsIds: new Map([
-        ["a1", 7],
-        ["a2", 7]
-      ])
-    });
-    const legacy = legacyPages([
-      page("o", [
-        row("o", "input"),
-        row("a2", "claimed", { aliases: ["a1"], excluded: true })
-      ])
-    ]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([]);
-    expect(result.counts).toMatchObject({ pages: 1, unchanged: 1 });
-  });
-
-  it("fails a removed character and a weakened label", () => {
-    const graph = graphOf({
-      names: ["o", "a", "f"],
-      links: [{ a: "o", b: "a", strength: "fingerprint" }]
-    });
-    const legacy = legacyPages([
-      page("o", [
-        row("o", "input"),
-        row("a", "claimed"),
-        row("f", "fingerprint")
-      ])
-    ]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([
-      { check: "removed", detail: "eu/draenor/f from eu/draenor/o" },
-      { check: "label_weakened", detail: "eu/draenor/a on eu/draenor/o" }
-    ]);
-  });
-
-  it("explains a removal a rejection made, and still fails an unrelated one beside it (#903)", () => {
-    // X was cut from O's page: O reaches it, and the character beyond it,
-    // only when the rejection is ignored. U was never reachable at all, so
-    // the cut must not explain it away.
-    const graph = graphOf({
-      names: ["o", "a", "x", "beyond", "u"],
+      names: ["o", "a", "s", "x"],
       links: [{ a: "o", b: "a", strength: "raiderio" }],
-      rejectedPairs: new Set([rejectedPairKey("o", "x")])
+      suppressed: new Set(["s"]),
+      rejectedPairs: new Set([rejectedPairKey("o", "x")]),
+      snapshotMembers: new Map([["o", ["o", "a", "s", "x"]]]),
+      ...overrides
     });
-    const legacy = legacyPages([
-      page("o", [
-        row("o", "input"),
-        row("a", "claimed"),
-        row("x", "claimed"),
-        row("beyond", "claimed"),
-        row("u", "claimed")
-      ])
-    ]);
-    const result = comparePages(
-      baseAudit({
-        graph,
-        linksIgnoringRejections: [
-          ...graph.links,
-          { a: "o", b: "x", strength: "raiderio" },
-          { a: "x", b: "beyond", strength: "raiderio" }
-        ],
-        roots: [key("o")]
-      }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([
-      { check: "removed", detail: "eu/draenor/u from eu/draenor/o" }
-    ]);
-    expect(result.reports).toEqual(
-      expect.arrayContaining([
-        { check: "removed_rejected", detail: "eu/draenor/x from eu/draenor/o" },
-        {
-          check: "removed_rejected",
-          detail: "eu/draenor/beyond from eu/draenor/o"
-        }
-      ])
-    );
-    expect(result.counts.removedByRejection).toBe(2);
-  });
+    return baseAudit({ graph, roots: [key("o")] });
+  }
 
-  it("never explains a removal of a character the counting links still reach (#903)", () => {
-    // k is reachable over a live link, and a rejection elsewhere puts it in
-    // the unrejected links too: a resolver that drops k is still wrong.
-    const graph = graphOf({
-      names: ["o", "k", "x"],
-      links: [{ a: "o", b: "k", strength: "raiderio" }],
-      rejectedPairs: new Set([rejectedPairKey("o", "x")])
-    });
-    const audit = baseAudit({
-      graph,
-      linksIgnoringRejections: [
-        ...graph.links,
-        { a: "o", b: "x", strength: "raiderio" }
-      ],
-      roots: [key("o")]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("k", "claimed")])
-    ]);
-    const dropK: Parameters<typeof comparePages>[3] = (origin, g, config) => {
-      const resolved = resolveGroupSubjects(origin, g, config);
-      return resolved
-        ? {
-            ...resolved,
-            selected: resolved.selected.filter((s) => s.key.name !== "k")
-          }
-        : null;
+  /** The real resolution, less one character: a read that lost it. */
+  const dropping =
+    (name: string) =>
+    (...args: Parameters<typeof resolveGroupSubjects>) => {
+      const resolved = resolveGroupSubjects(...args);
+      if (!resolved) return null;
+      const keep = (subject: RankedSubject) => subject.key.name !== name;
+      return {
+        ...resolved,
+        selected: resolved.selected.filter(keep),
+        skipped: resolved.skipped.filter(keep),
+        excluded: resolved.excluded.filter(keep)
+      };
     };
-    expect(comparePages(audit, legacy, CONFIG, dropK).failures).toEqual([
-      { check: "removed", detail: "eu/draenor/k from eu/draenor/o" }
-    ]);
-  });
 
-  it("explains a removal expiry made elsewhere, never one from the observer's own page (#903)", () => {
-    // k is reachable from o only over an expired link a-k that a observed:
-    // gone from o's page, explained. On a's page, a's own far end must stay,
-    // so a resolution that drops it still fails.
-    const graph = graphOf({
-      names: ["o", "a", "k"],
-      links: [{ a: "o", b: "a", strength: "raiderio" }],
-      expiredOwnLinks: new Map([["a", [{ farEnd: "k", strength: "raiderio" }]]])
-    });
-    const audit = baseAudit({
-      graph,
-      linksIgnoringExpiry: [
-        ...graph.links,
-        { a: "a", b: "k", strength: "raiderio" }
-      ],
-      roots: [key("o"), key("a")]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("a", "claimed"), row("k", "claimed")]),
-      page("a", [row("a", "input"), row("o", "claimed"), row("k", "claimed")])
-    ]);
-    const dropK: Parameters<typeof comparePages>[3] = (origin, g, config) => {
-      const resolved = resolveGroupSubjects(origin, g, config);
-      return resolved
-        ? {
-            ...resolved,
-            selected: resolved.selected.filter((s) => s.key.name !== "k")
-          }
-        : null;
-    };
-    const result = comparePages(audit, legacy, CONFIG, dropK);
-    expect(result.reports).toContainEqual({
-      check: "removed_expired",
-      detail: "eu/draenor/k from eu/draenor/o"
-    });
-    expect(result.failures).toEqual([
-      { check: "removed", detail: "eu/draenor/k from eu/draenor/a" }
-    ]);
-  });
-
-  it("labels a manual connection made from an application as manually added, so origin weakens nothing", () => {
-    // Break caught: reading the applicant-sheet origin into the label would
-    // make the group page's manual row differ from today's page and raise a
-    // spurious label_weakened. `labelOf` is private, so this pins it through
-    // the comparison that uses it.
-    const graph = graphOf({
-      names: ["o", "a"],
-      links: [{ a: "o", b: "a", strength: "manual" }],
-      manual: [{ makerId: "o", targetId: "a", excluded: false }]
-    });
-    const fromApplication = {
-      ...row("a", "manually_added"),
-      subject: {
-        ...subject("a", "manually_added"),
-        origin: "application" as const
-      }
-    };
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), fromApplication])
-    ]);
-    expect(
-      comparePages(baseAudit({ graph, roots: [key("o")] }), legacy, CONFIG)
-        .failures
-    ).toEqual([]);
-  });
-
-  it("does not weaken a label that only changed within Raider.IO sources", () => {
-    const graph = graphOf({
-      names: ["o", "a"],
-      links: [{ a: "o", b: "a", strength: "raiderio" }]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("a", "profile_guess")])
-    ]);
-    expect(
-      comparePages(baseAudit({ graph, roots: [key("o")] }), legacy, CONFIG)
-        .failures
-    ).toEqual([]);
-  });
-
-  it("compares pages over groups recomputed from the links, not the stored groups", () => {
-    const graph = graphOf({
-      names: ["o", "a"],
-      links: [{ a: "o", b: "a", strength: "raiderio" }],
-      groupOf: new Map([
-        ["o", "g1"],
-        ["a", "g2"]
-      ])
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("a", "claimed")])
-    ]);
-    expect(
-      comparePages(baseAudit({ graph, roots: [key("o")] }), legacy, CONFIG)
-        .failures
-    ).toEqual([]);
-  });
-
-  it("reports growth, and counts an identical page as unchanged", () => {
-    const graph = graphOf({
-      names: ["o", "a", "p"],
-      links: [
-        { a: "o", b: "a", strength: "raiderio" },
-        { a: "p", b: "o", strength: "raiderio" }
-      ]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("a", "claimed"), row("p", "claimed")]),
-      page("p", [row("p", "input"), row("o", "claimed")])
-    ]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o"), key("p")] }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([]);
-    expect(result.reports).toEqual([
-      { check: "grew", detail: "1 more on eu/draenor/p" }
-    ]);
-    expect(result.counts).toMatchObject({ pages: 2, unchanged: 1, grew: 1 });
-  });
-
-  it("reports a shared exclusion from another member, not a failure", () => {
-    const graph = graphOf({
-      names: ["o", "p", "x"],
-      links: [
-        { a: "o", b: "p", strength: "raiderio" },
-        { a: "o", b: "x", strength: "raiderio" },
-        { a: "p", b: "x", strength: "raiderio" }
-      ],
-      discoveredExclusions: [{ makerId: "p", targetId: "x" }]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("p", "claimed"), row("x", "claimed")])
-    ]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([]);
-    expect(result.reports).toEqual([
-      { check: "shared_exclusion", detail: "eu/draenor/x on eu/draenor/o" }
-    ]);
-    expect(result.counts.sharedExclusions).toBe(1);
-  });
-
-  it("fails an exclusion no row in the group explains", () => {
-    const graph = graphOf({
-      names: ["o", "x"],
-      links: [{ a: "o", b: "x", strength: "raiderio" }]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("x", "claimed", { excluded: true })])
-    ]);
-    // The real resolver only excludes through rows, so a resolver that
-    // greys `x` without one stands in for a regression.
-    const resolve = (): GroupSubjects => ({
-      selected: [subject("o", "input")],
-      skipped: [],
-      excluded: [subject("x", "claimed")],
-      research: { state: "complete", limitationCodes: [] }
-    });
-    expect(
-      comparePages(
-        baseAudit({ graph, roots: [key("o")] }),
-        legacy,
-        CONFIG,
-        resolve
-      ).failures
-    ).toEqual([
-      { check: "exclusion_unexplained", detail: "eu/draenor/x on eu/draenor/o" }
-    ]);
-  });
-
-  it("fails an exclusion today's page applies that the group page drops", () => {
-    const graph = graphOf({
-      names: ["o", "x"],
-      links: [{ a: "o", b: "x", strength: "raiderio" }]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("x", "claimed", { excluded: true })])
-    ]);
-    expect(
-      comparePages(baseAudit({ graph, roots: [key("o")] }), legacy, CONFIG)
-        .failures
-    ).toEqual([
-      { check: "exclusion_lost", detail: "eu/draenor/x on eu/draenor/o" }
-    ]);
-  });
-
-  it("counts self-exclusions separately and ignores them", () => {
-    const graph = graphOf({
-      names: ["o", "a"],
-      links: [{ a: "o", b: "a", strength: "raiderio" }],
-      discoveredExclusions: [
-        { makerId: "o", targetId: "o" },
-        { makerId: "a", targetId: "a" }
-      ]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("a", "claimed")])
-    ]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([]);
-    expect(result.counts.selfExclusions).toBe(2);
-  });
-
-  it("fails a missing limitation code unless a shared exclusion explains it", () => {
-    const graph = graphOf({
-      names: ["o", "p", "x"],
-      links: [
-        { a: "o", b: "p", strength: "raiderio" },
-        { a: "o", b: "x", strength: "raiderio" }
-      ],
-      latestSnapshot: new Map([
-        ["o", { state: "complete", limitationCode: null }]
-      ])
-    });
-    const limited = page(
-      "o",
-      [row("o", "input"), row("p", "claimed"), row("x", "claimed")],
-      { state: "partial", limitationCode: "privacy_hidden" }
-    );
-    const missing = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacyPages([limited]),
-      CONFIG
-    );
-    expect(missing.failures).toEqual([
-      { check: "limitation_missing", detail: "privacy_hidden on eu/draenor/o" }
-    ]);
-    const explained = comparePages(
-      baseAudit({
-        graph: {
-          ...graph,
-          discoveredExclusions: [{ makerId: "p", targetId: "x" }]
-        },
-        roots: [key("o")]
-      }),
-      legacyPages([limited]),
-      CONFIG
-    );
-    expect(explained.failures).toEqual([]);
-    expect(explained.reports).toContainEqual({
-      check: "limitation_removed",
-      detail: "privacy_hidden on eu/draenor/o"
+  it("passes a page holding its snapshot's members, less the suppressed and rejected ones", () => {
+    expect(checkPages(pageAudit(), CONFIG)).toEqual({
+      failures: [],
+      counts: { pages: 1, pendingPages: 0 }
     });
   });
 
-  it("reports a research state change", () => {
-    const graph = graphOf({ names: ["o"], latestSnapshot: new Map() });
-    const legacy = legacyPages([page("o", [row("o", "input")])]);
-    expect(
-      comparePages(baseAudit({ graph, roots: [key("o")] }), legacy, CONFIG)
-        .reports
-    ).toEqual([
+  it("fails snapshot_member_missing for a snapshot member the page lost", () => {
+    expect(checkPages(pageAudit(), CONFIG, dropping("a")).failures).toEqual([
       {
-        check: "research_state_changed",
-        detail: "complete to partial on eu/draenor/o"
+        check: "snapshot_member_missing",
+        detail: "eu/draenor/a from eu/draenor/o"
       }
     ]);
   });
 
-  it("does not report a research state change for a borrowed, provisional page", () => {
-    // Today's state for a provisional page is the borrowed snapshot's, not
-    // the page's assembled state, so every one would show as changed.
-    const graph = graphOf({ names: ["o"], latestSnapshot: new Map() });
-    const [id, borrowed] = page("o", [row("o", "input")]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacyPages([[id, { ...borrowed, provisional: true }]]),
-      CONFIG
-    );
-    expect(result.reports).toEqual([]);
-    expect(result.counts).toMatchObject({
-      provisional: 1,
-      researchStateChanged: 0
+  it("checks a snapshot member a suppression or rejection no longer explains", () => {
+    // The same lost characters, with neither the suppression nor the cut:
+    // both are now owed to the page, and the check names each, a suppressed
+    // key never.
+    const audit = pageAudit({
+      suppressed: new Set(),
+      rejectedPairs: new Set()
     });
+    const lost = (name: string) =>
+      checkPages(audit, CONFIG, dropping(name)).failures.map(
+        (finding) => finding.detail
+      );
+    expect(lost("s")).toEqual(["eu/draenor/s from eu/draenor/o"]);
+    expect(lost("x")).toEqual(["eu/draenor/x from eu/draenor/o"]);
+  });
+
+  it("fails page_missing for a root that resolves to no page", () => {
+    expect(checkPages(pageAudit(), CONFIG, () => null).failures).toEqual([
+      { check: "page_missing", detail: "eu/draenor/o" }
+    ]);
   });
 
   it("fails a page over the ceiling", () => {
-    const graph = graphOf({
-      names: ["o", "a"],
-      links: [{ a: "o", b: "a", strength: "raiderio" }]
-    });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("a", "claimed")])
-    ]);
     expect(
-      comparePages(baseAudit({ graph, roots: [key("o")] }), legacy, {
-        DOSSIER_CHARACTER_CEILING: 1
-      }).failures
-    ).toContainEqual({ check: "over_ceiling", detail: "eu/draenor/o" });
+      checkPages(pageAudit(), { DOSSIER_CHARACTER_CEILING: 1 }).failures
+    ).toEqual([{ check: "over_ceiling", detail: "eu/draenor/o" }]);
   });
 
-  it("fails an undiscovered manual target today's page shows and the group page drops", () => {
-    // Break caught: a manual target with no character row was reported as
-    // pending rather than failed, so the group read could drop it for good.
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("undiscovered", "manually_added")])
-    ]);
-    const kept = comparePages(
-      baseAudit({
-        graph: graphOf({
-          names: ["o"],
-          undiscoveredManualTargets: [
-            { makerId: "o", targetKey: key("undiscovered"), excluded: false }
-          ]
-        }),
-        roots: [key("o")]
-      }),
-      legacy,
-      CONFIG
-    );
-    expect(kept.failures).toEqual([]);
-    expect(kept.reports).toEqual([]);
-    expect(kept.counts).toMatchObject({ pages: 1, unchanged: 1 });
-    const dropped = comparePages(
-      baseAudit({ graph: graphOf({ names: ["o"] }), roots: [key("o")] }),
-      legacy,
-      CONFIG
-    );
-    expect(dropped.failures).toEqual([
-      {
-        check: "removed",
-        detail: "eu/draenor/undiscovered from eu/draenor/o"
-      }
-    ]);
-  });
-
-  it("explains an undiscovered manual target's exclusion by its manual row", () => {
-    const legacy = legacyPages([
-      page("o", [
-        row("o", "input"),
-        row("undiscovered", "manually_added", { excluded: true })
-      ])
-    ]);
-    const result = comparePages(
-      baseAudit({
-        graph: graphOf({
-          names: ["o"],
-          undiscoveredManualTargets: [
-            { makerId: "o", targetKey: key("undiscovered"), excluded: true }
-          ]
-        }),
-        roots: [key("o")]
-      }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([]);
-    expect(result.reports).toEqual([]);
-  });
-
-  it("skips a page whose characters published under 10 minutes ago", () => {
-    const graph = graphOf({ names: ["o"] });
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("new", "claimed")])
-    ]);
-    const result = comparePages(
-      baseAudit({
-        graph,
-        roots: [key("o")],
-        publications: [
-          { kind: "run", runId: "r1", observerId: "o", at: minutesAgo(1) }
-        ]
-      }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([]);
-    expect(result.counts).toMatchObject({ pages: 0, pendingPages: 1 });
-  });
-
-  it("skips a page whose snapshot moved after the audit's read, as page_moved", () => {
-    // Break caught: the script resolves today's pages after the audit's
-    // consistent read, so a publication in between showed its new members
-    // (or its dropped ones) against the audit's older groups, and failed as
-    // `removed`.
-    const graph = graphOf({
-      names: ["o", "a", "p"],
-      links: [{ a: "o", b: "a", strength: "raiderio" }]
+  it("skips a page any of whose snapshot's characters published under 10 minutes ago", () => {
+    const audit = {
+      ...pageAudit(),
+      publications: [
+        {
+          kind: "run" as const,
+          runId: "r",
+          observerId: "a",
+          at: minutesAgo(5)
+        }
+      ]
+    };
+    expect(checkPages(audit, CONFIG, () => null)).toEqual({
+      failures: [],
+      counts: { pages: 0, pendingPages: 1 }
     });
-    const [id, moved] = page("o", [row("o", "input"), row("p", "claimed")]);
-    const legacy = legacyPages([
-      [id, { ...moved, snapshot: { ...moved.snapshot, id: "snapshot-newer" } }]
-    ]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([]);
-    expect(result.reports).toEqual([
-      { check: "page_moved", detail: "eu/draenor/o" }
-    ]);
-    expect(result.counts).toMatchObject({ pages: 0, movedPages: 1 });
-
-    // The same page from the audit's own snapshot is compared, and fails.
-    expect(
-      comparePages(
-        baseAudit({ graph, roots: [key("o")] }),
-        legacyPages([page("o", [row("o", "input"), row("p", "claimed")])]),
-        CONFIG
-      ).failures
-    ).toEqual([{ check: "removed", detail: "eu/draenor/p from eu/draenor/o" }]);
-  });
-
-  it("never prints a suppressed character's key", () => {
-    const graph = graphOf({
-      names: ["o", "hidden"],
-      links: [{ a: "o", b: "hidden", strength: "raiderio" }],
-      suppressed: new Set(["hidden"])
-    });
-    // A legacy read taken before the suppression still lists the character.
-    const legacy = legacyPages([
-      page("o", [row("o", "input"), row("hidden", "claimed")])
-    ]);
-    const result = comparePages(
-      baseAudit({ graph, roots: [key("o")] }),
-      legacy,
-      CONFIG
-    );
-    expect(result.failures).toEqual([
-      { check: "removed", detail: "(suppressed) from eu/draenor/o" }
-    ]);
   });
 });
 
@@ -1555,7 +1077,7 @@ describe("replay", () => {
         { kind: "run", runId: "lost", observerId: "o", at: minutesAgo(60) }
       ]
     });
-    const report = replayCharacterGroups(audit, new Map(), CONFIG);
+    const report = replayCharacterGroups(audit, CONFIG);
     expect(report.failures.map((finding) => finding.check)).toEqual([
       "a_completeness"
     ]);
@@ -1582,7 +1104,7 @@ describe("replay", () => {
         lastCycleCompletedAt: minutesAgo(29)
       }
     });
-    const report = replayCharacterGroups(audit, new Map(), CONFIG);
+    const report = replayCharacterGroups(audit, CONFIG);
     expect(report).toMatchObject({
       failures: [],
       windowStart: minutesAgo(600).toISOString(),
@@ -1590,13 +1112,11 @@ describe("replay", () => {
       lastCycleStartedAt: minutesAgo(30).toISOString(),
       lastCycleCompletedAt: minutesAgo(29).toISOString()
     });
-    expect(replayCharacterGroups(baseAudit(), new Map(), CONFIG)).toMatchObject(
-      {
-        windowStart: null,
-        lastCycleStartedAt: null,
-        lastCycleCompletedAt: null
-      }
-    );
+    expect(replayCharacterGroups(baseAudit(), CONFIG)).toMatchObject({
+      windowStart: null,
+      lastCycleStartedAt: null,
+      lastCycleCompletedAt: null
+    });
   });
 
   it("fails maintenance_stale when no cycle has completed within the bound", () => {
@@ -1611,7 +1131,7 @@ describe("replay", () => {
         maintenance
       });
     const checks = (value: CharacterGroupsAudit) =>
-      replayCharacterGroups(value, new Map(), CONFIG).failures.map(
+      replayCharacterGroups(value, CONFIG).failures.map(
         (finding) => finding.check
       );
     const never = { lastCycleStartedAt: null, lastCycleCompletedAt: null };
@@ -1648,7 +1168,7 @@ describe("replay", () => {
         ledger: [ledgerRow({ runId: "r1", family: "raiderio", writtenAt })]
       });
     const checks = (value: CharacterGroupsAudit) =>
-      replayCharacterGroups(value, new Map(), CONFIG).failures.map(
+      replayCharacterGroups(value, CONFIG).failures.map(
         (finding) => finding.check
       );
     expect(checks(audit(minutesAgo(30)))).toEqual([]);
@@ -1702,6 +1222,9 @@ function graphOf(
     rejectedPairs: overrides.rejectedPairs ?? new Set(),
     expiredOwnLinks: overrides.expiredOwnLinks ?? new Map(),
     warcraftLogsIds,
+    ...(overrides.snapshotMembers
+      ? { snapshotMembers: overrides.snapshotMembers }
+      : {}),
     sharedIdentity:
       overrides.sharedIdentity ??
       ((id) => {
@@ -1948,68 +1471,4 @@ function mergeWithPendingAbsorbedAudit(): CharacterGroupsAudit {
       })
     ]
   });
-}
-
-function subject(
-  name: string,
-  source: RankedSubject["source"],
-  aliases: string[] = []
-): RankedSubject {
-  return {
-    key: key(name),
-    displayName: name,
-    className: "Mage",
-    guild: null,
-    raiderIoUrl: `https://raider.io/characters/eu/draenor/${name}`,
-    level: 80,
-    source,
-    ...(aliases.length > 0 ? { warcraftLogsAliases: aliases.map(key) } : {})
-  };
-}
-
-function row(
-  name: string,
-  source: RankedSubject["source"],
-  options: { aliases?: string[]; excluded?: boolean } = {}
-) {
-  return {
-    subject: subject(name, source, options.aliases),
-    excluded: options.excluded ?? false
-  };
-}
-
-function page(
-  rootName: string,
-  rows: ReturnType<typeof row>[],
-  snapshot: { state: "complete" | "partial"; limitationCode: string | null } = {
-    state: "complete",
-    limitationCode: null
-  }
-): [string, ResolvedSubjects] {
-  const stored: StoredSnapshot = {
-    id: `snapshot-${rootName}`,
-    runId: `run-${rootName}`,
-    rootKey: key(rootName),
-    state: snapshot.state,
-    limitationCode: snapshot.limitationCode,
-    refreshedAt: minutesAgo(120),
-    characterCount: rows.length,
-    characters: []
-  };
-  return [
-    canonicalCharacterId(key(rootName)),
-    {
-      snapshot: stored,
-      selected: rows.filter((r) => !r.excluded).map((r) => r.subject),
-      skipped: [],
-      excludedOrdered: rows.filter((r) => r.excluded).map((r) => r.subject),
-      provisional: false
-    }
-  ];
-}
-
-function legacyPages(
-  pages: [string, ResolvedSubjects][]
-): Map<string, ResolvedSubjects | null> {
-  return new Map(pages);
 }

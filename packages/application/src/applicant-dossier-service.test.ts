@@ -1,6 +1,7 @@
 import type { SearchService } from "./search-service";
 import type {
   GroupRead,
+  GroupReadRepository,
   DiscoveryRun,
   DiscoveryQueue,
   EvidenceRunPhase,
@@ -26,6 +27,7 @@ import { limitationRecovery } from "./dossier-limitations";
 import { retryDelayMsFor } from "./limitation-retry-policy";
 import { createMeasurementScope } from "./measurement";
 import { createSearchService } from "./search-service";
+import { groupReadFromMocks } from "./test-support/group-read-from-mocks";
 
 const encryptionKey = Buffer.alloc(32, "k");
 const root = { region: "eu", realm: "silvermoon", name: "ryii" } as const;
@@ -416,7 +418,10 @@ function fixture(
       record: vi.fn().mockResolvedValue(undefined),
       listRecent: vi.fn().mockResolvedValue([])
     }
-  } as unknown as Repositories;
+  } as unknown as Repositories & { groupReads: GroupReadRepository };
+  // Dossier reads resolve from the group read only (#932): the mocks answer
+  // it with the group their snapshots and manual connections make.
+  repositories.groupReads = groupReadFromMocks(repositories);
   const search = {
     create: vi.fn().mockResolvedValue({
       kind: "character",
@@ -1517,7 +1522,21 @@ describe("applicant dossier service", () => {
 
   // A root that cannot establish the account on its own, a middle subject
   // under test, and a fingerprint tail that is only read when the middle
-  // subject failed to establish it.
+  // subject failed to establish it. The group read always labels the opened
+  // character `input` (#932), so the root fails to establish by answering
+  // with no supported achievement instead of by its source.
+  function rootWithoutSupportedAchievements(
+    blizzard: Pick<BlizzardGateway, "getCompletedAchievements">
+  ): void {
+    const answer = vi
+      .mocked(blizzard.getCompletedAchievements)
+      .getMockImplementation();
+    vi.mocked(blizzard.getCompletedAchievements).mockImplementation(
+      async (...args) =>
+        args[0] === root ? [] : (answer?.(...args) ?? Promise.resolve([]))
+    );
+  }
+
   function accountEstablishingSnapshot(
     source: StoredSnapshot["characters"][number]["source"]
   ): StoredSnapshot {
@@ -1529,16 +1548,17 @@ describe("applicant dossier service", () => {
     ]);
   }
 
+  // `declared_main` and `profile_guess` are not here: the group read labels
+  // a snapshot member by its path, and a Raider.IO path is `claimed`, so
+  // neither source reaches assembly any more (#932). `manually_added` comes
+  // through a real manual connection, below.
   it.each([
     "input",
-    "declared_main",
-    "profile_guess",
     "fingerprint",
-    // Not `discovery_source` values, but both are `DossierSubject["source"]`
-    // and both reach this code through other read paths. The stored snapshot
-    // is just the cheapest vehicle for putting them in a mixed subject list.
-    "submitted",
-    "manually_added"
+    // Not a `discovery_source` value, but a `DossierSubject["source"]` that
+    // reaches this code through other read paths. The stored snapshot is
+    // just the cheapest vehicle for putting it in a mixed subject list.
+    "submitted"
   ] as unknown as StoredSnapshot["characters"][number]["source"][])(
     "lets a %s subject establish the account for the fingerprint tail",
     async (source) => {
@@ -1548,6 +1568,7 @@ describe("applicant dossier service", () => {
       const { dossiers, blizzard } = fixture({
         snapshot: accountEstablishingSnapshot(source)
       });
+      rootWithoutSupportedAchievements(blizzard);
 
       await dossiers.read(root);
 
@@ -1559,12 +1580,44 @@ describe("applicant dossier service", () => {
     }
   );
 
+  it("lets a manually_added subject establish the account for the fingerprint tail", async () => {
+    const [submitted, linked] = storedSnapshot().characters;
+    const { dossiers, blizzard, repositories } = fixture({
+      snapshot: storedSnapshot([
+        { ...submitted!, source: "claimed", level: 80 },
+        { ...linked!, key: alt, level: 10, source: "fingerprint" }
+      ])
+    });
+    vi.mocked(repositories.manualConnections.list).mockResolvedValue([
+      {
+        key: third,
+        displayName: "Third",
+        className: "Mage",
+        level: 50,
+        raiderIoUrl: "https://raider.io/characters/eu/silvermoon/third",
+        pending: false,
+        origin: "dossier",
+        excluded: false
+      }
+    ]);
+    rootWithoutSupportedAchievements(blizzard);
+
+    await dossiers.read(root);
+
+    expect(
+      vi
+        .mocked(blizzard.getCompletedAchievements)
+        .mock.calls.map(([key]) => key)
+    ).toEqual([root, third]);
+  });
+
   it("still reads the fingerprint tail when only claimed subjects answered", async () => {
     // The negative control for the table above: `claimed` is the one source
     // that cannot establish the account, so the tail is not redundant.
     const { dossiers, blizzard } = fixture({
       snapshot: accountEstablishingSnapshot("claimed")
     });
+    rootWithoutSupportedAchievements(blizzard);
 
     await dossiers.read(root);
 
@@ -1753,7 +1806,8 @@ describe("applicant dossier service", () => {
   });
 
   it("lists recent searches from the repository", async () => {
-    const { dossiers, repositories } = fixture();
+    // In progress comes from the group read's active run (#932).
+    const { dossiers, repositories } = fixture({ activeDiscoveryRun: true });
     const recent = [
       {
         key: root,
@@ -1766,7 +1820,7 @@ describe("applicant dossier service", () => {
       recent
     );
 
-    await expect(dossiers.listRecentSearches(10)).resolves.toBe(recent);
+    await expect(dossiers.listRecentSearches(10)).resolves.toEqual(recent);
     expect(repositories.recentSearches?.listRecent).toHaveBeenCalledWith(10);
   });
 
@@ -1960,7 +2014,8 @@ describe("applicant dossier service", () => {
         runs: {},
         recentSearches: {},
         suppressions: {},
-        characters: {}
+        characters: {},
+        groupReads: {}
       } as unknown as Pick<
         Repositories,
         | "snapshots"
@@ -1970,7 +2025,7 @@ describe("applicant dossier service", () => {
         | "recentSearches"
         | "suppressions"
         | "characters"
-      >,
+      > & { groupReads: GroupReadRepository },
       search,
       queue: {
         enqueueCharacterEvidence: vi.fn(),
@@ -3288,80 +3343,6 @@ describe("applicant dossier service", () => {
     expect(warcraftLogs.getFirstKillReports).not.toHaveBeenCalled();
   });
 
-  it("shows a declared member the snapshot it belongs to, rooted at itself", async () => {
-    // Break caught: searching a character already claimed in another root's
-    // snapshot showed it alone for the whole of its own discovery run (#549's
-    // investigation measured 105 seconds for a ten-character account).
-    const snapshot = storedSnapshot();
-    snapshot.characters[1] = { ...snapshot.characters[1]!, source: "claimed" };
-    const { dossiers, repositories } = fixture({
-      snapshot: null,
-      containingSnapshot: snapshot
-    });
-
-    const result = await dossiers.read(alt);
-
-    expect(result).toMatchObject({
-      kind: "ready",
-      dossier: {
-        root: alt,
-        research: {
-          state: "provisional",
-          message:
-            "Linked characters are shown from an existing dossier while this character's own research runs; the list may change."
-        }
-      }
-    });
-    expect(
-      result.kind === "ready"
-        ? result.dossier.characters.map((character) => character.key)
-        : []
-    ).toEqual([alt, root]);
-    expect(repositories.snapshots.getCurrent).toHaveBeenCalledWith(alt);
-    expect(
-      repositories.snapshots.getCurrentDeclaringCharacter
-    ).toHaveBeenCalledWith(alt);
-  });
-
-  it("keeps a provisional view provisional while evidence gathers", async () => {
-    // Break caught: the evidence-gathering note replaced the dossier-level
-    // research, so the page lost its signal to research the character itself.
-    const snapshot = storedSnapshot();
-    snapshot.characters[1] = { ...snapshot.characters[1]!, source: "claimed" };
-    const { dossiers } = fixture({
-      snapshot: null,
-      containingSnapshot: snapshot,
-      gatheringCharacter: alt
-    });
-
-    await expect(dossiers.read(alt)).resolves.toMatchObject({
-      kind: "ready",
-      dossier: { research: { state: "provisional" } }
-    });
-  });
-
-  it("reads manual connections for the searched character, not the borrowed root", async () => {
-    // Break caught: an exclusion is scoped to the dossier it was made in, so
-    // the borrowed root's connections and exclusions must not follow its list.
-    const snapshot = storedSnapshot();
-    snapshot.characters[1] = {
-      ...snapshot.characters[1]!,
-      source: "declared_main"
-    };
-    const { dossiers, repositories } = fixture({
-      snapshot: null,
-      containingSnapshot: snapshot
-    });
-
-    await dossiers.read(alt);
-
-    expect(repositories.manualConnections.list).toHaveBeenCalledWith(alt);
-    expect(repositories.manualConnections.list).not.toHaveBeenCalledWith(root);
-    expect(
-      repositories.manualConnections.listDiscoveredExclusions
-    ).toHaveBeenCalledWith(alt);
-  });
-
   it("does not borrow a fingerprint-derived membership", async () => {
     // Break caught: an inferred link is not strong enough to present another
     // root's whole alt list under the searched character's name.
@@ -3466,8 +3447,9 @@ describe("applicant dossier service", () => {
       dossier: {
         research: {
           state: "partial",
+          // The group read names the page's private roots (#932).
           message:
-            "Raider.IO shows no public account claim for this character, so additional linked characters may exist; this dossier is not exhaustive."
+            "Raider.IO shows no public account claim for Ryii, so additional linked characters may exist."
         }
       }
     });
@@ -3603,10 +3585,12 @@ describe("applicant dossier service", () => {
   });
 
   it("reports every evidence stream skipped by the character cap", async () => {
-    // Break caught: a cap could silently omit evidence.
+    // Break caught: a cap could silently omit evidence. The root is always
+    // a member of its own group page (#932), so it takes the first slot.
     const { dossiers, repositories, warcraftLogs } = fixture({
-      characterCap: 1,
+      characterCap: 2,
       snapshot: storedSnapshot([
+        storedSnapshot().characters[0]!,
         {
           characterId: "10000000-0000-4000-8000-000000000003",
           key: alt,
@@ -3635,14 +3619,17 @@ describe("applicant dossier service", () => {
     const result = await dossiers.read(root);
 
     expect(warcraftLogs.getFirstKillReports).not.toHaveBeenCalled();
-    expect(repositories.evidence.reserve).toHaveBeenCalledTimes(1);
+    expect(repositories.evidence.reserve).toHaveBeenCalledTimes(2);
     expect(repositories.evidence.reserve).toHaveBeenCalledWith(
       expect.objectContaining({ key: alt })
+    );
+    expect(repositories.evidence.reserve).not.toHaveBeenCalledWith(
+      expect.objectContaining({ key: third })
     );
     expect(result).toMatchObject({
       kind: "ready",
       dossier: {
-        characters: [{ displayName: "Ryalts" }],
+        characters: [{ displayName: "Ryii" }, { displayName: "Ryalts" }],
         limitations: [
           {
             source: "warcraft_logs",
@@ -5300,7 +5287,7 @@ it("passes the completed group read to the sweep admission check", async () => {
   const schedule = vi.fn().mockResolvedValue(undefined);
   Object.assign(search, { scheduleConnectedCharacterSweep: schedule });
   await dossiers.read(root);
-  expect(repositories.groupReads!.read).toHaveBeenCalledTimes(1);
+  expect(repositories.groupReads.read).toHaveBeenCalledTimes(1);
   expect(schedule).toHaveBeenCalledWith(root, undefined, group);
 });
 
@@ -5447,4 +5434,36 @@ it("dispatches a light policy already fixed by metadata reservation without a la
     expect.objectContaining({ mode: "light" })
   );
   expect(repositories.evidence.markLightRefresh).not.toHaveBeenCalled();
+});
+
+it("keeps a suppressed member out of the bot's stored reads even when the group read lists it", async () => {
+  // Break caught: the bot reads filter suppression themselves, so a group
+  // read that still listed a suppressed member (a suppression landing after
+  // its read) never reaches the bot (#932). The mocked group read knows no
+  // suppression, so only that filter can remove the alt.
+  const { dossiers, repositories } = fixture();
+  Object.assign(repositories, {
+    suppressions: {
+      isActive: vi.fn(async (key: CharacterKey) => key.name === alt.name)
+    },
+    characters: { find: vi.fn().mockResolvedValue(true) }
+  });
+  Object.assign(repositories.runs, {
+    findActiveMany: vi.fn().mockResolvedValue([])
+  });
+  Object.assign(repositories.evidence, {
+    activeRuns: vi.fn().mockResolvedValue([])
+  });
+
+  const status = await dossiers.readStatus(root);
+  const summary = await dossiers.readStored(root);
+
+  expect(
+    status.kind === "ok" ? status.evidence.map((item) => item.key.name) : []
+  ).toEqual([root.name]);
+  expect(
+    summary.kind === "not_found"
+      ? []
+      : summary.subjects.map((subject) => subject.key.name)
+  ).toEqual([root.name]);
 });

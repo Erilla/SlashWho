@@ -9,9 +9,15 @@ import { createEvidenceRepositories } from "./evidence/repository";
 import { createSmallStoreRepositories } from "./small-stores";
 import { createCharacterConnectionRepositories } from "./character-connections";
 import { createFingerprintDeliveryRepository } from "./fingerprint-delivery";
-import { createGroupReadRepository } from "./group-reads";
+import {
+  createGroupReadRepository,
+  type GroupReadRepository
+} from "./group-reads";
 
-export function createPostgresRepositories(pool: Pool): Repositories {
+/** Postgres always has the group read, which every dossier read needs (#932). */
+export function createPostgresRepositories(
+  pool: Pool
+): Repositories & { groupReads: GroupReadRepository } {
   return {
     groupReads: createGroupReadRepository(pool),
     fingerprintDeliveries: createFingerprintDeliveryRepository(pool),

@@ -147,7 +147,7 @@ export {
   auditDrift,
   auditLedger,
   auditMaintenance,
-  comparePages,
+  checkPages,
   replayCharacterGroups
 } from "./character-groups-replay";
 export type {
@@ -155,14 +155,11 @@ export type {
   ReplayFinding,
   ReplayReport
 } from "./character-groups-replay";
-export {
-  compareByLevelThenKey,
-  legacyResolveSubjects
-} from "./dossier-subjects";
+export { compareByLevelThenKey } from "./dossier-subjects";
 export type {
   DossierSubject,
   RankedSubject,
-  ResolvedSubjects,
+  LiveResolvedSubjects,
   SubjectRepositories
 } from "./dossier-subjects";
 export { queueWaitMs } from "./queue-wait";
