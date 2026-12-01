@@ -133,7 +133,6 @@ function withGroupRead(repositories: Repositories): GroupRead {
 function fixture(
   options: {
     snapshot?: StoredSnapshot | null;
-    containingSnapshot?: StoredSnapshot | null;
     characterCap?: number;
     warcraftLogsRequestCap?: number;
     providerConcurrency?: number;
@@ -230,11 +229,6 @@ function fixture(
         .fn()
         .mockResolvedValue(
           "snapshot" in options ? options.snapshot : storedSnapshot()
-        ),
-      getCurrentDeclaringCharacter: vi
-        .fn()
-        .mockResolvedValue(
-          "containingSnapshot" in options ? options.containingSnapshot : null
         ),
       create: vi.fn(),
       createAndFinishFingerprintSweep: vi.fn(),
@@ -1834,6 +1828,11 @@ describe("applicant dossier service", () => {
       RATE_LIMIT_HASH_SECRET: "r".repeat(32)
     });
     const searchRepositories = {
+      groupReads: {
+        async read() {
+          return null;
+        }
+      },
       searchReservations: {
         async reserve() {
           return {
@@ -3341,40 +3340,6 @@ describe("applicant dossier service", () => {
     await expect(dossiers.read(root)).resolves.toEqual({ kind: "not_ready" });
     expect(repositories.evidence.reserve).not.toHaveBeenCalled();
     expect(warcraftLogs.getFirstKillReports).not.toHaveBeenCalled();
-  });
-
-  it("does not borrow a fingerprint-derived membership", async () => {
-    // Break caught: an inferred link is not strong enough to present another
-    // root's whole alt list under the searched character's name.
-    const { dossiers } = fixture({
-      snapshot: null,
-      containingSnapshot: storedSnapshot()
-    });
-
-    const result = await dossiers.read(alt);
-
-    expect(result).toMatchObject({
-      kind: "ready",
-      dossier: {
-        root: alt,
-        characters: [{ key: alt, source: "submitted" }],
-        research: { state: "initial" }
-      }
-    });
-  });
-
-  it("prefers a character's own snapshot to one it is a member of", async () => {
-    const { dossiers, repositories } = fixture({
-      containingSnapshot: storedSnapshot()
-    });
-
-    await expect(dossiers.read(root)).resolves.toMatchObject({
-      kind: "ready",
-      dossier: { root, research: { state: "complete" } }
-    });
-    expect(
-      repositories.snapshots.getCurrentDeclaringCharacter
-    ).not.toHaveBeenCalled();
   });
 
   it("reads cached root-only evidence without contacting snapshot repositories", async () => {

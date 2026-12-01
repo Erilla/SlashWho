@@ -167,16 +167,6 @@ export interface SnapshotRepository {
   ): Promise<StoredSnapshot | null>;
   getCurrent(key: CharacterKey): Promise<StoredSnapshot | null>;
   /**
-   * The newest current snapshot of another root that lists this key as a
-   * Raider.IO-declared member (`claimed` or `declared_main`). Only each root's
-   * latest completed snapshot is considered, so a newer observation that drops
-   * the character retires the claim, and the source is filtered before the
-   * newest is chosen, so a newer inferred membership elsewhere cannot hide it.
-   */
-  getCurrentDeclaringCharacter?(
-    key: CharacterKey
-  ): Promise<StoredSnapshot | null>;
-  /**
    * Characters whose current snapshot stores this key as their direct declared
    * main. Only the first declared-main membership is direct (later ones are a
    * forward chain), and only the latest completed snapshot per declaring root
@@ -1664,8 +1654,6 @@ export type FingerprintAdmissionDispatch =
   | { kind: "settled" };
 
 export interface FingerprintSweepRepository {
-  /** True when a dossier visit may start a new cadence-gated sweep. */
-  isDueForVisit?(key: CharacterKey, cadenceCutoff: Date): Promise<boolean>;
   requestAdmission(input: {
     runId: string;
     key: CharacterKey;
@@ -2231,7 +2219,7 @@ export type CharacterGroupMerge = Readonly<{
 }>;
 
 export interface Repositories {
-  groupReads?: GroupReadRepository;
+  groupReads: GroupReadRepository;
   fingerprintDeliveries?: import("./fingerprint-delivery").FingerprintDeliveryRepository;
   accountAuth: AccountAuthRepository;
   accountMail: AccountMailRepository;

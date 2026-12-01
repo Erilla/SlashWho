@@ -22,6 +22,7 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 
 import { createDiscoveryJobHandler } from "./discovery-job-handler";
+import { groupReadFromMocks } from "./test-support/group-read-from-mocks";
 
 const rootKey: CharacterKey = {
   region: "eu",
@@ -172,7 +173,7 @@ function createMemoryRepositories(): Repositories {
   let runSequence = 0;
   let snapshotSequence = 0;
 
-  return {
+  const base = {
     characters: {
       async ensure() {
         return "00000000-0000-4000-8000-000000000001";
@@ -671,7 +672,8 @@ function createMemoryRepositories(): Repositories {
         return 0;
       }
     }
-  };
+  } satisfies Omit<Repositories, "groupReads">;
+  return { ...base, groupReads: groupReadFromMocks(base) };
 
   function rememberCursor(
     key: CharacterKey,

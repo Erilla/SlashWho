@@ -338,10 +338,10 @@ export function createSearchService(options: {
         });
       }
 
-      const group = await repositories.groupReads?.read(key, at);
-      const current = group
-        ? group.ownSnapshot
-        : await repositories.snapshots.getCurrent(key);
+      // Null only for a key with no characters row: suppression was checked
+      // above, so there is no snapshot to fall back to.
+      const group = await repositories.groupReads.read(key, at);
+      const current = group?.ownSnapshot ?? null;
       if (
         group &&
         isFresh(
@@ -364,17 +364,6 @@ export function createSearchService(options: {
               }
             : { kind: "group_ready", key }
         );
-      }
-      if (
-        !repositories.groupReads &&
-        current &&
-        current.refreshedAt.getTime() >
-          at.getTime() - options.config.FRESHNESS_HOURS * 60 * 60 * 1_000
-      ) {
-        return limitedRead(caller, scope, {
-          kind: "character",
-          character: serializeCharacterResource(current)
-        });
       }
 
       if (await repositories.negativeCache.find(key, at)) {
@@ -461,7 +450,7 @@ export function createSearchService(options: {
             character: serializeCharacterResource(fresh)
           });
         }
-        if (await repositories.groupReads?.read(key, at))
+        if (await repositories.groupReads.read(key, at))
           return limitedRead(caller, scope, { kind: "group_ready", key });
         return limitedRead(caller, scope, {
           kind: "not_found",
@@ -615,67 +604,47 @@ export function createSearchService(options: {
       const repositories = scope
         ? measuredRepositories(options.repositories, scope)
         : options.repositories;
-      const sweeps = repositories.fingerprintSweeps;
       const at = now();
       const cadenceCutoff = new Date(
         at.getTime() -
           options.config.FINGERPRINT_SWEEP_CADENCE_HOURS * 3_600_000
       );
-      if (repositories.groupReads) {
-        const group =
-          groupRead ?? (await repositories.groupReads.read(key, at));
-        if (!group) return;
-        const facts = groupMemberFacts(group, key);
-        if (
-          !isSweepDue(
-            facts.sweepStates,
-            facts.runs,
-            cadenceCutoff,
-            MAX_CONTINUATION_NON_PROGRESS_CYCLES
-          )
+      const group = groupRead ?? (await repositories.groupReads.read(key, at));
+      if (!group) return;
+      const facts = groupMemberFacts(group, key);
+      if (
+        !isSweepDue(
+          facts.sweepStates,
+          facts.runs,
+          cadenceCutoff,
+          MAX_CONTINUATION_NON_PROGRESS_CYCLES
         )
-          return;
-        const reservation = await repositories.searchReservations.reserve({
-          key,
-          callerClass: "anonymous",
-          callerBucketHash: "fingerprint-sweep-visit",
-          limit: 1_000_000,
-          expiresAt: new Date(at.getTime() + 3_600_000),
-          at,
-          freshnessCutoff: at,
-          ignoreFreshness: true,
-          sweepDue: {
-            cadenceCutoff,
-            maxFailures: MAX_CONTINUATION_NON_PROGRESS_CYCLES
-          }
-        });
-        if (reservation.kind !== "reserved") return;
-        const queueJobId = await options.queue.enqueue({
-          runId: reservation.run.id,
-          key: reservation.run.rootKey,
-          enqueuedAt: at.toISOString()
-        });
-        await repositories.searchReservations.markEnqueued(
-          reservation.run.id,
-          queueJobId
-        );
+      )
         return;
-      }
-      if (!sweeps.isDueForVisit) return;
-      const due = await sweeps.isDueForVisit(
+      const reservation = await repositories.searchReservations.reserve({
         key,
-        new Date(
-          at.getTime() -
-            options.config.FINGERPRINT_SWEEP_CADENCE_HOURS * 60 * 60 * 1_000
-        )
-      );
-      if (!due) return;
-      const run = await repositories.runs.createOrReuse(key, "anonymous");
-      await options.queue.enqueue({
-        runId: run.id,
-        key,
+        callerClass: "anonymous",
+        callerBucketHash: "fingerprint-sweep-visit",
+        limit: 1_000_000,
+        expiresAt: new Date(at.getTime() + 3_600_000),
+        at,
+        freshnessCutoff: at,
+        ignoreFreshness: true,
+        sweepDue: {
+          cadenceCutoff,
+          maxFailures: MAX_CONTINUATION_NON_PROGRESS_CYCLES
+        }
+      });
+      if (reservation.kind !== "reserved") return;
+      const queueJobId = await options.queue.enqueue({
+        runId: reservation.run.id,
+        key: reservation.run.rootKey,
         enqueuedAt: at.toISOString()
       });
+      await repositories.searchReservations.markEnqueued(
+        reservation.run.id,
+        queueJobId
+      );
     },
 
     async cleanupExpired(at = now()) {

@@ -16,7 +16,6 @@ import type {
   EvidenceRunPhase,
   EvidenceRunProgress,
   GroupRead,
-  GroupReadRepository,
   RecentDossierSearch,
   Repositories,
   StoredCharacterMythicKill,
@@ -1510,10 +1509,8 @@ export function createApplicantDossierService(options: {
     | "runs"
     | "suppressions"
     | "characters"
-  > & {
-    /** Every dossier read resolves from the group read (#932). */
-    groupReads: GroupReadRepository;
-  };
+    | "groupReads"
+  >;
   queue: Pick<
     DiscoveryQueue,
     | "enqueueCharacterEvidence"
@@ -1573,42 +1570,18 @@ export function createApplicantDossierService(options: {
     target: CharacterKey
   ): Promise<boolean> {
     const wanted = canonicalCharacterId(target);
-    if (repositories.groupReads) {
-      if (wanted === canonicalCharacterId(root))
-        return !(await repositories.suppressions?.isActive(root, new Date()));
-      const group = await repositories.groupReads.read(root, new Date());
-      const origin = group?.graph.idOf(root);
-      return (
-        !!group &&
-        !!origin &&
-        [...groupPageMembers(origin, group.graph)].some(
-          (id) =>
-            canonicalCharacterId(group.graph.characters.get(id)!.key) === wanted
-        )
-      );
-    }
-    if (wanted === canonicalCharacterId(root)) return true;
-    const snapshot = await repositories.snapshots.getCurrent(root);
-    if (
-      snapshot?.characters.some(
-        (item) => canonicalCharacterId(item.key) === wanted
+    if (wanted === canonicalCharacterId(root))
+      return !(await repositories.suppressions?.isActive(root, new Date()));
+    const group = await repositories.groupReads.read(root, new Date());
+    const origin = group?.graph.idOf(root);
+    return (
+      !!group &&
+      !!origin &&
+      [...groupPageMembers(origin, group.graph)].some(
+        (id) =>
+          canonicalCharacterId(group.graph.characters.get(id)!.key) === wanted
       )
-    )
-      return true;
-    for (const connection of await repositories.manualConnections.list(root)) {
-      if (canonicalCharacterId(connection.key) === wanted) return true;
-      if (connection.pending) continue;
-      const discovered = await repositories.snapshots.getCurrent(
-        connection.key
-      );
-      if (
-        discovered?.characters.some(
-          (item) => canonicalCharacterId(item.key) === wanted
-        )
-      )
-        return true;
-    }
-    return false;
+    );
   }
   /**
    * The other keys of this dossier that share the target's recorded Warcraft
@@ -1622,46 +1595,14 @@ export function createApplicantDossierService(options: {
     target: CharacterKey
   ): Promise<readonly CharacterKey[]> {
     if (!repositories.evidence.warcraftLogsCharacterIds) return [];
-    if (repositories.groupReads) {
-      const group = await repositories.groupReads.read(root, new Date());
-      const originId = group?.graph.idOf(root);
-      const targetId = group?.graph.idOf(target);
-      if (!group || !originId || !targetId) return [];
-      const members = groupPageMembers(originId, group.graph);
-      return [...group.graph.sharedIdentity(targetId)]
-        .filter((id) => members.has(id) && id !== targetId && id !== originId)
-        .map((id) => group.graph.characters.get(id)!.key);
-    }
-    const snapshot = await repositories.snapshots.getCurrent(root);
-    const keys = [...(snapshot?.characters.map((item) => item.key) ?? [])];
-    for (const connection of await repositories.manualConnections.list(root)) {
-      keys.push(connection.key);
-      if (connection.pending) continue;
-      const discovered = await repositories.snapshots.getCurrent(
-        connection.key
-      );
-      keys.push(...(discovered?.characters.map((item) => item.key) ?? []));
-    }
-    const recorded = await repositories.evidence.warcraftLogsCharacterIds([
-      target,
-      ...keys
-    ]);
-    const idOf = (key: CharacterKey) =>
-      recorded.find(
-        (entry) => canonicalCharacterId(entry.key) === canonicalCharacterId(key)
-      )?.characterId;
-    const targetId = idOf(target);
-    if (targetId === undefined) return [];
-    const excludedIds = new Set([
-      canonicalCharacterId(root),
-      canonicalCharacterId(target)
-    ]);
-    return keys.filter((key) => {
-      const id = canonicalCharacterId(key);
-      if (excludedIds.has(id) || idOf(key) !== targetId) return false;
-      excludedIds.add(id);
-      return true;
-    });
+    const group = await repositories.groupReads.read(root, new Date());
+    const originId = group?.graph.idOf(root);
+    const targetId = group?.graph.idOf(target);
+    if (!group || !originId || !targetId) return [];
+    const members = groupPageMembers(originId, group.graph);
+    return [...group.graph.sharedIdentity(targetId)]
+      .filter((id) => members.has(id) && id !== targetId && id !== originId)
+      .map((id) => group.graph.characters.get(id)!.key);
   }
   async function queueHistoricAliasRecollection(
     root: CharacterKey,
@@ -2211,7 +2152,7 @@ export function createApplicantDossierService(options: {
       if (!target) return { kind: "invalid", code: "invalid_character_url" };
       const repositories = scopedRepositories(scope);
       if (repositories.manualConnections.setGroupExcluded) {
-        const group = await repositories.groupReads?.read(root, new Date());
+        const group = await repositories.groupReads.read(root, new Date());
         const targetId = group?.graph.idOf(target);
         const keys =
           targetId && group
@@ -2352,12 +2293,14 @@ export function createApplicantDossierService(options: {
         // active: the one case the web client asks for the initial scope in.
         // Without that, a direct call queued a full collection at public-read
         // limits and left no search behind (#709).
-        const group = await repositories.groupReads?.read(key, new Date());
-        const active = group
-          ? groupMemberFacts(group, key).runs.some((run) =>
-              ["queued", "running", "retrying"].includes(run.status)
-            )
-          : await repositories.runs.findActive(key);
+        // No group read means no characters row, or a suppressed one: either
+        // way nothing is collecting for this key.
+        const group = await repositories.groupReads.read(key, new Date());
+        const active =
+          !!group &&
+          groupMemberFacts(group, key).runs.some((run) =>
+            ["queued", "running", "retrying"].includes(run.status)
+          );
         if (!active) return { kind: "not_ready" };
         // Initial evidence precedes the worker's snapshot filter. Completed
         // evidence is already public dossier material; without it, one bounded

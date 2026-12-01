@@ -400,26 +400,6 @@ export function createFingerprintSweepRepositories(
 ): Pick<Repositories, "fingerprintSweeps"> {
   return {
     fingerprintSweeps: {
-      async isDueForVisit(key, cadenceCutoff) {
-        const result = await pool.query<{
-          last_published_at: Date | null;
-          resume_after: string | null;
-        }>(
-          `SELECT last_published_at, resume_after
-           FROM fingerprint_sweep_states
-           WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3`,
-          [key.region, key.realm, key.name]
-        );
-        const state = result.rows[0];
-        // No row means this character has never published a sweep.
-        if (!state) return true;
-        return (
-          state.resume_after === null &&
-          (state.last_published_at === null ||
-            state.last_published_at <= cadenceCutoff)
-        );
-      },
-
       async requestAdmission(input): Promise<FingerprintAdmission> {
         assertFingerprintAdmissionInput(input);
         return withTransaction(pool, async (client) => {
