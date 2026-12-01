@@ -9,7 +9,10 @@ import {
   isUpstreamFailure,
   nonEmptyString,
   record,
+  reportTimeout,
+  requestDeadline,
   type ThrottleObserver,
+  type TimeoutObserver,
   type UpstreamFailure
 } from "@slashwho/upstream-http";
 
@@ -37,10 +40,37 @@ function failureLimitation(failure: UpstreamFailure): WarcraftLogsLimitation {
         code: failure.status === 429 ? "rate_limited" : "unavailable",
         ...(failure.retryAfterMs === undefined
           ? {}
-          : { retryAfterMs: failure.retryAfterMs })
+          : { retryAfterMs: failure.retryAfterMs }),
+        ...(failure.failureCode === undefined
+          ? {}
+          : { failureCode: failure.failureCode })
       };
   }
 }
+
+/**
+ * One GraphQL request's own deadline (#893). Measured on test across 512 runs
+ * (2026-09-30), the slowest single request per run was p99 33.0 s and at most
+ * 51.2 s, nearly all of them history scans. 60 s clears every request seen,
+ * so it ends only a hung one, which would otherwise hold the evidence queue's
+ * single slot until its 1,800 s job expiry. With the 15 s token deadline and
+ * the one auth retry, which always fetches a fresh token, a request takes at
+ * most 150 s; a gateway call stops asking after its first timeout
+ * (`stopAfterFirstTimeout`), so a hang costs a call one such request.
+ */
+export const WARCRAFT_LOGS_REQUEST_DEADLINE_MS = 60_000;
+
+const timeoutLimitation: WarcraftLogsLimitation = {
+  kind: "limitation",
+  code: "unavailable",
+  failureCode: "timeout"
+};
+
+const authLimitation: WarcraftLogsLimitation = {
+  kind: "limitation",
+  code: "unavailable",
+  failureCode: "auth"
+};
 
 // Only 403 speaks for the thing asked about. A 401 is our token being
 // refused, which says nothing about the character, and reads as
@@ -144,9 +174,18 @@ export function createTransport(
     clientSecret: string;
     baseUrl?: URL;
     onThrottle?: ThrottleObserver;
+    /** Defaults to {@link WARCRAFT_LOGS_REQUEST_DEADLINE_MS}. */
+    requestDeadlineMs?: number;
+    /** Called for each request its own deadline ended, token included. */
+    onTimeout?: TimeoutObserver;
   }>
 ): WarcraftLogsTransport {
   const baseUrl = options.baseUrl;
+  const deadlineMs =
+    options.requestDeadlineMs ?? WARCRAFT_LOGS_REQUEST_DEADLINE_MS;
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) {
+    throw new Error("invalid_request_deadline");
+  }
   const tokens = createClientCredentialsTokenSource({
     provider: "warcraftlogs",
     fetch: options.fetch,
@@ -170,7 +209,16 @@ export function createTransport(
       return await tokens.token(signal);
     } catch (error) {
       if (!isUpstreamFailure(error)) throw error;
-      return failureLimitation(error);
+      const limitation = failureLimitation(error);
+      if (limitation.failureCode === "timeout") {
+        reportTimeout(options.onTimeout);
+        return limitation;
+      }
+      // The endpoint refusing our credentials, as against failing.
+      return error.kind === "transient" &&
+        (error.status === 400 || error.status === 401 || error.status === 403)
+        ? authLimitation
+        : limitation;
     }
   }
 
@@ -190,9 +238,7 @@ export function createTransport(
     const first = await graphqlOnce(query, variables, signal);
     if (first !== "auth_rejected") return first;
     const second = await graphqlOnce(query, variables, signal);
-    return second === "auth_rejected"
-      ? { kind: "limitation", code: "unavailable" }
-      : second;
+    return second === "auth_rejected" ? authLimitation : second;
   }
 
   async function graphqlOnce(
@@ -210,35 +256,51 @@ export function createTransport(
       return "auth_rejected" as const;
     };
 
+    // Each attempt, the auth retry included, has a deadline of its own, so
+    // one request costs at most two of them, plus a token deadline each. It covers the body read, which
+    // is read once and never through a clone: in undici a collected clone
+    // cancels the unread original. A request that timed out may still have
+    // been charged by Warcraft Logs; a run's spend is read from the
+    // allowance, not counted from requests, so it stays right.
+    const deadline = requestDeadline(deadlineMs, signal);
+    const timedOut = () => {
+      reportTimeout(options.onTimeout);
+      return timeoutLimitation;
+    };
     let response: Response;
     try {
-      response = await options.fetch(graphqlUrl().toString(), {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ query, variables }),
-        signal: signal ?? null
-      });
+      response = await deadline.race(
+        options.fetch(graphqlUrl().toString(), {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/json",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ query, variables }),
+          signal: deadline.signal
+        })
+      );
     } catch {
       if (signal?.aborted) throw signal.reason;
+      if (deadline.expired()) return timedOut();
       return { kind: "limitation", code: "unavailable" };
     }
 
     signal?.throwIfAborted();
     if (response.status === 401) return rejected();
     if (!response.ok) return responseLimitation(response, options.onThrottle);
+    let body: unknown;
     try {
-      const body: unknown = await response.json();
-      signal?.throwIfAborted();
-      if (graphQlAuthRejected(body)) return rejected();
-      return graphQlErrorLimitation(body) ?? { kind: "success", value: body };
+      body = await deadline.race(response.json());
     } catch {
       if (signal?.aborted) throw signal.reason;
+      if (deadline.expired()) return timedOut();
       return { kind: "limitation", code: "schema_drift" };
     }
+    signal?.throwIfAborted();
+    if (graphQlAuthRejected(body)) return rejected();
+    return graphQlErrorLimitation(body) ?? { kind: "success", value: body };
   }
 
   return { graphql };

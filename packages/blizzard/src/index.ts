@@ -1,4 +1,4 @@
-export { createBlizzardClient } from "./client";
+export { BLIZZARD_REQUEST_DEADLINE_MS, createBlizzardClient } from "./client";
 export type { CreateBlizzardClientOptions } from "./client";
 export type { RequestLimits } from "./request-limiter";
 export { createFingerprintParserPool } from "./fingerprint-parser";

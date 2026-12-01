@@ -32,10 +32,22 @@ export type WarcraftLogsLimitationCode =
   | "parse_identity_unmatched"
   | "parse_schema_drift";
 
+/**
+ * Why a request ended `unavailable`, where that is known (#893, #894). A
+ * closed set beside `code`, never a replacement for it: every consumer keeps
+ * reading `unavailable`, which retries and never stands for "nothing found".
+ *
+ * - `timeout`: the request's own deadline passed, not the caller's.
+ * - `auth`: our credentials were refused, by the token endpoint or by a
+ *   GraphQL request that a fresh token did not fix.
+ */
+export type WarcraftLogsFailureCode = "timeout" | "auth";
+
 export type WarcraftLogsLimitation = Readonly<{
   kind: "limitation";
   code: WarcraftLogsLimitationCode;
   retryAfterMs?: number;
+  failureCode?: WarcraftLogsFailureCode;
 }>;
 
 /**

@@ -1,6 +1,7 @@
 import { createBlizzardClient } from "@slashwho/blizzard";
 import { createRaiderIoClient } from "@slashwho/raiderio";
 import {
+  timeoutCounter,
   upstreamThrottleRecord,
   type DossierGatewayOverrides,
   type MeasurementScope
@@ -40,7 +41,8 @@ export function readCredentialOverrides(
       clientId: blizzardClientId,
       clientSecret: blizzardClientSecret,
       baseUrl: config.dossier.blizzardBaseUrl,
-      onThrottle: throttleReporter("blizzard")
+      onThrottle: throttleReporter("blizzard"),
+      onTimeout: timeoutCounter("blizzard")
     });
   }
 

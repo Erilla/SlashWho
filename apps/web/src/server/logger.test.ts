@@ -2,7 +2,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { DB_POOL_EXHAUSTED_FIELD, throttleFields } from "@slashwho/application";
+import {
+  DB_POOL_EXHAUSTED_FIELD,
+  throttleFields,
+  timeoutFields
+} from "@slashwho/application";
 import { createDossierGateways } from "../../../../packages/application/src/dossier-gateways";
 import { withHttpRequest } from "./http";
 import { expect, it } from "vitest";
@@ -87,12 +91,15 @@ const expectedPerformanceFields = [
   "blizzardRetryAfterMaxMs",
   "warcraftLogsThrottles",
   "warcraftLogsRetryAfterMaxMs",
+  "blizzardTimeoutCalls",
+  "warcraftLogsTimeoutCalls",
   "cacheHits",
   "cacheMisses",
   "cacheShared",
   "cacheFailures",
   "cacheCapacity",
-  "dbPoolExhausted"
+  "dbPoolExhausted",
+  "wclLookupOutcome"
 ];
 
 it("allowlists the pool exhaustion counter under the name the request scope counts", () => {
@@ -197,7 +204,8 @@ it("keeps every allowlisted performance field, with its exact value, through ser
   const stringFields = new Set([
     "provider",
     "dbMaxCallName",
-    "dbRosterMaxCallName"
+    "dbRosterMaxCallName",
+    "wclLookupOutcome"
   ]);
   const record: Record<string, unknown> = {
     event: "http_request",
@@ -362,6 +370,18 @@ it("allowlists every throttle field a web request can be charged", () => {
   // them from `http_request` records without any error (#508).
   expect(throttleFields.length).toBeGreaterThan(0);
   expect(throttleFields.filter((field) => !allowedFields.has(field))).toEqual(
+    []
+  );
+});
+
+it("allowlists every upstream timeout count a web request can be charged", () => {
+  // Break caught: like the throttle counts, these are template literals, so
+  // a missing allowlist entry would drop them without any error (#893).
+  expect(timeoutFields).toEqual([
+    "blizzardTimeoutCalls",
+    "warcraftLogsTimeoutCalls"
+  ]);
+  expect(timeoutFields.filter((field) => !allowedFields.has(field))).toEqual(
     []
   );
 });

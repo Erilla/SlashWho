@@ -34,6 +34,7 @@ vi.mock("../../../../../server/config", () => ({
   })
 }));
 
+import { WARCRAFT_LOGS_LOOKUP_DEADLINE_MS } from "../../../../../server/warcraft-logs-characters";
 import { GET } from "./route";
 
 function request(headers: Record<string, string> = {}): Request {
@@ -50,8 +51,10 @@ function context(characterId: string) {
 beforeEach(() => {
   resolve.mockClear();
   readAllowed = { allowed: true };
+  resolve.mockImplementation(async () => resolution);
   resolution = {
     kind: "character",
+    outcome: "identity",
     character: {
       characterId: 40989140,
       region: "eu",
@@ -145,17 +148,132 @@ describe("GET /api/warcraft-logs/characters/:characterId", () => {
   });
 
   it.each([
-    [{ kind: "not_found" } as const, 404, "character_not_found"],
-    [{ kind: "unavailable" } as const, 503, "upstream_unavailable"]
-  ])("maps %o to %i", async (result, status, code) => {
+    [
+      { kind: "not_found", outcome: "not_found" } as const,
+      404,
+      "character_not_found"
+    ],
+    [
+      { kind: "not_found", outcome: "private" } as const,
+      404,
+      "character_not_found"
+    ],
+    [
+      { kind: "unavailable", outcome: "auth" } as const,
+      503,
+      "upstream_unavailable"
+    ],
+    [
+      { kind: "unavailable", outcome: "timeout" } as const,
+      503,
+      "upstream_unavailable"
+    ]
+  ])("maps %o to %i, recording its outcome", async (result, status, code) => {
+    // Break caught (#894): an unavailable lookup was a bare 503, with no
+    // record of whether the token was refused, the request timed out, or
+    // Warcraft Logs changed its schema.
     resolution = result;
+    const info = vi.spyOn(webLogger, "info").mockImplementation(() => {});
+    try {
+      const response = await GET(request(), context("40989140"));
 
-    const response = await GET(request(), context("40989140"));
+      expect(response.status).toBe(status);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(safeApiErrorSchema.parse(await response.json()).error.code).toBe(
+        code
+      );
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "http_request",
+          endpoint: "warcraft_logs_character",
+          wclLookupOutcome: result.outcome
+        })
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
 
-    expect(response.status).toBe(status);
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(safeApiErrorSchema.parse(await response.json()).error.code).toBe(
-      code
+  it("records a resolved identity's outcome", async () => {
+    const info = vi.spyOn(webLogger, "info").mockImplementation(() => {});
+    try {
+      await GET(request(), context("40989140"));
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({ wclLookupOutcome: "identity" })
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("answers a lookup that outlives its deadline as timeout, never not found (#894)", async () => {
+    // Break caught: with only the browser's signal, a stalled Warcraft Logs
+    // request held the web request open with no bound.
+    // AbortSignal.timeout runs on Node's own timers, out of reach of fake
+    // timers, so the lookup's deadline is stood in for by one the test fires.
+    const lookupDeadline = new AbortController();
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        ms === WARCRAFT_LOGS_LOOKUP_DEADLINE_MS
+          ? lookupDeadline.signal
+          : realTimeout(ms)
+      );
+    const info = vi.spyOn(webLogger, "info").mockImplementation(() => {});
+    try {
+      let lookupSignal: AbortSignal | undefined;
+      resolve.mockImplementation(
+        (_id, _credentials, signal) =>
+          new Promise((_, reject) => {
+            lookupSignal = signal;
+            signal?.addEventListener("abort", () => reject(signal.reason));
+          })
+      );
+
+      const pending = GET(request(), context("40989140"));
+      await vi.waitFor(() => expect(lookupSignal).toBeDefined());
+      lookupDeadline.abort(new DOMException("Deadline", "TimeoutError"));
+      const response = await pending;
+
+      expect(lookupSignal?.aborted).toBe(true);
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(safeApiErrorSchema.parse(await response.json()).error.code).toBe(
+        "upstream_unavailable"
+      );
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "http_request",
+          status: 503,
+          wclLookupOutcome: "timeout",
+          warcraftLogsTimeoutCalls: 1
+        })
+      );
+    } finally {
+      info.mockRestore();
+      timeout.mockRestore();
+    }
+  });
+
+  it("does not answer for a visitor who has gone, nor call it a timeout", async () => {
+    const controller = new AbortController();
+    resolve.mockImplementation(
+      (_id, _credentials, signal) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+          controller.abort(new Error("visitor_gone"));
+        })
     );
+    const info = vi.spyOn(webLogger, "info").mockImplementation(() => {});
+    try {
+      const gone = new Request(request(), { signal: controller.signal });
+      await GET(gone, context("40989140"));
+      expect(info).toHaveBeenCalledWith(
+        expect.not.objectContaining({ wclLookupOutcome: "timeout" })
+      );
+    } finally {
+      info.mockRestore();
+    }
   });
 });

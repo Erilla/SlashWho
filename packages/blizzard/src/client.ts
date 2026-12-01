@@ -9,9 +9,13 @@ import {
   createClientCredentialsTokenSource,
   createUpstreamError,
   finiteNumber,
+  isUpstreamFailure,
   nonEmptyString,
   record as valueRecord,
+  reportTimeout,
+  requestDeadline,
   type ThrottleObserver,
+  type TimeoutObserver,
   type UpstreamError,
   type UpstreamFailure
 } from "@slashwho/upstream-http";
@@ -49,7 +53,24 @@ export type CreateBlizzardClientOptions = Readonly<{
    * 1.9 MB parse does not queue behind everything else on its main thread.
    */
   fingerprintParser?: FingerprintParser;
+  /**
+   * How long one API read may take, from the request leaving to its body
+   * being read (#893). Defaults to {@link BLIZZARD_REQUEST_DEADLINE_MS}. Time
+   * queued for a limiter slot is not part of it.
+   */
+  requestDeadlineMs?: number;
+  /** Called for each read its own deadline ended, to be counted. */
+  onTimeout?: TimeoutObserver;
 }>;
+
+/**
+ * One Blizzard API read's own deadline (#893). The issue proposed 15 s, the
+ * figure the web already gives a whole dossier read: Blizzard answers in
+ * about 100 ms, so 15 s is far outside a normal read and only ever ends a
+ * hung one, which would otherwise hold the evidence queue's single slot
+ * until its 1,800 s job expiry.
+ */
+export const BLIZZARD_REQUEST_DEADLINE_MS = 15_000;
 
 type CachedPlayableClassNames = Readonly<{
   names: ReadonlyMap<number, string>;
@@ -179,6 +200,11 @@ function blizzardSlug(value: string): string {
 export function createBlizzardClient(
   options: CreateBlizzardClientOptions
 ): BlizzardGateway {
+  const deadlineMs = options.requestDeadlineMs ?? BLIZZARD_REQUEST_DEADLINE_MS;
+  // Checked here rather than on the first read.
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) {
+    throw new Error("invalid_request_deadline");
+  }
   const tokens = createClientCredentialsTokenSource({
     provider: "blizzard",
     fetch: options.fetch,
@@ -203,7 +229,7 @@ export function createBlizzardClient(
     waitForSlot?: BlizzardSlotWait,
     readBody: BodyReader = readJson
   ): Promise<T> {
-    const token = await tokens.token(signal);
+    const token = await accessToken(signal);
     await onProfileRequest?.();
     signal?.throwIfAborted();
     if (!limiter) return send(url, token, normalize, signal, readBody);
@@ -218,6 +244,23 @@ export function createBlizzardClient(
     }
   }
 
+  // A token request its own deadline ended is counted as a timeout, as the
+  // Warcraft Logs transport counts its own, then thrown as it always was.
+  async function accessToken(signal?: AbortSignal): Promise<string> {
+    try {
+      return await tokens.token(signal);
+    } catch (error) {
+      if (
+        isUpstreamFailure(error) &&
+        error.kind === "transient" &&
+        error.failureCode === "timeout"
+      ) {
+        reportTimeout(options.onTimeout);
+      }
+      throw error;
+    }
+  }
+
   async function send<T>(
     url: URL,
     token: string,
@@ -226,17 +269,29 @@ export function createBlizzardClient(
     readBody: BodyReader
   ): Promise<T> {
     signal?.throwIfAborted();
+    // Started once the slot is held, so queue wait is never charged to it,
+    // and covering the body read, which is where a large body stalls. The
+    // body is read once, never through a clone: in undici a collected clone
+    // cancels the unread original.
+    const deadline = requestDeadline(deadlineMs, signal);
+    const timedOut = () => {
+      reportTimeout(options.onTimeout);
+      return createBlizzardError({ kind: "transient", failureCode: "timeout" });
+    };
     let response: Response;
     try {
-      response = await options.fetch(url.toString(), {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json"
-        },
-        signal: signal ?? null
-      });
+      response = await deadline.race(
+        options.fetch(url.toString(), {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/json"
+          },
+          signal: deadline.signal
+        })
+      );
     } catch {
       if (signal?.aborted) throw signal.reason;
+      if (deadline.expired()) throw timedOut();
       throw createBlizzardError({ kind: "transient" });
     }
 
@@ -244,15 +299,18 @@ export function createBlizzardClient(
     if (!response.ok)
       throw createBlizzardError(responseFailure(response, options.onThrottle));
 
+    let normalized: T | null;
     try {
-      const normalized = normalize(await readBody(response));
-      signal?.throwIfAborted();
-      if (normalized === null) throw new Error("invalid_response");
-      return normalized;
+      normalized = normalize(await deadline.race(readBody(response)));
     } catch {
       if (signal?.aborted) throw signal.reason;
+      if (deadline.expired()) throw timedOut();
       throw createBlizzardError({ kind: "schema_drift" });
     }
+    signal?.throwIfAborted();
+    if (normalized === null)
+      throw createBlizzardError({ kind: "schema_drift" });
+    return normalized;
   }
 
   function profileUrl(key: CharacterKey): URL {

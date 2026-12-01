@@ -49,6 +49,43 @@ export type ClientContext = Readonly<{
 }>;
 
 /**
+ * What a request answers once an earlier request in the same gateway call
+ * timed out (#937 review). The same limitation the timeout itself gave, so
+ * every loop reads it as it would a real one: `unavailable`, which leaves the
+ * run partial and retried. One constant, so `observedRequest` can tell it was
+ * never issued and leave it out of the request counts.
+ */
+export const skippedAfterTimeout: WarcraftLogsLimitation = Object.freeze({
+  kind: "limitation",
+  code: "unavailable",
+  failureCode: "timeout"
+});
+
+/**
+ * One gateway call's view of the transport, which stops asking once a
+ * request has hit its deadline. Each request has its own deadline, but the
+ * tier search and attendance recovery carry on past a report they could not
+ * read, so with Warcraft Logs hanging a call would spend a full deadline on
+ * every report up to its cap: 60 reports at 60 s is past the evidence job's
+ * 1,800 s expiry. After the first timeout, the rest of the call answers at
+ * once as that timeout. The caches stay shared with the client.
+ */
+export function stopAfterFirstTimeout(ctx: ClientContext): ClientContext {
+  let timedOut = false;
+  return {
+    ...ctx,
+    async graphql(query, variables, signal) {
+      if (timedOut) return skippedAfterTimeout;
+      const result = await ctx.graphql(query, variables, signal);
+      if (result.kind === "limitation" && result.failureCode === "timeout") {
+        timedOut = true;
+      }
+      return result;
+    }
+  };
+}
+
+/**
  * Issues one request and reports it to `onRequest`. Counted per call rather
  * than inside the transport so the observer stays scoped to one run: the
  * client is a process-wide singleton, so a construction-level observer could
@@ -64,6 +101,8 @@ export async function observedRequest<T extends GraphqlResult>(
 ): Promise<T> {
   const startedAt = monotonic();
   const result = await issue();
+  // Never sent, so neither issued nor paid for.
+  if (result === skippedAfterTimeout) return result;
   const durationMs = Math.max(0, Math.round(monotonic() - startedAt));
   try {
     onRequest?.({

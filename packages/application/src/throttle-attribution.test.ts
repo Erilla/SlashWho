@@ -4,8 +4,11 @@ import { createMeasurementScope, type MeasurementScope } from "./measurement";
 import {
   attributeThrottlesTo,
   bindThrottleScope,
+  recordUpstreamTimeout,
   throttleFields,
   throttleReporter,
+  timeoutCounter,
+  timeoutFields,
   upstreamThrottleRecord,
   type ThrottleUnit
 } from "./throttle-attribution";
@@ -139,6 +142,45 @@ describe("throttle attribution", () => {
 
     expect(Object.keys(scope.totals()).sort()).toEqual(
       [...throttleFields].sort()
+    );
+  });
+});
+
+describe("upstream timeout counts (#893)", () => {
+  it("counts each provider's timeouts on the enclosing unit, and only there", async () => {
+    // Break caught: the clients are process-wide singletons, so a count kept
+    // on the client would mix every request's timeouts together.
+    const mine = createMeasurementScope(() => 0);
+    const theirs = createMeasurementScope(() => 0);
+
+    await Promise.all([
+      asUnit({ correlationId: "mine" }, mine, async () => {
+        timeoutCounter("blizzard")();
+        recordUpstreamTimeout("warcraftlogs");
+        recordUpstreamTimeout("warcraftlogs");
+      }),
+      asUnit({ correlationId: "theirs" }, theirs, async () => {
+        timeoutCounter("warcraftlogs")();
+      })
+    ]);
+
+    expect(mine.totals()).toEqual({
+      blizzardTimeoutCalls: 1,
+      warcraftLogsTimeoutCalls: 2
+    });
+    expect(theirs.totals()).toEqual({ warcraftLogsTimeoutCalls: 1 });
+    expect(() => recordUpstreamTimeout("blizzard")).not.toThrow();
+  });
+
+  it("lists every field it can write", async () => {
+    const scope = createMeasurementScope(() => 0);
+    await asUnit({ runId: "run" }, scope, async () => {
+      recordUpstreamTimeout("blizzard");
+      recordUpstreamTimeout("warcraftlogs");
+    });
+
+    expect(Object.keys(scope.totals()).sort()).toEqual(
+      [...timeoutFields].sort()
     );
   });
 });

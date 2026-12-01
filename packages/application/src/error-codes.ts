@@ -162,6 +162,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "invalid_raid_catalogue",
   "invalid_raider_io_timeout_ms",
   "invalid_rankings_failure_code",
+  "invalid_request_deadline",
   "invalid_response",
   "invalid_roster_profile_answer",
   "invalid_roster_profile_locator",

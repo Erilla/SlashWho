@@ -99,6 +99,35 @@ export function recordThrottle(
 }
 
 /**
+ * The providers whose clients enforce a per-request deadline (#893). Raider.IO
+ * has its own timeout and its own failure counts.
+ */
+export type TimedOutProvider = Exclude<ThrottledProvider, "raiderio">;
+
+/**
+ * Every field `recordUpstreamTimeout` can add to a scope. Named `...Calls` so
+ * the worker logger's measurement pattern keeps them; exported so the web
+ * logger's allowlist is checked against it rather than against a copy.
+ */
+export const timeoutFields: readonly string[] = (
+  ["blizzard", "warcraftlogs"] as const satisfies readonly TimedOutProvider[]
+).map((provider) => `${fieldPrefix[provider]}TimeoutCalls`);
+
+/**
+ * Counts one request its own deadline ended on the enclosing unit's scope.
+ * Counts only: no line of its own, since the unit's record already carries
+ * the total. A no-op outside any unit.
+ */
+export function recordUpstreamTimeout(provider: TimedOutProvider): void {
+  slots.getStore()?.scope?.increment(`${fieldPrefix[provider]}TimeoutCalls`);
+}
+
+/** An upstream client's `onTimeout` callback for `provider`. */
+export function timeoutCounter(provider: TimedOutProvider): () => void {
+  return () => recordUpstreamTimeout(provider);
+}
+
+/**
  * The request-record field counting checkouts that timed out because every
  * database client was in use. Exported so the web logger's allowlist is
  * checked against it rather than against a copy.

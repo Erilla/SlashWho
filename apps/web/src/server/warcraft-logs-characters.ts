@@ -1,12 +1,47 @@
 import type { WarcraftLogsCharacterResolution } from "@slashwho/contracts";
-import type { WarcraftLogsGateway } from "@slashwho/warcraftlogs";
+import type {
+  WarcraftLogsGateway,
+  WarcraftLogsLimitation
+} from "@slashwho/warcraftlogs";
 
 import type { WarcraftLogsCredentials } from "./config";
 
+/**
+ * How long one character-ID lookup may take, token exchange included (#894).
+ * The same bound the dossier read gives each provider call: the visitor is
+ * waiting on a form, and the lookup is one small GraphQL request.
+ */
+export const WARCRAFT_LOGS_LOOKUP_DEADLINE_MS = 15_000;
+
+/**
+ * What one lookup came to, recorded on its `http_request` as
+ * `wclLookupOutcome` (#894). A closed set: the log keeps the value, so it
+ * never carries anything from the request or the upstream body.
+ */
+export type WclLookupOutcome =
+  | "identity"
+  | "not_found"
+  | "private"
+  | "schema_drift"
+  /** Our credentials were refused, or there were none to use. */
+  | "auth"
+  | "rate_limited"
+  /** Any other failure of Warcraft Logs or the network. */
+  | "transient"
+  /** The request's own deadline, or the lookup's, passed. */
+  | "timeout";
+
 export type CharacterIdResolution =
-  | { kind: "character"; character: WarcraftLogsCharacterResolution }
-  | { kind: "not_found" }
-  | { kind: "unavailable" };
+  | {
+      kind: "character";
+      outcome: "identity";
+      character: WarcraftLogsCharacterResolution;
+    }
+  | { kind: "not_found"; outcome: "not_found" | "private" }
+  | {
+      kind: "unavailable";
+      outcome: Exclude<WclLookupOutcome, "identity" | "not_found" | "private">;
+    };
 
 export type CharacterIdResolver = Readonly<{
   resolve(
@@ -54,11 +89,13 @@ export function createCharacterIdResolver(
   return {
     async resolve(characterId, visitorCredentials, signal) {
       const gateway = gatewayFor(visitorCredentials);
-      if (!gateway) return { kind: "unavailable" };
+      // No credentials at all: nothing Warcraft Logs could have accepted.
+      if (!gateway) return { kind: "unavailable", outcome: "auth" };
       const result = await gateway.resolveCharacterById(characterId, signal);
       if (result.kind === "identity") {
         return {
           kind: "character",
+          outcome: "identity",
           character: {
             characterId: result.characterId,
             region: result.key.region,
@@ -68,10 +105,20 @@ export function createCharacterIdResolver(
         };
       }
       // A private profile is indistinguishable from an absent one to the
-      // visitor: neither can be researched.
+      // visitor: neither can be researched. The log still tells them apart.
       return result.code === "not_found" || result.code === "private"
-        ? { kind: "not_found" }
-        : { kind: "unavailable" };
+        ? { kind: "not_found", outcome: result.code }
+        : { kind: "unavailable", outcome: unavailableOutcome(result) };
     }
   };
+}
+
+function unavailableOutcome(
+  limitation: WarcraftLogsLimitation
+): Extract<CharacterIdResolution, { kind: "unavailable" }>["outcome"] {
+  if (limitation.failureCode !== undefined) return limitation.failureCode;
+  return limitation.code === "schema_drift" ||
+    limitation.code === "rate_limited"
+    ? limitation.code
+    : "transient";
 }
