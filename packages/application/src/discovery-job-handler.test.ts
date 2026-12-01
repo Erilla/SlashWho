@@ -1,3 +1,4 @@
+import { levelOf, recordingLogger } from "./test-support/recording-logger";
 import type {
   CreateSnapshotInput,
   DiscoveryRun,
@@ -913,11 +914,7 @@ function handlerHarness(
   const logged: Record<string, unknown>[] = [];
   const handler = handlerFor(repositories, gateway, {
     blizzardGateway,
-    logger: {
-      info(event) {
-        logged.push(event);
-      }
-    },
+    logger: recordingLogger((event) => logged.push(event)),
     enqueueFullEvidence: async (key: CharacterKey) => {
       enqueuedEvidence.push(key);
     },
@@ -1357,7 +1354,7 @@ describe("discovery job handler", () => {
     // webhook that throws must never cost the run it was announcing.
     const repositories = createMemoryRepositories();
     const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const handler = handlerFor(repositories, new MutableGateway(), {
       logger,
       discoveryRunNotifier: {
@@ -1371,10 +1368,16 @@ describe("discovery job handler", () => {
     await expect(repositories.runs.find(run.id)).resolves.toMatchObject({
       status: "complete"
     });
-    expect(logger.info).toHaveBeenCalledWith({
+    // A failure the run carried on from: warn, with the cause (#869, #870).
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "discovery_run_announcement_failed",
-      runId: run.id
+      runId: run.id,
+      errorName: "Error",
+      errorCode: null
     });
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.objectContaining({ event: "discovery_run_announcement_failed" })
+    );
   });
 
   it("defers an eligible run to private FIFO admission without consuming a delivery retry", async () => {
@@ -1875,11 +1878,7 @@ describe("discovery job handler", () => {
     const events: Record<string, unknown>[] = [];
 
     await handlerFor(repositories, new MutableGateway(), {
-      logger: {
-        info(event) {
-          events.push(event);
-        }
-      },
+      logger: recordingLogger((event) => events.push(event)),
       monotonic: () => 0
     }).execute(run.id, delivery(2));
 
@@ -1946,11 +1945,7 @@ describe("discovery job handler", () => {
     const events: Record<string, unknown>[] = [];
 
     await handlerFor(repositories, gateway, {
-      logger: {
-        info(event) {
-          events.push(event);
-        }
-      }
+      logger: recordingLogger((event) => events.push(event))
     }).execute(run.id, delivery());
 
     expect(recordGuildReadsDropped).toHaveBeenCalledExactlyOnceWith(run.id, 1);
@@ -1977,11 +1972,7 @@ describe("discovery job handler", () => {
     const events: Record<string, unknown>[] = [];
 
     await handlerFor(repositories, new MutableGateway(), {
-      logger: {
-        info(event) {
-          events.push(event);
-        }
-      }
+      logger: recordingLogger((event) => events.push(event))
     }).execute(run.id, delivery());
 
     expect(recordGuildReadsDropped).not.toHaveBeenCalled();
@@ -2040,11 +2031,7 @@ describe("discovery job handler", () => {
       };
 
       await handlerFor(repositories, gateway, {
-        logger: {
-          info(record) {
-            records.push(record);
-          }
-        },
+        logger: recordingLogger((record) => records.push(record)),
         monotonic: () => tick
       }).execute(run.id, delivery());
 
@@ -2108,11 +2095,7 @@ describe("discovery job handler", () => {
 
     await handlerFor(repositories, new MutableGateway(), {
       blizzardGateway,
-      logger: {
-        info(record) {
-          records.push(record);
-        }
-      },
+      logger: recordingLogger((record) => records.push(record)),
       monotonic: () => tick++
     }).execute(run.id, delivery());
 
@@ -2189,11 +2172,7 @@ describe("discovery job handler", () => {
           minimumIdenticalPercent: 20,
           readConcurrency: 6
         },
-        logger: {
-          info(record) {
-            records.push(record);
-          }
-        },
+        logger: recordingLogger((record) => records.push(record)),
         monotonic: () => Date.now()
       }).execute(run.id, delivery());
       await vi.advanceTimersByTimeAsync(10_000);
@@ -2239,11 +2218,7 @@ describe("discovery job handler", () => {
     const events: Record<string, unknown>[] = [];
 
     await handlerFor(repositories, gateway, {
-      logger: {
-        info(event) {
-          events.push(event);
-        }
-      },
+      logger: recordingLogger((event) => events.push(event)),
       monotonic: () => 0
     }).execute(run.id, delivery());
 
@@ -2301,11 +2276,7 @@ describe("discovery job handler", () => {
       requestCap: 12,
       now: () => startedAt,
       monotonic: () => 0,
-      logger: {
-        info(record) {
-          records.push(record);
-        }
-      }
+      logger: recordingLogger((record) => records.push(record))
     });
 
     await handler.execute(run.id, {
@@ -2337,11 +2308,7 @@ describe("discovery job handler", () => {
       repositories,
       gateway: new MutableGateway(),
       requestCap: 12,
-      logger: {
-        info(record) {
-          records.push(record);
-        }
-      }
+      logger: recordingLogger((record) => records.push(record))
     });
 
     await handler.execute(run.id, delivery());
@@ -2717,6 +2684,55 @@ describe("discovery job handler", () => {
       attempt: 5,
       errorCode: "search_failed"
     });
+  });
+
+  it("names an unexpected error on the run record, at warn, never its message (#869, #870)", async () => {
+    // Break caught: the unexpected_error path logged the outcome and nothing
+    // else, at info, so the cause survived only in pg-boss's job output.
+    const logs = async (thrown: Error) => {
+      const repositories = createMemoryRepositories();
+      const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+      repositories.snapshots.create = async () => {
+        throw thrown;
+      };
+      const events: Record<string, unknown>[] = [];
+      await handlerFor(repositories, new MutableGateway(), {
+        logger: recordingLogger((event) => events.push(event))
+      })
+        .execute(run.id, delivery(5))
+        .catch(() => undefined);
+      return events.filter((event) => event.event === "discovery_run");
+    };
+
+    const coded = await logs(new Error("discovery_run_not_found"));
+    expect(coded).toEqual([
+      expect.objectContaining({
+        outcome: "search_failed",
+        errorName: "Error",
+        errorCode: "discovery_run_not_found"
+      })
+    ]);
+    expect(coded.map(levelOf)).toEqual(["warn"]);
+
+    const leaky = await logs(
+      new TypeError("Fakename#1234 https://raider.io/characters/eu/x/y")
+    );
+    expect(leaky).toEqual([
+      expect.objectContaining({ errorName: "TypeError", errorCode: null })
+    ]);
+    expect(JSON.stringify(leaky)).not.toMatch(/Fakename|raider\.io/);
+  });
+
+  it("writes a routine discovery run at info, with no error fields", async () => {
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const events: Record<string, unknown>[] = [];
+    await handlerFor(repositories, new MutableGateway(), {
+      logger: recordingLogger((event) => events.push(event))
+    }).execute(run.id, delivery());
+    const runs = events.filter((event) => event.event === "discovery_run");
+    expect(runs.map(levelOf)).toEqual(["info"]);
+    expect(runs[0]).not.toHaveProperty("errorName");
   });
 
   it("does not persist any outcome after delivery cancellation", async () => {
@@ -3546,11 +3562,13 @@ describe("observation writes after publication", () => {
     const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
     await handlerFor(repositories, new MutableGateway(), {
       logger: {
-        info(value) {
+        info() {},
+        warn(value) {
           if (value.event === "character_groups_write_failed") {
             throw new Error("log sink down");
           }
-        }
+        },
+        error() {}
       }
     }).execute(run.id, delivery());
     await expect(
@@ -3659,7 +3677,7 @@ describe("observation writes after publication", () => {
     };
     const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
     await handlerFor(repositories, new MutableGateway(), {
-      logger: { info: (value) => logged.push(value) }
+      logger: recordingLogger((value) => logged.push(value))
     }).execute(run.id, delivery());
     // A lost write restarts the replay's three days; the stage says so.
     expect(
@@ -3670,9 +3688,15 @@ describe("observation writes after publication", () => {
       {
         event: "character_groups_write_failed",
         stage: "write",
-        errorName: "Error"
+        errorName: "Error",
+        errorCode: null
       }
     ]);
+    expect(
+      logged
+        .filter((record) => record.event === "character_groups_write_failed")
+        .map(levelOf)
+    ).toEqual(["warn"]);
     await expect(
       repositories.snapshots.getCurrent(rootKey)
     ).resolves.toMatchObject({ state: "complete" });
@@ -3692,7 +3716,7 @@ describe("observation writes after publication", () => {
     };
     const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
     await handlerFor(repositories, new MutableGateway(), {
-      logger: { info: (value) => logged.push(value) }
+      logger: recordingLogger((value) => logged.push(value))
     }).execute(run.id, delivery());
     expect(connections.writes).toHaveLength(1);
     expect(
@@ -3703,7 +3727,8 @@ describe("observation writes after publication", () => {
       {
         event: "character_groups_write_failed",
         stage: "recompute",
-        errorName: "Error"
+        errorName: "Error",
+        errorCode: null
       }
     ]);
     await expect(
@@ -3727,7 +3752,7 @@ describe("observation writes after publication", () => {
     };
     const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
     await handlerFor(repositories, new MutableGateway(), {
-      logger: { info: (value) => logged.push(value) }
+      logger: recordingLogger((value) => logged.push(value))
     }).execute(run.id, delivery());
 
     const recomputeRepositories = createMemoryRepositories();
@@ -3742,7 +3767,7 @@ describe("observation writes after publication", () => {
       "anonymous"
     );
     await handlerFor(recomputeRepositories, new MutableGateway(), {
-      logger: { info: (value) => logged.push(value) }
+      logger: recordingLogger((value) => logged.push(value))
     }).execute(recomputeRun.id, delivery());
 
     const failures = logged.filter(
@@ -3752,7 +3777,8 @@ describe("observation writes after publication", () => {
       {
         event: "character_groups_write_failed",
         stage: "write",
-        errorName: "error",
+        // `errorFields` names pg's lower-case `error` by its class.
+        errorName: "Error",
         errorCode: "55P03"
       },
       {
@@ -3763,6 +3789,7 @@ describe("observation writes after publication", () => {
       }
     ]);
     expect(JSON.stringify(failures)).not.toContain("canceling");
+    expect(failures.map(levelOf)).toEqual(["warn", "warn"]);
   });
 
   it("logs character_groups_merged, with counts only, when the recompute merged groups", async () => {
@@ -3779,7 +3806,7 @@ describe("observation writes after publication", () => {
       };
       const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
       await handlerFor(repositories, new MutableGateway(), {
-        logger: { info: (value) => logged.push(value) }
+        logger: recordingLogger((value) => logged.push(value))
       }).execute(run.id, delivery());
       return logged.filter(
         (record) => record.event === "character_groups_merged"

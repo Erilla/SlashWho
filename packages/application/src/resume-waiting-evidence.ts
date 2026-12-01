@@ -2,6 +2,7 @@ import type { EvidenceRunOrigin } from "@slashwho/database";
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type { CharacterKey } from "@slashwho/domain";
 import { fullEvidencePhasePlan } from "./evidence-phase-ledger";
+import { logFailure, type StructuredLogger } from "./log-levels";
 
 /** The part of the evidence repository a resume sweep needs. */
 export type ResumableEvidenceStore = {
@@ -30,7 +31,7 @@ export type ResumeWaitingEvidenceOptions = Readonly<{
   freshnessCutoff: Date;
   limit: number;
   at?: Date;
-  logger?: { info(value: Record<string, unknown>): void };
+  logger?: StructuredLogger;
 }>;
 
 /**
@@ -91,10 +92,7 @@ export async function resumeWaitingEvidence(
       // batch: this sweep is the only thing driving any of them. The tick
       // still ends healthily and the character is due again on the next one,
       // because nothing about its stored run changed.
-      options.logger?.info({
-        event: "evidence_resume_failed",
-        failure: error instanceof Error ? error.name : "unknown"
-      });
+      logFailure(options.logger, { event: "evidence_resume_failed" }, error);
     }
   }
 

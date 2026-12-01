@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from "vitest";
+import { bestEffort } from "./best-effort";
+import { logFailure } from "./log-levels";
+
+// A message carrying everything a log must never hold: a BattleTag, a URL
+// with a key in its query, and a character name.
+const leakyMessage =
+  "Fakename#1234 https://raider.io/api/v1/characters/profile?name=Fakename&access_key=sk_live_secret";
+
+function recordingLogger() {
+  return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+}
+
+describe("logFailure", () => {
+  it("writes at warn with the error's class and code, never at info", () => {
+    const logger = recordingLogger();
+    logFailure(
+      logger,
+      { event: "queue_depth_failed", durationMs: 3 },
+      new Error("discovery_run_not_found")
+    );
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "queue_depth_failed",
+      durationMs: 3,
+      errorName: "Error",
+      errorCode: "discovery_run_not_found"
+    });
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("never carries the message text", () => {
+    const logger = recordingLogger();
+    logFailure(logger, { event: "x_failed" }, new TypeError(leakyMessage));
+    const written = JSON.stringify(logger.warn.mock.calls);
+    expect(written).toContain('"errorName":"TypeError"');
+    expect(written).not.toContain("Fakename");
+    expect(written).not.toContain("raider.io");
+    expect(written).not.toContain("sk_live");
+  });
+
+  it("tolerates no logger", () => {
+    expect(() =>
+      logFailure(undefined, { event: "x_failed" }, new Error())
+    ).not.toThrow();
+  });
+});
+
+describe("bestEffort", () => {
+  it("hands the error to onFailure", async () => {
+    const thrown = new Error("evidence_cache_capacity");
+    const onFailure = vi.fn();
+    await bestEffort(() => {
+      throw thrown;
+    }, onFailure);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(thrown);
+  });
+
+  it("does not call onFailure when the work succeeds", async () => {
+    const onFailure = vi.fn();
+    await bestEffort(async () => undefined, onFailure);
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+});

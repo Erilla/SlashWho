@@ -2,6 +2,7 @@ import type { CharacterKey } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import { resumeWaitingEvidence } from "./resume-waiting-evidence";
+import { levelOf, recordingLogger } from "./test-support/recording-logger";
 
 const ryii = { region: "eu", realm: "silvermoon", name: "ryii" } as const;
 const riln = { region: "eu", realm: "silvermoon", name: "riln" } as const;
@@ -139,6 +140,37 @@ describe("resumeWaitingEvidence", () => {
 
     expect(resumed).toBe(1);
     expect(queue.enqueueCharacterEvidence).toHaveBeenCalledTimes(2);
+  });
+
+  it("logs a failed enqueue at warn with its class and code, never its message (#869, #870)", async () => {
+    // Break caught: the record was written at info and named only
+    // `error.name`, which is "Error" for every repository throw.
+    const evidence = evidenceFor([ryii, riln]);
+    const queue = queueFor();
+    queue.enqueueCharacterEvidence
+      .mockRejectedValueOnce(new Error("character_evidence_enqueue_not_created"))
+      .mockRejectedValueOnce(
+        new TypeError("Fakename#1234 https://raider.io/characters/eu/x/y")
+      );
+    const records: Array<Record<string, unknown>> = [];
+
+    await resumeWaitingEvidence(evidence, queue, {
+      freshnessCutoff,
+      limit: 25,
+      at,
+      logger: recordingLogger((record) => records.push(record))
+    });
+
+    expect(records).toEqual([
+      {
+        event: "evidence_resume_failed",
+        errorName: "Error",
+        errorCode: "character_evidence_enqueue_not_created"
+      },
+      { event: "evidence_resume_failed", errorName: "TypeError", errorCode: null }
+    ]);
+    expect(records.map(levelOf)).toEqual(["warn", "warn"]);
+    expect(JSON.stringify(records)).not.toMatch(/Fakename|raider\.io/);
   });
 
   it("does nothing at all when nothing is due", async () => {
