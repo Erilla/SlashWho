@@ -5,6 +5,7 @@ import {
   createSearchService,
   recordDatabasePoolExhaustion,
   throttleReporter,
+  timeoutCounter,
   type ApplicantDossierService,
   type ApplicationConfig,
   type BotDossierService,
@@ -120,6 +121,7 @@ export type WebContainerDependencies = Readonly<{
     clientSecret: string;
     baseUrl?: string | undefined;
     onThrottle?(event: { retryAfterMs: number | undefined }): void;
+    onTimeout?(): void;
     requestLimits?: RequestLimits;
   }): BlizzardGateway;
   /** Defaults to the real client; only character-ID resolution uses it. */
@@ -129,6 +131,7 @@ export type WebContainerDependencies = Readonly<{
     clientSecret: string;
     baseUrl?: string;
     onThrottle?(event: { retryAfterMs: number | undefined }): void;
+    onTimeout?(): void;
   }): Pick<WarcraftLogsGateway, "resolveCharacterById">;
   createApplicantDossierService(options: {
     repositories: Pick<
@@ -234,6 +237,7 @@ export async function createWebContainer(
         clientSecret: config.dossier.blizzardClientSecret,
         baseUrl: config.dossier.blizzardBaseUrl,
         onThrottle: throttleReporter(webLogger, "blizzard"),
+        onTimeout: timeoutCounter("blizzard"),
         requestLimits: BLIZZARD_WEB_REQUEST_LIMITS
       }),
       raiderio,
@@ -258,7 +262,8 @@ export async function createWebContainer(
         createWarcraftLogsGateway({
           fetch: globalThis.fetch,
           ...credentials,
-          onThrottle: throttleReporter(webLogger, "warcraftlogs")
+          onThrottle: throttleReporter(webLogger, "warcraftlogs"),
+          onTimeout: timeoutCounter("warcraftlogs")
         })
     });
     return {

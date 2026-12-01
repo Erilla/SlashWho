@@ -137,11 +137,18 @@ export {
   DB_POOL_EXHAUSTED_FIELD,
   databasePoolExhaustions,
   recordDatabasePoolExhaustion,
+  recordUpstreamTimeout,
   throttleFields,
   throttleReporter,
+  timeoutCounter,
+  timeoutFields,
   upstreamThrottleRecord
 } from "./throttle-attribution";
-export type { ThrottledProvider, ThrottleUnit } from "./throttle-attribution";
+export type {
+  ThrottledProvider,
+  ThrottleUnit,
+  TimedOutProvider
+} from "./throttle-attribution";
 export { measuredRepositories } from "./measured-repositories";
 export {
   auditDrift,

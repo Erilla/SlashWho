@@ -87,6 +87,10 @@ const allowlist = new Set([
   "blizzardRetryAfterMaxMs",
   "warcraftLogsThrottles",
   "warcraftLogsRetryAfterMaxMs",
+  // Requests their own deadline ended (#893). Counts; pinned to
+  // `timeoutFields` by the logger test.
+  "blizzardTimeoutCalls",
+  "warcraftLogsTimeoutCalls",
   "cacheHits",
   "cacheMisses",
   "cacheShared",

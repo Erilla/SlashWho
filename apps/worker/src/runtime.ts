@@ -10,6 +10,7 @@ import {
   resumeWaitingEvidence,
   fullEvidencePhasePlan,
   attributeThrottlesTo,
+  timeoutCounter,
   decryptCredential,
   throttleReporter,
   type DiscoveryJobHandler,
@@ -345,6 +346,7 @@ export function createFingerprintIntegration(
       clientSecret: config.blizzardClientSecret,
       baseUrl: config.blizzardBaseUrl,
       onThrottle: throttleReporter(logger, "blizzard"),
+      onTimeout: timeoutCounter("blizzard"),
       requestLimits: BLIZZARD_WORKER_REQUEST_LIMITS,
       fingerprintParser: parserPool
     }),
@@ -394,7 +396,8 @@ export function createEvidenceGateway(
     clientId: config.warcraftLogsClientId,
     clientSecret: config.warcraftLogsClientSecret,
     baseUrl: config.warcraftLogsBaseUrl,
-    onThrottle: throttleReporter(logger, "warcraftlogs")
+    onThrottle: throttleReporter(logger, "warcraftlogs"),
+    onTimeout: timeoutCounter("warcraftlogs")
   });
 }
 
@@ -651,7 +654,8 @@ function buildHandlers(
         clientId: credentials.clientId,
         clientSecret: credentials.clientSecret,
         baseUrl: config.warcraftLogsBaseUrl,
-        onThrottle: throttleReporter(logger, "warcraftlogs")
+        onThrottle: throttleReporter(logger, "warcraftlogs"),
+        onTimeout: timeoutCounter("warcraftlogs")
       }),
     decryptionKey: config.evidenceJobCredentialEncryptionKey,
     requestCap: config.evidenceRequestCap,

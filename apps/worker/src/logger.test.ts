@@ -373,6 +373,10 @@ describe("worker logger", () => {
         blizzardMinCallMs: 1,
         blizzardFastCalls: 1,
         blizzardFastCallThresholdMs: 1,
+        // Requests their own deadline ended (#893), kept by the measurement
+        // pattern rather than by name.
+        blizzardTimeoutCalls: 1,
+        warcraftLogsTimeoutCalls: 1,
         dbCallMs: 1,
         limiterWaitMs: 1,
         retryAfterMaxMs: 1,
