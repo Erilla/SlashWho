@@ -986,6 +986,56 @@ describe("applicant evidence job handler", () => {
     );
   });
 
+  it("keeps a run partial and retryable when a history request hits its deadline (#893)", async () => {
+    // Break caught: a deadline read as an empty page would end the scan as
+    // "searched, nothing found", and the complete publish would then drop the
+    // stored kill the scan never re-read. Real client, local fake fetch only.
+    const evidence = store();
+    evidence.storedKills.push({
+      raidId: "23",
+      raidName: "The Eternal Palace",
+      killedAt: "2020-01-21T20:34:49.222Z",
+      reportUrl: "https://www.warcraftlogs.com/reports/zCFtRjmLgvHxynh7"
+    });
+    const onTimeout = vi.fn();
+    const client = createWarcraftLogsClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/oauth/token") {
+          return new Response(
+            JSON.stringify({ access_token: "test-token", expires_in: 3600 })
+          );
+        }
+        // Every GraphQL request hangs: connected, but never answered.
+        return new Promise<Response>(() => undefined);
+      },
+      clientId: "test-id",
+      clientSecret: "test-secret",
+      requestDeadlineMs: 20,
+      onTimeout
+    });
+
+    await handlerFor({
+      evidence,
+      warcraftLogs: {
+        getRateLimit: openGate.getRateLimit,
+        getFirstKillReports: client.getFirstKillReports
+      },
+      now: () => new Date("2026-09-13T12:01:00.000Z")
+    }).execute(run.id);
+
+    expect(onTimeout).toHaveBeenCalled();
+    expect(evidence.published).toHaveLength(1);
+    const result = evidence.published[0]!.result;
+    expect(result.state).not.toBe("complete");
+    expect(result).toMatchObject({
+      state: "partial",
+      limitationCode: "unavailable",
+      retryAfterAt: expect.any(Date)
+    });
+    expect(result.limitationCode).not.toBe("not_found");
+  });
+
   it("collects a declared alias when the current name is not found", async () => {
     const evidence = store();
     const alias = { region: "eu", realm: "old-realm", name: "former" } as const;
