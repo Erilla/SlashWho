@@ -265,15 +265,19 @@ describe("GET /api/warcraft-logs/characters/:characterId", () => {
           controller.abort(new Error("visitor_gone"));
         })
     );
-    const info = vi.spyOn(webLogger, "info").mockImplementation(() => {});
+    // The lookup threw, so the request record is at warn (#869).
+    const warn = vi.spyOn(webLogger, "warn").mockImplementation(() => {});
     try {
       const gone = new Request(request(), { signal: controller.signal });
       await GET(gone, context("40989140"));
-      expect(info).toHaveBeenCalledWith(
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: "http_request" })
+      );
+      expect(warn).toHaveBeenCalledWith(
         expect.not.objectContaining({ wclLookupOutcome: "timeout" })
       );
     } finally {
-      info.mockRestore();
+      warn.mockRestore();
     }
   });
 });

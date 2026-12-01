@@ -228,7 +228,10 @@ describe("withHttpRequest", () => {
             })
         );
       },
-      { info: (value) => records.push(value), warn: (value) => records.push(value) },
+      {
+        info: (value) => records.push(value),
+        warn: (value) => records.push(value)
+      },
       () => now,
       timed
     );
@@ -726,7 +729,10 @@ it("logs the explicit name and registered code of a renamed constructor", async 
     async () => {
       throw error;
     },
-    { info: (record) => records.push(record), warn: (record) => records.push(record) }
+    {
+      info: (record) => records.push(record),
+      warn: (record) => records.push(record)
+    }
   );
   expect(response.status).toBe(500);
   expect(response.headers.get("cache-control")).toBe("no-store");
@@ -752,7 +758,10 @@ it("records a driver's code when response counting fails", async () => {
     "dossier",
     async () =>
       new Response(body, { headers: { "content-type": "application/json" } }),
-    { info: (record) => records.push(record), warn: (record) => records.push(record) }
+    {
+      info: (record) => records.push(record),
+      warn: (record) => records.push(record)
+    }
   );
   expect(response.status).toBe(500);
   expect(response.headers.get("cache-control")).toBe("no-store");
@@ -775,7 +784,10 @@ it("preserves the first cause if the error response also fails counting", async 
           name: "RankingLookupFailure"
         });
       },
-      { info: (record) => records.push(record), warn: (record) => records.push(record) }
+      {
+        info: (record) => records.push(record),
+        warn: (record) => records.push(record)
+      }
     );
     expect(records[0]).toMatchObject({
       errorName: "RankingLookupFailure",

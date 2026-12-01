@@ -140,6 +140,9 @@ describe("fingerprint continuation retry", () => {
     blizzardGateway: BlizzardGateway | undefined,
     outcomes: unknown[]
   ) {
+    const recordOutcome = (event: Record<string, unknown>) => {
+      if (event.event === "discovery_run") outcomes.push(event.outcome);
+    };
     return createDiscoveryJobHandler({
       repositories,
       gateway: raiderIo,
@@ -158,9 +161,10 @@ describe("fingerprint continuation retry", () => {
       enqueueFingerprintAdmission: async () => {},
       requestCap: 12,
       logger: {
-        info(event) {
-          if (event.event === "discovery_run") outcomes.push(event.outcome);
-        }
+        // A run that hit an unexpected error is written at warn (#869).
+        info: recordOutcome,
+        warn: recordOutcome,
+        error() {}
       }
     });
   }
@@ -519,6 +523,9 @@ describe("fingerprint continuation retry", () => {
     const repositories = createPostgresRepositories(postgres.pool);
     const upstream = blizzard();
     const outcomes: unknown[] = [];
+    const recordOutcome = (event: Record<string, unknown>) => {
+      if (event.event === "discovery_run") outcomes.push(event.outcome);
+    };
     let entered!: () => void;
     let release!: () => void;
     const active = new Promise<void>((resolve) => {
@@ -559,9 +566,9 @@ describe("fingerprint continuation retry", () => {
         requestCap: 12,
         baseRetryDelayMs: 1,
         logger: {
-          info(event) {
-            if (event.event === "discovery_run") outcomes.push(event.outcome);
-          }
+          info: recordOutcome,
+          warn: recordOutcome,
+          error() {}
         }
       });
       await queue.work((job, context) => work.execute(job.runId, context, job));

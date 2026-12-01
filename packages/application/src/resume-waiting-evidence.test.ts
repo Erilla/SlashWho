@@ -148,7 +148,9 @@ describe("resumeWaitingEvidence", () => {
     const evidence = evidenceFor([ryii, riln]);
     const queue = queueFor();
     queue.enqueueCharacterEvidence
-      .mockRejectedValueOnce(new Error("character_evidence_enqueue_not_created"))
+      .mockRejectedValueOnce(
+        new Error("character_evidence_enqueue_not_created")
+      )
       .mockRejectedValueOnce(
         new TypeError("Fakename#1234 https://raider.io/characters/eu/x/y")
       );
@@ -167,7 +169,11 @@ describe("resumeWaitingEvidence", () => {
         errorName: "Error",
         errorCode: "character_evidence_enqueue_not_created"
       },
-      { event: "evidence_resume_failed", errorName: "TypeError", errorCode: null }
+      {
+        event: "evidence_resume_failed",
+        errorName: "TypeError",
+        errorCode: null
+      }
     ]);
     expect(records.map(levelOf)).toEqual(["warn", "warn"]);
     expect(JSON.stringify(records)).not.toMatch(/Fakename|raider\.io/);

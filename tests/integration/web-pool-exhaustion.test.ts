@@ -132,7 +132,10 @@ describe("web dossier reads on an exhausted pool (#819)", () => {
             result.kind === "not_ready" ? 0 : result.dossier.characters.length
         });
       },
-      { info: (record) => void records.push(record) },
+      {
+        info: (record) => void records.push(record),
+        warn: (record) => void records.push(record)
+      },
       undefined,
       { wholeRead: true }
     );

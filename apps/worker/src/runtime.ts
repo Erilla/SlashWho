@@ -38,9 +38,7 @@ import {
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
-import {
-  type RaiderIoGateway as DiscoveryRaiderIoGateway
-} from "@slashwho/domain";
+import { type RaiderIoGateway as DiscoveryRaiderIoGateway } from "@slashwho/domain";
 import {
   createRaiderIoClient,
   type RaiderIoGateway as EvidenceRaiderIoGateway

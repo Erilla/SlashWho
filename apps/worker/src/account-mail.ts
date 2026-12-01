@@ -17,15 +17,22 @@ export type AccountMailConfig = {
  * refusal (with its status), the request's own timeout, the worker's stop
  * aborting it, or anything else on the way.
  */
-export type AccountMailFailure = "http_status" | "timeout" | "aborted" | "network";
+export type AccountMailFailure =
+  "http_status" | "timeout" | "aborted" | "network";
 
-/** Named so a failed tick's `errorName` separates the provider from storage. */
+/**
+ * Named so a failed tick's `errorName` separates the provider from storage.
+ * Its message is always the code; what went wrong is in `failure` and
+ * `status`, passed as an object so they are never read as an error code.
+ */
 export class AccountMailDeliveryError extends Error {
-  constructor(
-    readonly failure: AccountMailFailure,
-    readonly status: number | null = null
-  ) {
+  readonly failure: AccountMailFailure;
+  readonly status: number | null;
+
+  constructor(detail: { failure: AccountMailFailure; status?: number }) {
     super("account_mail_delivery_failed");
+    this.failure = detail.failure;
+    this.status = detail.status ?? null;
   }
 }
 
@@ -70,10 +77,13 @@ export async function sendResend(
     // Never read or log provider response bodies, including errors.
     await response.body?.cancel();
   } catch (error) {
-    throw new AccountMailDeliveryError(deliveryFailure(error));
+    throw new AccountMailDeliveryError({ failure: deliveryFailure(error) });
   }
   if (!response.ok) {
-    throw new AccountMailDeliveryError("http_status", response.status);
+    throw new AccountMailDeliveryError({
+      failure: "http_status",
+      status: response.status
+    });
   }
 }
 
