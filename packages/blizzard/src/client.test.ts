@@ -2,6 +2,7 @@ import type { CharacterKey } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import { createBlizzardClient } from "./index";
+import type { CreateBlizzardClientOptions } from "./client";
 import {
   fixtureResponse,
   readFixture,
@@ -45,9 +46,9 @@ const aGuild = { name: "A Guild", region: "eu", realm: "silvermoon" } as const;
 
 function clientFor(
   responder: (url: URL, init?: RequestInit) => Response | Promise<Response>,
-  options: {
-    onThrottle?(event: { retryAfterMs: number | undefined }): void;
-  } = {}
+  options: Partial<
+    Omit<CreateBlizzardClientOptions, "fetch" | "clientId" | "clientSecret">
+  > = {}
 ) {
   const fetchSpy = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
@@ -596,10 +597,12 @@ describe("Blizzard gateway", () => {
     expect(
       JSON.stringify(await request.catch((error: unknown) => error))
     ).not.toContain("upstream-private-body-marker");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ signal: controller.signal })
-    );
+    // The request's signal is the caller's joined with its own deadline, so
+    // the caller's abort still reaches the fetch.
+    const sent = fetchSpy.mock.calls.at(-1)?.[1]?.signal;
+    expect(sent?.aborted).toBe(false);
+    controller.abort();
+    expect(sent?.aborted).toBe(true);
   });
 
   it("classifies missing Blizzard resources without exposing their body", async () => {
@@ -675,5 +678,103 @@ describe("Blizzard gateway", () => {
       gateway.getAchievementFingerprint(unsupportedKey)
     ).rejects.toThrow("invalid_character_key");
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("Blizzard request deadline (#893)", () => {
+  const never = () => new Promise<Response>(() => undefined);
+
+  it("ends a request whose connection never completes as a transient timeout", async () => {
+    // Break caught: with only the caller's signal, a hung connect held the
+    // request, and the evidence queue's single slot, until the job expired.
+    const onTimeout = vi.fn();
+    const { gateway } = clientFor(
+      (url) => (endpointOf(url) === "token" ? fixtureResponse("token-valid") : never()),
+      { requestDeadlineMs: 20, onTimeout }
+    );
+
+    await expect(gateway.getCompletedAchievements(key)).rejects.toMatchObject({
+      name: "UpstreamError",
+      kind: "transient",
+      failureCode: "timeout"
+    });
+    expect(onTimeout).toHaveBeenCalledOnce();
+  });
+
+  it("ends a request whose body never finishes, rather than reading it as schema drift", async () => {
+    // Break caught: the deadline covered the fetch but not the body read, so
+    // a stalled 1.9 MB achievements body held the request open.
+    const onTimeout = vi.fn();
+    const { gateway } = clientFor(
+      (url) =>
+        endpointOf(url) === "token"
+          ? fixtureResponse("token-valid")
+          : new Response(new ReadableStream({ start: () => undefined }), {
+              status: 200
+            }),
+      { requestDeadlineMs: 20, onTimeout }
+    );
+
+    await expect(gateway.getAchievementFingerprint(key)).rejects.toMatchObject({
+      kind: "transient",
+      failureCode: "timeout"
+    });
+    expect(onTimeout).toHaveBeenCalledOnce();
+  });
+
+  it("does not spend the deadline on the limiter's queue, and frees the slot when it ends", async () => {
+    // Break caught: a deadline started before the slot was granted would
+    // charge queue wait to upstream; one that never released would wedge the
+    // limiter after a timeout.
+    let hang = true;
+    const { gateway } = clientFor(
+      (url) => {
+        if (endpointOf(url) === "token") return fixtureResponse("token-valid");
+        if (hang) {
+          hang = false;
+          return never();
+        }
+        return fixtureResponse("achievements-empty");
+      },
+      {
+        requestDeadlineMs: 50,
+        requestLimits: { maxConcurrent: 1, maxPerSecond: 100 }
+      }
+    );
+
+    const first = gateway.getCompletedAchievements(key);
+    // Queued behind the hung request for its whole deadline, then served.
+    const second = gateway.getCompletedAchievements({ ...key, name: "other" });
+    await expect(first).rejects.toMatchObject({ failureCode: "timeout" });
+    await expect(second).resolves.toEqual([]);
+  });
+
+  it("throws the caller's own abort, not a timeout, when the caller gives up first", async () => {
+    const controller = new AbortController();
+    const onTimeout = vi.fn();
+    const { gateway } = clientFor(
+      (url) => {
+        if (endpointOf(url) === "token") return fixtureResponse("token-valid");
+        queueMicrotask(() => controller.abort(new Error("caller_gone")));
+        return never();
+      },
+      { requestDeadlineMs: 5_000, onTimeout }
+    );
+
+    await expect(
+      gateway.getCompletedAchievements(key, controller.signal)
+    ).rejects.toThrow("caller_gone");
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it("refuses a deadline that is not a positive finite number", () => {
+    expect(() =>
+      createBlizzardClient({
+        fetch: vi.fn(),
+        clientId: "id",
+        clientSecret: "secret",
+        requestDeadlineMs: 0
+      })
+    ).toThrow("invalid_request_deadline");
   });
 });
