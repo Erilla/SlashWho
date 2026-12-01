@@ -1836,13 +1836,11 @@ export function createApplicantDossierService(options: {
         group.graph.idOf(subject.key) === undefined
           ? { ...subject, pending: true }
           : subject;
-      skipped = [];
-      for (const subject of resolved.skipped) {
-        if (!(await repositories.suppressions.isActive(subject.key, at)))
-          skipped.push(shaped(subject));
-      }
+      // Every included member, past the ceiling too: the bot's derive filter
+      // runs first and the ceiling is cut from what it keeps (#939), so a
+      // member nobody requested never costs a displayed member its slot.
       subjects = [];
-      for (const subject of resolved.selected) {
+      for (const subject of [...resolved.selected, ...resolved.skipped]) {
         if (!(await repositories.suppressions.isActive(subject.key, at)))
           subjects.push(shaped(subject));
       }
@@ -1870,20 +1868,19 @@ export function createApplicantDossierService(options: {
       }
     }
     let evidence = await readStoredEvidence(subjects, repositories, at);
-    const keys = subjects.flatMap((subject) => [
-      subject.key,
-      ...(subject.warcraftLogsAliases ?? [])
-    ]);
-    const [activeRuns, activeDiscoveryRuns] = await Promise.all([
-      repositories.evidence.activeRuns(keys),
-      repositories.runs.findActiveMany(keys)
+    const keysOf = (list: readonly DossierSubject[]) =>
+      list.flatMap((subject) => [
+        subject.key,
+        ...(subject.warcraftLogsAliases ?? [])
+      ]);
+    let [activeRuns, activeDiscoveryRuns] = await Promise.all([
+      repositories.evidence.activeRuns(keysOf(subjects)),
+      repositories.runs.findActiveMany(keysOf(subjects))
     ]);
     const activeIds = new Set(
       activeRuns.map((run) => canonicalCharacterId(run.key))
     );
     if (declared) {
-      // A member left out has no active run, so the run ids and the
-      // discovery flag below need no filtering.
       const running = new Set([
         ...activeIds,
         ...activeDiscoveryRuns.map((run) => canonicalCharacterId(run.rootKey))
@@ -1891,8 +1888,22 @@ export function createApplicantDossierService(options: {
       const shown = subjects.map((subject, index) =>
         requestedForBot(subject, evidence[index], declared, running)
       );
-      subjects = subjects.filter((_subject, index) => shown[index]);
-      evidence = evidence.filter((_item, index) => shown[index]);
+      const kept = subjects.filter((_subject, index) => shown[index]);
+      const keptEvidence = evidence.filter((_item, index) => shown[index]);
+      const ceiling = options.config.DOSSIER_CHARACTER_CEILING;
+      subjects = kept.slice(0, ceiling);
+      skipped = kept.slice(ceiling);
+      evidence = keptEvidence.slice(0, ceiling);
+      // A member left out by the filter has no active run, but one past the
+      // ceiling may: the run ids and the discovery flag speak only for the
+      // members shown, as they did when only those were read.
+      const shownIds = new Set(keysOf(subjects).map(canonicalCharacterId));
+      activeRuns = activeRuns.filter((run) =>
+        shownIds.has(canonicalCharacterId(run.key))
+      );
+      activeDiscoveryRuns = activeDiscoveryRuns.filter((run) =>
+        shownIds.has(canonicalCharacterId(run.rootKey))
+      );
     }
     const views = subjects.map((subject, index) => {
       const active = [subject.key, ...(subject.warcraftLogsAliases ?? [])].some(
