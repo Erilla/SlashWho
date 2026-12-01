@@ -1345,6 +1345,27 @@ describe("applicant dossier service", () => {
     );
   });
 
+  it("collects initial evidence for a first search, before the character has a row (#939)", async () => {
+    // Break caught: a never-seen character gets its characters row only when
+    // discovery publishes, so during its first search the group read is
+    // null. Reading that as "nothing collecting" withheld the initial dossier
+    // for every first search; the active discovery run is the answer.
+    const { dossiers, repositories } = fixture({
+      snapshot: null,
+      storedEvidence: false,
+      activeDiscoveryRun: true
+    });
+    await expect(repositories.groupReads.read(root, new Date())).resolves.toBe(
+      null
+    );
+
+    await expect(dossiers.readInitial(root)).resolves.toMatchObject({
+      kind: "ready",
+      dossier: { research: { state: "initial" } }
+    });
+    expect(repositories.runs.findActive).toHaveBeenCalledWith(root);
+  });
+
   it("shows stored initial evidence without asking after a discovery run", async () => {
     // Completed evidence is already public dossier material, so showing it
     // needs no search; the ordinary read serves it the same way.
@@ -4229,6 +4250,44 @@ describe("manually connected characters", () => {
     );
     expect(manualAltCharacter).toMatchObject({ source: "fingerprint_derived" });
     expect(manualAltCharacter?.excluded).toBeUndefined();
+  });
+
+  it("reads the bot's stored evidence at most a ceiling's worth at a time (#939)", async () => {
+    // Break caught: the bot's derive filter needs every included member's
+    // stored evidence, past the ceiling too. Read in one Promise.all, a large
+    // group fanned that many reads at once onto the bounded web pool; before
+    // #939 the ceiling capped the fan-out, and the chunked read keeps it so.
+    const { dossiers, repositories } = fixture({ characterCap: 1 });
+    Object.assign(repositories, {
+      suppressions: { isActive: vi.fn().mockResolvedValue(false) },
+      characters: { find: vi.fn().mockResolvedValue(true) }
+    });
+    Object.assign(repositories.runs, {
+      findActiveMany: vi.fn().mockResolvedValue([])
+    });
+    Object.assign(repositories.evidence, {
+      activeRuns: vi.fn().mockResolvedValue([])
+    });
+    const getCompleted = repositories.evidence.getCompleted as ReturnType<
+      typeof vi.fn
+    >;
+    const answer = getCompleted.getMockImplementation();
+    let inFlight = 0;
+    let most = 0;
+    const keys = new Set<string>();
+    getCompleted.mockImplementation(async (key: CharacterKey) => {
+      keys.add(key.name);
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return answer ? answer(key) : null;
+    });
+
+    await dossiers.readStatus(root);
+
+    expect(keys.size).toBeGreaterThan(1);
+    expect(most).toBe(1);
   });
 
   it("spends no character-cap slot on an excluded connection", async () => {

@@ -1867,7 +1867,20 @@ export function createApplicantDossierService(options: {
         });
       }
     }
-    let evidence = await readStoredEvidence(subjects, repositories, at);
+    // Read a ceiling's worth at a time. The group path reads members past the
+    // ceiling too, so the derive filter can run first (#939); unchunked, a
+    // large group would put every member's reads on the web pool at once,
+    // where the ceiling used to bound them.
+    const ceiling = options.config.DOSSIER_CHARACTER_CEILING;
+    let evidence: IdentityEvidence[] = [];
+    for (let start = 0; start < subjects.length; start += ceiling)
+      evidence.push(
+        ...(await readStoredEvidence(
+          subjects.slice(start, start + ceiling),
+          repositories,
+          at
+        ))
+      );
     const keysOf = (list: readonly DossierSubject[]) =>
       list.flatMap((subject) => [
         subject.key,
@@ -1890,7 +1903,6 @@ export function createApplicantDossierService(options: {
       );
       const kept = subjects.filter((_subject, index) => shown[index]);
       const keptEvidence = evidence.filter((_item, index) => shown[index]);
-      const ceiling = options.config.DOSSIER_CHARACTER_CEILING;
       subjects = kept.slice(0, ceiling);
       skipped = kept.slice(ceiling);
       evidence = keptEvidence.slice(0, ceiling);
@@ -2304,14 +2316,16 @@ export function createApplicantDossierService(options: {
         // active: the one case the web client asks for the initial scope in.
         // Without that, a direct call queued a full collection at public-read
         // limits and left no search behind (#709).
-        // No group read means no characters row, or a suppressed one: either
-        // way nothing is collecting for this key.
+        // A never-seen character has no characters row until its first
+        // discovery publishes, so during that first search there is no group
+        // read: the active run is read directly. This is a live path, not a
+        // fallback for stores without a group read (#939).
         const group = await repositories.groupReads.read(key, new Date());
-        const active =
-          !!group &&
-          groupMemberFacts(group, key).runs.some((run) =>
-            ["queued", "running", "retrying"].includes(run.status)
-          );
+        const active = group
+          ? groupMemberFacts(group, key).runs.some((run) =>
+              ["queued", "running", "retrying"].includes(run.status)
+            )
+          : await repositories.runs.findActive(key);
         if (!active) return { kind: "not_ready" };
         // Initial evidence precedes the worker's snapshot filter. Completed
         // evidence is already public dossier material; without it, one bounded
