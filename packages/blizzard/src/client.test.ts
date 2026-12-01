@@ -768,6 +768,33 @@ describe("Blizzard request deadline (#893)", () => {
     expect(onTimeout).not.toHaveBeenCalled();
   });
 
+  it("counts a token request its own deadline ended as a timeout (#937)", async () => {
+    // Break caught: only the API read's own timeout was counted, so
+    // blizzardTimeoutCalls undercounted against warcraftLogsTimeoutCalls,
+    // which counts its token timeouts.
+    const onTimeout = vi.fn();
+    const { gateway, fetchSpy } = clientFor(
+      (url) =>
+        endpointOf(url) === "token"
+          ? never()
+          : fixtureResponse("achievements-empty"),
+      { onTimeout }
+    );
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    // The token source's 15 s deadline, shortened for the test.
+    timeout.mockImplementation((ms) => {
+      timeout.mockRestore();
+      return AbortSignal.timeout(Math.min(ms, 20));
+    });
+
+    await expect(gateway.getCompletedAchievements(key)).rejects.toMatchObject({
+      kind: "transient",
+      failureCode: "timeout"
+    });
+    expect(onTimeout).toHaveBeenCalledOnce();
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
   it("refuses a deadline that is not a positive finite number", () => {
     expect(() =>
       createBlizzardClient({

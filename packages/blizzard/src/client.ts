@@ -9,6 +9,7 @@ import {
   createClientCredentialsTokenSource,
   createUpstreamError,
   finiteNumber,
+  isUpstreamFailure,
   nonEmptyString,
   record as valueRecord,
   reportTimeout,
@@ -228,7 +229,7 @@ export function createBlizzardClient(
     waitForSlot?: BlizzardSlotWait,
     readBody: BodyReader = readJson
   ): Promise<T> {
-    const token = await tokens.token(signal);
+    const token = await accessToken(signal);
     await onProfileRequest?.();
     signal?.throwIfAborted();
     if (!limiter) return send(url, token, normalize, signal, readBody);
@@ -240,6 +241,23 @@ export function createBlizzardClient(
       return await send(url, token, normalize, signal, readBody);
     } finally {
       release();
+    }
+  }
+
+  // A token request its own deadline ended is counted as a timeout, as the
+  // Warcraft Logs transport counts its own, then thrown as it always was.
+  async function accessToken(signal?: AbortSignal): Promise<string> {
+    try {
+      return await tokens.token(signal);
+    } catch (error) {
+      if (
+        isUpstreamFailure(error) &&
+        error.kind === "transient" &&
+        error.failureCode === "timeout"
+      ) {
+        reportTimeout(options.onTimeout);
+      }
+      throw error;
     }
   }
 
