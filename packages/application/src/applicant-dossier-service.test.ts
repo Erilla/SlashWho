@@ -416,6 +416,19 @@ function fixture(
   // Dossier reads resolve from the group read only (#932): the mocks answer
   // it with the group their snapshots and manual connections make.
   repositories.groupReads = groupReadFromMocks(repositories);
+  // The set-based read answers as getCompleted's implementation would,
+  // without counting as a hydration (#939).
+  repositories.evidence.collectedKeys = vi.fn(
+    async (keys: readonly CharacterKey[]) => {
+      const answer = vi
+        .mocked(repositories.evidence.getCompleted)
+        .getMockImplementation();
+      const found: CharacterKey[] = [];
+      for (const key of keys)
+        if ((await answer?.(key))?.run.completedAt) found.push(key);
+      return found;
+    }
+  );
   const search = {
     create: vi.fn().mockResolvedValue({
       kind: "character",
@@ -4252,11 +4265,12 @@ describe("manually connected characters", () => {
     expect(manualAltCharacter?.excluded).toBeUndefined();
   });
 
-  it("reads the bot's stored evidence at most a ceiling's worth at a time (#939)", async () => {
-    // Break caught: the bot's derive filter needs every included member's
-    // stored evidence, past the ceiling too. Read in one Promise.all, a large
-    // group fanned that many reads at once onto the bounded web pool; before
-    // #939 the ceiling capped the fan-out, and the chunked read keeps it so.
+  it("hydrates only the members the bot shows, past the ceiling too (#939)", async () => {
+    // Break caught: the bot's derive filter runs over every member, past the
+    // ceiling too. Hydrating each to read its collectedAt put a suppression
+    // check and about seven queries per member on the bounded web pool, for
+    // a whole group rather than the members shown. Past the ceiling only the
+    // set-based collectedKeys read may run.
     const { dossiers, repositories } = fixture({ characterCap: 1 });
     Object.assign(repositories, {
       suppressions: { isActive: vi.fn().mockResolvedValue(false) },
@@ -4268,26 +4282,20 @@ describe("manually connected characters", () => {
     Object.assign(repositories.evidence, {
       activeRuns: vi.fn().mockResolvedValue([])
     });
-    const getCompleted = repositories.evidence.getCompleted as ReturnType<
-      typeof vi.fn
-    >;
-    const answer = getCompleted.getMockImplementation();
-    let inFlight = 0;
-    let most = 0;
-    const keys = new Set<string>();
-    getCompleted.mockImplementation(async (key: CharacterKey) => {
-      keys.add(key.name);
-      inFlight += 1;
-      most = Math.max(most, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      inFlight -= 1;
-      return answer ? answer(key) : null;
-    });
 
-    await dossiers.readStatus(root);
+    const status = await dossiers.readStatus(root);
 
-    expect(keys.size).toBeGreaterThan(1);
-    expect(most).toBe(1);
+    if (status.kind !== "ok") throw new Error("expected a dossier");
+    const shown = status.evidence.map((item) => item.key.name);
+    expect(shown).toHaveLength(1);
+    const members = vi
+      .mocked(repositories.evidence.collectedKeys)
+      .mock.calls.flatMap(([keys]) => keys.map((key) => key.name));
+    expect(new Set(members).size).toBeGreaterThan(1);
+    const hydrated = vi
+      .mocked(repositories.evidence.getCompleted)
+      .mock.calls.map(([key]) => key.name);
+    expect([...new Set(hydrated)]).toEqual(shown);
   });
 
   it("spends no character-cap slot on an excluded connection", async () => {

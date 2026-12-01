@@ -1760,18 +1760,39 @@ export function createApplicantDossierService(options: {
    */
   function requestedForBot(
     subject: DossierSubject,
-    evidence: IdentityEvidence | undefined,
+    collected: ReadonlySet<string>,
     declared: ReadonlySet<string>,
     running: ReadonlySet<string>
   ): boolean {
     if (subject.pending === true) return true;
-    if (evidence?.collectedAt) return true;
     return [subject.key, ...(subject.warcraftLogsAliases ?? [])].some(
       (candidate) => {
         const id = canonicalCharacterId(candidate);
-        return declared.has(id) || running.has(id);
+        return collected.has(id) || declared.has(id) || running.has(id);
       }
     );
+  }
+
+  /**
+   * The ids of the subjects' keys with collected evidence: what
+   * `readStoredEvidence` would give a `collectedAt` for, without hydrating
+   * it. A suppressed alias is skipped there, so it is skipped here; each
+   * subject's own key was checked when the subjects were built.
+   */
+  async function collectedIds(
+    subjects: readonly DossierSubject[],
+    repositories: typeof options.repositories,
+    at: Date
+  ): Promise<ReadonlySet<string>> {
+    const keys: CharacterKey[] = [];
+    for (const subject of subjects) {
+      keys.push(subject.key);
+      for (const alias of subject.warcraftLogsAliases ?? [])
+        if (!(await repositories.suppressions.isActive(alias, at)))
+          keys.push(alias);
+    }
+    const collected = await repositories.evidence.collectedKeys(keys);
+    return new Set(collected.map(canonicalCharacterId));
   }
 
   async function characterHasDossier(
@@ -1867,20 +1888,6 @@ export function createApplicantDossierService(options: {
         });
       }
     }
-    // Read a ceiling's worth at a time. The group path reads members past the
-    // ceiling too, so the derive filter can run first (#939); unchunked, a
-    // large group would put every member's reads on the web pool at once,
-    // where the ceiling used to bound them.
-    const ceiling = options.config.DOSSIER_CHARACTER_CEILING;
-    let evidence: IdentityEvidence[] = [];
-    for (let start = 0; start < subjects.length; start += ceiling)
-      evidence.push(
-        ...(await readStoredEvidence(
-          subjects.slice(start, start + ceiling),
-          repositories,
-          at
-        ))
-      );
     const keysOf = (list: readonly DossierSubject[]) =>
       list.flatMap((subject) => [
         subject.key,
@@ -1898,14 +1905,17 @@ export function createApplicantDossierService(options: {
         ...activeIds,
         ...activeDiscoveryRuns.map((run) => canonicalCharacterId(run.rootKey))
       ]);
-      const shown = subjects.map((subject, index) =>
-        requestedForBot(subject, evidence[index], declared, running)
+      // The filter runs over every member, past the ceiling too (#939), but
+      // needs only whether each has collected evidence: one set-based read.
+      // Only the members shown are hydrated, so the evidence reads stay
+      // bounded by the ceiling as they were before the filter moved.
+      const collected = await collectedIds(subjects, repositories, at);
+      const kept = subjects.filter((subject) =>
+        requestedForBot(subject, collected, declared, running)
       );
-      const kept = subjects.filter((_subject, index) => shown[index]);
-      const keptEvidence = evidence.filter((_item, index) => shown[index]);
+      const ceiling = options.config.DOSSIER_CHARACTER_CEILING;
       subjects = kept.slice(0, ceiling);
       skipped = kept.slice(ceiling);
-      evidence = keptEvidence.slice(0, ceiling);
       // A member left out by the filter has no active run, but one past the
       // ceiling may: the run ids and the discovery flag speak only for the
       // members shown, as they did when only those were read.
@@ -1917,6 +1927,7 @@ export function createApplicantDossierService(options: {
         shownIds.has(canonicalCharacterId(run.rootKey))
       );
     }
+    const evidence = await readStoredEvidence(subjects, repositories, at);
     const views = subjects.map((subject, index) => {
       const active = [subject.key, ...(subject.warcraftLogsAliases ?? [])].some(
         (key) => activeIds.has(canonicalCharacterId(key))

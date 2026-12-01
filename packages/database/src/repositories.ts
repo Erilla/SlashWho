@@ -1398,6 +1398,13 @@ export interface EvidenceRepository {
     key: CharacterKey,
     measureReadStep?: EvidenceReadStepMeasurement
   ): Promise<CompletedCharacterEvidence | null>;
+  /**
+   * The keys whose completed evidence has a collection time: for each key,
+   * the same answer as `getCompleted(key)?.run.completedAt != null`, in one
+   * query and with nothing hydrated. The bot's derive filter needs only this
+   * for members past the display ceiling (#939).
+   */
+  collectedKeys(keys: readonly CharacterKey[]): Promise<CharacterKey[]>;
   /** Records a successful legacy rank fallback on the published kill itself. */
   recordHistoricRankLookup(
     killId: string,
