@@ -27,7 +27,9 @@ import {
 // Mocked so the upstream_throttle test below can assert against a plain
 // spy instead of parsing pino's serialized output; production code is
 // untouched since this only replaces the module inside this test file.
-vi.mock("./logger", () => ({ webLogger: { info: vi.fn() } }));
+vi.mock("./logger", () => ({
+  webLogger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+}));
 const { webLogger } = await import("./logger");
 
 it("bounds the web pool by the connection budget and its checkout wait", () => {
