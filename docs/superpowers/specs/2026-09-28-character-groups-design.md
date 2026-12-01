@@ -874,8 +874,10 @@ when all of these hold:
   transaction. That is not the publication path.
 - **Monitoring after ship.** The replay stays as a periodic check, and its
   `drift_pending`, `drift_stale_pending` and `maintenance_stale` rules catch a
-  recompute that stops healing. The page-comparison half stays until phase 3
-  removes `legacyResolveSubjects`.
+  recompute that stops healing. The page-comparison half went with
+  `legacyResolveSubjects` (#932). In its place the replay checks each page
+  against its own latest snapshot: `page_missing`, `snapshot_member_missing`
+  and `over_ceiling`.
 
 ### Reading a group
 
@@ -1448,16 +1450,21 @@ from, or adds to, the text above.
   - Its stored reads keep the legacy subject list, filtered to the page's
     members. A full move to the group read could hold `readStatus` at
     "collecting" while members nobody opened have no evidence.
+  - Since #932 they resolve from the group read. A member with no evidence
+    and no active run is left out until it has either, unless the root
+    declared it or it is pending (a user decision, 2026-12-01; see the bot
+    API spec).
   - Its adds check rejections before searching and again under the lock.
   - Both ship in the commit a rollback keeps.
-- **`legacyResolveSubjects`** stays in this phase. It serves the bot's
-  filtered reads and the in-memory adapters' fallback. Its removal, with
-  the bot's full move to the group read, is a follow-up issue.
+- **`legacyResolveSubjects`** stayed in this phase, for the bot's filtered
+  reads and the in-memory adapters' fallback. #932 removed it, with the
+  fallback and the replay's page comparison.
 - **The replay.**
   - It explains a removal only by reach: `removed_rejected` when the
     character is reachable from the page without the rejection rule and not
     with it, and `removed_expired` likewise for expiry, unless it is the
-    observer's own far end.
+    observer's own far end. #932 removed these with the page comparison
+    they explained.
   - A split whose group's `links_valid_until` has passed is pending from
     that time.
   - A group never recomputed since the deploy, and split by an expired link,
@@ -1497,10 +1504,12 @@ checksums cover every column except those set from the clock (`created_at`,
 ids. Those differ between any two runs, so including them would make the
 check always fail.
 
-**The old read code stays until phase 3.** The replay needs today's
-`resolveSubjects` to compare against. Phase 2 therefore keeps it, renamed
-`legacyResolveSubjects` and called only by the replay and its tests. Phase 3
-removes it.
+**The old read code stayed until phase 3.** The replay needed the old
+`resolveSubjects` to compare against, so phase 2 kept it, renamed
+`legacyResolveSubjects`. #932 removed it, with the replay's page comparison,
+once the bot's reads had moved to the group read. Since then P1, P4, P5 and
+P6 rest on their tests and run-time logs, such as `group_label_weakened`,
+and the replay checks each page only against its own latest snapshot.
 
 **What the replay cannot see.** It compares page output, so flows need tests
 of their own:

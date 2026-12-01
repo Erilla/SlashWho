@@ -15,7 +15,7 @@ The Manager must have all four records on the implementation PR before merging o
 
 Keep commit, environment and UTC interval with each record. Do not paste connection strings, passwords or raw provider responses. An approved plan, green CI or clean review does not satisfy these gates.
 
-Worker and web may deploy in either order because publication writes are unchanged. Continue periodic replay after deployment; retain the independent legacy page comparison until phase 3. `drift_pending`, `drift_stale_pending` and `maintenance_stale` retain their existing meanings.
+Worker and web may deploy in either order because publication writes are unchanged. Continue periodic replay after deployment. The legacy page comparison went with `legacyResolveSubjects` (#932); see "The replay's page checks" below. `drift_pending`, `drift_stale_pending` and `maintenance_stale` retain their existing meanings.
 
 Roll phase 2 back by reverting its code; phase 1's writes continue. Before reverting phase 1 itself or emptying its tables, turn `APPLICANT_LINKING_ENABLED` off as described under Rollback below.
 
@@ -83,10 +83,7 @@ character names.
   maintenance cycle has rewritten them.
 - The replay reports a group that an expired link splits as
   `drift_pending`, under the usual stale bound, until that cycle runs.
-- Run the replay after the first maintenance cycle completes. Explained
-  removals show as `removed_rejected` and `removed_expired`, with counts
-  `removedByRejection` and `removedByExpiry`. They are reports, not
-  failures. An unexplained `removed` still fails.
+- Run the replay after the first maintenance cycle completes.
 
 ### Behaviour
 
@@ -234,7 +231,7 @@ left no record in the Railway worker's logs. Phase 2 does not ship until such
 a consumer is confirmed gone.
 
 Before any replay, export the web's `DOSSIER_CHARACTER_CEILING` too. The
-replay compares pages against the ceiling the web applies, and without the
+replay checks pages against the ceiling the web applies, and without the
 variable it uses the default, 50, whatever the web is set to:
 
 ```bash
@@ -246,8 +243,7 @@ When the web does not set it, it uses the same default, so leaving it unset
 is then correct.
 
 The replay's pool opens every session with
-`default_transaction_read_only=on`, so neither its audit read nor its reads of
-today's pages can write.
+`default_transaction_read_only=on`, so its audit read cannot write.
 
 ## Before the deploy
 
@@ -313,12 +309,6 @@ Each `character_groups_write_failed` record carries a `stage`:
 
 A replay failure, a `stage: "write"` record, or an `a_completeness` finding
 means: fix the cause, rebuild, and restart the three days.
-
-Before treating a lone `removed` failure as a restart, run the replay once
-more. A continuation or seal amends its snapshot in place, keeping its id, so
-one that commits between the replay's audit read and its page reads can show
-a false `removed` that `page_moved` does not catch. A `removed` that survives
-the second run is real.
 
 Treat a lone `drift` the same way. `observedEver` counts every snapshot a
 root has ever had, so removing a manual link between a pair that was once
@@ -444,12 +434,30 @@ Check the worker's `character_groups_write_failed` records with
 `stage: "recompute"`, and the `character_groups_recompute` records, for why
 cycles stopped completing.
 
-### `page_moved`
+### The replay's page checks
 
-The replay reads today's pages after its own consistent read of the groups.
-A page whose root published a new snapshot in between is skipped and reported
-as `page_moved`, and counted in `movedPages` rather than `pages`: it is not a
-failure, and the next replay compares it.
+Since #932 the replay no longer compares each page with the old
+snapshot-only read, which is gone. It resolves every root's page over the
+recomputed groups, from the same consistent read as the rest of the audit,
+and fails:
+
+- `page_missing`: a root with a latest snapshot has no page;
+- `snapshot_member_missing`: a member of the root's own latest snapshot is
+  not on its page. A suppressed member, and one with a rejected pair against
+  a page member ("Not the same person"), are meant to be absent;
+- `over_ceiling`: a page has characters past the ceiling.
+
+A page any of whose characters published under 10 minutes ago is counted in
+`pendingPages`, not `pages`, and checked by the next replay.
+
+## Bot reads from the group (#932)
+
+The bot API's stored reads resolve from the group read. A group member with
+no completed evidence and no active evidence or discovery run is left out of
+the bot's response, unless it is the root, in the root's own snapshot, the
+root's own manual target or pending (a user decision, 2026-12-01). So group
+growth never holds the bot at `collecting`; such a member appears once
+someone opens the page or its own discovery runs.
 
 ## Log records
 

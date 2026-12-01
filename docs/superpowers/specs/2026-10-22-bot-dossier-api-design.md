@@ -34,6 +34,31 @@ v2.
 - **It survives a phase 3 rollback.** It ships in phase 3's first commit,
   which a rollback keeps, so reverting phase 3 does not undo it.
 
+## Stored reads from the group (#932)
+
+The stored reads (`summary`, `status`) resolve their subjects from the group
+read, the same as the dossier page, so they include the page's group growth.
+The v1 shapes are unchanged, and `bot-client-v1.json` is unchanged.
+
+Stored reads never collect evidence. A group member nobody requested would
+therefore hold `state` at `collecting` until someone opened the page. **The
+user decided on 2026-12-01** that such a member is left out of the bot's
+characters, evidence and state until it has evidence or an active run. In
+detail, a page member is left out when all of these hold:
+
+- it has no completed evidence on any of its keys;
+- it has no active evidence run and no active discovery run;
+- it is not the root, a member of the root's own snapshot, or the root's own
+  manual target;
+- it is not pending (a manual target with no character row yet).
+
+The root's own snapshot members always have their evidence enqueued before the
+snapshot publishes (#766), so one with no run means a lost enqueue, and it
+still reads `collecting`, as before. A declared character the bot or a
+reviewer linked keeps its rule: `collecting` until it settles. A character
+past the ceiling is unchanged: it adds the `request_cap` limitation.
+Suppressed characters never appear through any of these.
+
 ## What already exists
 
 - `classifyCaller` (`packages/application/src/auth.ts`) classifies a valid
