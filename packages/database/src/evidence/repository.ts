@@ -1287,6 +1287,63 @@ export function createEvidenceRepositories(
         return loadCompletedEvidence(pool, key, measureReadStep);
       },
 
+      async collectedKeys(keys) {
+        if (keys.length === 0) return [];
+        // Mirrors loadCompletedEvidenceSelection: the newest publication, or
+        // for a targeted one the newest full publication when there is one;
+        // its completed_at is getCompleted's collectedAt.
+        const result = await pool.query<{
+          region: CharacterKey["region"];
+          realm_slug: string;
+          normalized_name: string;
+        }>(
+          `WITH requested AS (
+             SELECT DISTINCT region, realm_slug, normalized_name
+             FROM unnest($1::text[], $2::text[], $3::text[])
+               AS requested(region, realm_slug, normalized_name)
+           ),
+           newest AS (
+             SELECT DISTINCT ON (run.region, run.realm_slug, run.normalized_name)
+               run.region, run.realm_slug, run.normalized_name,
+               run.completed_at, run.publication_scope
+             FROM character_evidence_runs run
+             JOIN requested USING (region, realm_slug, normalized_name)
+             WHERE run.status IN ('complete', 'partial')
+             ORDER BY run.region, run.realm_slug, run.normalized_name,
+               run.completed_at DESC, run.id DESC
+           ),
+           newest_full AS (
+             SELECT DISTINCT ON (run.region, run.realm_slug, run.normalized_name)
+               run.region, run.realm_slug, run.normalized_name, run.completed_at
+             FROM character_evidence_runs run
+             JOIN requested USING (region, realm_slug, normalized_name)
+             WHERE run.status IN ('complete', 'partial')
+               AND run.publication_scope = 'full'
+             ORDER BY run.region, run.realm_slug, run.normalized_name,
+               run.completed_at DESC, run.id DESC
+           )
+           SELECT newest.region, newest.realm_slug, newest.normalized_name
+           FROM newest
+           LEFT JOIN newest_full USING (region, realm_slug, normalized_name)
+           WHERE (CASE
+                    WHEN newest.publication_scope = 'tier'
+                     AND newest_full.region IS NOT NULL
+                    THEN newest_full.completed_at
+                    ELSE newest.completed_at
+                  END) IS NOT NULL`,
+          [
+            keys.map((key) => key.region),
+            keys.map((key) => key.realm),
+            keys.map((key) => key.name)
+          ]
+        );
+        return result.rows.map((row) => ({
+          region: row.region,
+          realm: row.realm_slug,
+          name: row.normalized_name
+        }));
+      },
+
       async saveRaiderIoLoggedEncounters(answers, readAt) {
         await storeRaiderIoLoggedEncounters(pool, answers, readAt);
       },

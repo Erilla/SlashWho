@@ -18,6 +18,11 @@ const queue: Pick<DiscoveryQueue, "enqueue"> = {
 };
 
 const repositories = {
+  groupReads: {
+    async read() {
+      return null;
+    }
+  },
   searchReservations: {
     async reserve() {
       return {
@@ -211,7 +216,7 @@ const dossiers = createApplicantDossierService({
     | "suppressions"
     | "characters"
     | "groupReads"
-  > & { groupReads: NonNullable<Repositories["groupReads"]> },
+  >,
   search,
   queue: {
     enqueueCharacterEvidence: vi.fn(),

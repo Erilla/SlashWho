@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applicationConfigSchema } from "./config";
 import { createMeasurementScope } from "./measurement";
 import { createSearchService, recoverPendingSearches } from "./search-service";
+import { groupReadFromMocks } from "./test-support/group-read-from-mocks";
 
 const key = { region: "eu", realm: "silvermoon", name: "ryii" } as const;
 const characterUrl = "https://raider.io/characters/eu/silvermoon/ryii";
@@ -100,7 +101,7 @@ function policyFixture(
     return { allowed: true, retryAt: null };
   };
 
-  const repositories = {
+  const baseRepositories = {
     accountTokens: {
       async admitRequest() {
         throw new Error("not_used");
@@ -411,6 +412,9 @@ function policyFixture(
       async getCompleted() {
         return null;
       },
+      async collectedKeys() {
+        return [];
+      },
       async recordHistoricRankLookup() {},
       async listResumable() {
         return [];
@@ -470,9 +474,6 @@ function policyFixture(
       }
     },
     fingerprintSweeps: {
-      async isDueForVisit() {
-        return true;
-      },
       async requestAdmission() {
         return { kind: "not_due" };
       },
@@ -505,6 +506,10 @@ function policyFixture(
         return 0;
       }
     }
+  } satisfies Omit<Repositories, "groupReads">;
+  const repositories = {
+    ...baseRepositories,
+    groupReads: groupReadFromMocks(baseRepositories)
   } satisfies Repositories;
 
   const enqueuedPayloads: DiscoverCharacterJob[] = [];

@@ -220,7 +220,7 @@ export function groupReadFromMocks(
       // whole rows, filtered by their root.
       const active = (await repositories.runs?.findActive?.(key)) as
         Partial<DiscoveryRun> | null | undefined;
-      const runs = active
+      const runs: DiscoveryRun[] = active
         ? [
             {
               ...active,
@@ -229,6 +229,15 @@ export function groupReadFromMocks(
             } as DiscoveryRun
           ]
         : [];
+      // Postgres publishes an own snapshot only from a complete run, and
+      // freshness is read from that run's completion (#939).
+      if (own)
+        runs.push({
+          id: `complete:${own.id}`,
+          rootKey: key,
+          status: "complete",
+          completedAt: own.refreshedAt
+        } as DiscoveryRun);
       return {
         groupId: "group",
         rejected: [],
