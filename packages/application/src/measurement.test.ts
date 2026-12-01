@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { createMeasurementScope } from "./measurement";
 
@@ -414,5 +414,30 @@ describe("createMeasurementScope", () => {
         raiderIoMaxCallMs: 30
       });
     });
+  });
+});
+
+describe("label (#937)", () => {
+  it("records a closed-set value under its field, the last one winning", () => {
+    const scope = createMeasurementScope(() => 0);
+    const outcome = "timeout" as "identity" | "timeout";
+
+    scope.label("wclLookupOutcome", "identity");
+    scope.label("wclLookupOutcome", outcome);
+
+    expect(scope.totals()).toEqual({ wclLookupOutcome: "timeout" });
+  });
+
+  it("refuses a widened string, so request data cannot reach the log", () => {
+    // Break caught: `value: string` accepted a character name or a URL, and
+    // the route was safe only because its outcome happened to be a union.
+    const scope = createMeasurementScope(() => 0);
+    const fromRequest: string = "a-character-name";
+
+    // @ts-expect-error -- a plain string is not a closed set.
+    scope.label("wclLookupOutcome", fromRequest);
+    expectTypeOf(scope.label<"identity">)
+      .parameter(1)
+      .toEqualTypeOf<"identity">();
   });
 });
