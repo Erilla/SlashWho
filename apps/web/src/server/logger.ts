@@ -100,7 +100,10 @@ const allowlist = new Set([
   // count; pinned to `DB_POOL_EXHAUSTED_FIELD` by the logger test.
   "dbPoolExhausted",
   // Static collection-gate outcome; never a character identifier or query.
-  "reason"
+  "reason",
+  // A Warcraft Logs character-ID lookup's outcome (#894): a member of the
+  // closed `WclLookupOutcome` set, never the ID or the upstream's answer.
+  "wclLookupOutcome"
 ]);
 
 // Exported so the logger test can assert every listed field actually

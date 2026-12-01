@@ -24,6 +24,7 @@ describe("character ID resolution", () => {
 
     await expect(resolver.resolve(40989140)).resolves.toEqual({
       kind: "character",
+      outcome: "identity",
       character: {
         characterId: 40989140,
         region: "eu",
@@ -92,13 +93,14 @@ describe("character ID resolution", () => {
     const resolver = createCharacterIdResolver({ createGateway });
 
     await expect(resolver.resolve(1)).resolves.toEqual({
-      kind: "unavailable"
+      kind: "unavailable",
+      outcome: "auth"
     });
     expect(createGateway).not.toHaveBeenCalled();
   });
 
   it.each(["not_found", "private"] as const)(
-    "reports a %s character as not found",
+    "reports a %s character as not found, keeping which it was",
     async (code) => {
       const resolver = createCharacterIdResolver({
         credentials: { clientId: "id", clientSecret: "secret" },
@@ -106,21 +108,44 @@ describe("character ID resolution", () => {
       });
 
       await expect(resolver.resolve(1)).resolves.toEqual({
-        kind: "not_found"
+        kind: "not_found",
+        outcome: code
       });
     }
   );
 
-  it.each(["unavailable", "rate_limited", "schema_drift"] as const)(
-    "reports a %s limitation as unavailable",
-    async (code) => {
+  it("names a resolved identity's outcome", async () => {
+    const resolver = createCharacterIdResolver({
+      credentials: { clientId: "id", clientSecret: "secret" },
+      createGateway: () => gatewayAnswering(identity)
+    });
+
+    await expect(resolver.resolve(1)).resolves.toMatchObject({
+      kind: "character",
+      outcome: "identity"
+    });
+  });
+
+  it.each([
+    [{ code: "unavailable" }, "transient"],
+    [{ code: "unavailable", failureCode: "timeout" }, "timeout"],
+    [{ code: "unavailable", failureCode: "auth" }, "auth"],
+    [{ code: "rate_limited" }, "rate_limited"],
+    [{ code: "schema_drift" }, "schema_drift"]
+  ] as const)(
+    "reports %o as unavailable, recording %s (#894)",
+    async (limitation, outcome) => {
+      // Break caught: every failure was a bare 503, so a refused token, a
+      // rate limit and schema drift could not be told apart in the logs.
       const resolver = createCharacterIdResolver({
         credentials: { clientId: "id", clientSecret: "secret" },
-        createGateway: () => gatewayAnswering({ kind: "limitation", code })
+        createGateway: () =>
+          gatewayAnswering({ kind: "limitation", ...limitation })
       });
 
       await expect(resolver.resolve(1)).resolves.toEqual({
-        kind: "unavailable"
+        kind: "unavailable",
+        outcome
       });
     }
   );

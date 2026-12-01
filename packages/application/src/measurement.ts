@@ -52,6 +52,12 @@ export type MeasurementScope = {
   increment(field: string, amount?: number): void;
   /** Sets a boolean flag, e.g. `runJoined`. */
   mark(field: string): void;
+  /**
+   * Records a member of a closed set authored in source, e.g.
+   * `wclLookupOutcome`. Like `time`'s label it reaches the log records, so it
+   * must never be derived from request data. The last value set wins.
+   */
+  label(field: string, value: string): void;
   /** Flat fields, ready to spread into a log record. */
   totals(): Readonly<Record<string, number | boolean | string>>;
 };
@@ -221,6 +227,10 @@ export function createMeasurementScope(
 
     mark(field) {
       flags.add(field);
+    },
+
+    label(field, value) {
+      names.set(field, value);
     },
 
     totals() {

@@ -98,7 +98,8 @@ const expectedPerformanceFields = [
   "cacheShared",
   "cacheFailures",
   "cacheCapacity",
-  "dbPoolExhausted"
+  "dbPoolExhausted",
+  "wclLookupOutcome"
 ];
 
 it("allowlists the pool exhaustion counter under the name the request scope counts", () => {
@@ -203,7 +204,8 @@ it("keeps every allowlisted performance field, with its exact value, through ser
   const stringFields = new Set([
     "provider",
     "dbMaxCallName",
-    "dbRosterMaxCallName"
+    "dbRosterMaxCallName",
+    "wclLookupOutcome"
   ]);
   const record: Record<string, unknown> = {
     event: "http_request",
