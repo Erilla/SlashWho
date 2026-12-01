@@ -20,7 +20,7 @@ import {
 } from "./http";
 import { errorName } from "./error-name";
 
-const silentLogger = { info: () => {} };
+const silentLogger = { info: () => {}, warn: () => {} };
 /** Opts a request into Server-Timing with the gate on. */
 const timed = { serverTiming: () => true };
 
@@ -228,7 +228,7 @@ describe("withHttpRequest", () => {
             })
         );
       },
-      { info: (value) => records.push(value) },
+      { info: (value) => records.push(value), warn: (value) => records.push(value) },
       () => now,
       timed
     );
@@ -343,7 +343,8 @@ describe("withHttpRequest", () => {
   it("folds the scope's totals into the emitted record", async () => {
     const records: Record<string, unknown>[] = [];
     const logger = {
-      info: (value: Record<string, unknown>) => records.push(value)
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
     };
 
     await withHttpRequest(
@@ -368,7 +369,8 @@ describe("withHttpRequest", () => {
     // see a faster Blizzard.
     const records: Record<string, unknown>[] = [];
     const logger = {
-      info: (value: Record<string, unknown>) => records.push(value)
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
     };
     let now = 0;
 
@@ -414,7 +416,8 @@ describe("withHttpRequest", () => {
     // only the standalone line and never this record (#508).
     const records: Record<string, unknown>[] = [];
     const logger = {
-      info: (value: Record<string, unknown>) => records.push(value)
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
     };
     let throttleLine: Record<string, unknown> | undefined;
 
@@ -441,7 +444,8 @@ describe("withHttpRequest", () => {
   it("marks a joined run as runJoined: true on the emitted record", async () => {
     const records: Record<string, unknown>[] = [];
     const logger = {
-      info: (value: Record<string, unknown>) => records.push(value)
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
     };
 
     await withHttpRequest(
@@ -459,7 +463,8 @@ describe("withHttpRequest", () => {
   it("omits runJoined entirely when the run was not joined", async () => {
     const records: Record<string, unknown>[] = [];
     const logger = {
-      info: (value: Record<string, unknown>) => records.push(value)
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
     };
 
     await withHttpRequest(
@@ -477,7 +482,7 @@ describe("withHttpRequest", () => {
     // the caller has yet to read.
     setFlagsFromString("--expose-gc");
     const gc = runInNewContext("gc") as () => void;
-    const logger = { info: () => {} };
+    const logger = { info: () => {}, warn: () => {} };
 
     const response = await withHttpRequest(
       "register",
@@ -494,7 +499,8 @@ describe("withHttpRequest", () => {
   it("keeps the status, headers and counted items of a JSON response", async () => {
     const records: Record<string, unknown>[] = [];
     const logger = {
-      info: (value: Record<string, unknown>) => records.push(value)
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
     };
     const headers = new Headers({ "cache-control": "no-store" });
     headers.append("set-cookie", "a=1; Path=/");
@@ -527,7 +533,8 @@ describe("withHttpRequest", () => {
   it("reports a JSON body that fails mid-read as a failed request", async () => {
     const records: Record<string, unknown>[] = [];
     const logger = {
-      info: (value: Record<string, unknown>) => records.push(value)
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
     };
     const broken = new ReadableStream({
       pull(controller) {
@@ -550,6 +557,38 @@ describe("withHttpRequest", () => {
     );
     expect(records[0]).toMatchObject({ status: 500, errorName: "TypeError" });
   });
+
+  it("writes a failed request at warn and every other at info, never the message (#869)", async () => {
+    // Break caught: every request record was at info, so a level filter
+    // could not tell a failed request from the thousands that succeeded.
+    const logger = { info: vi.fn(), warn: vi.fn() };
+
+    await withHttpRequest(
+      "list",
+      async () => Response.json({ items: [] }),
+      logger
+    );
+    await withHttpRequest(
+      "list",
+      async () => {
+        throw new TypeError("Fakename#1234 https://raider.io/x?access_key=k");
+      },
+      logger
+    );
+
+    expect(logger.info).toHaveBeenCalledOnce();
+    expect(logger.info.mock.calls[0]![0]).not.toHaveProperty("errorName");
+    expect(logger.warn).toHaveBeenCalledOnce();
+    expect(logger.warn.mock.calls[0]![0]).toMatchObject({
+      event: "http_request",
+      status: 500,
+      errorName: "TypeError",
+      errorCode: null
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(
+      /Fakename|raider\.io|access_key/
+    );
+  });
 });
 it("returns a retryable no-store response when a web transaction times out on a lock", async () => {
   const response = await withHttpRequest(
@@ -557,7 +596,7 @@ it("returns a retryable no-store response when a web transaction times out on a 
     async () => {
       throw Object.assign(new Error("lock timeout"), { code: "55P03" });
     },
-    { info: () => undefined }
+    { info: () => undefined, warn: () => undefined }
   );
   expect(response.status).toBe(503);
   expect(response.headers.get("retry-after")).toBe("5");
@@ -570,7 +609,10 @@ describe("database pool exhaustion (#819)", () => {
     const records: Record<string, unknown>[] = [];
     return {
       records,
-      logger: { info: (r: Record<string, unknown>) => void records.push(r) }
+      logger: {
+        info: (r: Record<string, unknown>) => void records.push(r),
+        warn: (r: Record<string, unknown>) => void records.push(r)
+      }
     };
   }
 
@@ -684,7 +726,7 @@ it("logs the explicit name and registered code of a renamed constructor", async 
     async () => {
       throw error;
     },
-    { info: (record) => records.push(record) }
+    { info: (record) => records.push(record), warn: (record) => records.push(record) }
   );
   expect(response.status).toBe(500);
   expect(response.headers.get("cache-control")).toBe("no-store");
@@ -710,7 +752,7 @@ it("records a driver's code when response counting fails", async () => {
     "dossier",
     async () =>
       new Response(body, { headers: { "content-type": "application/json" } }),
-    { info: (record) => records.push(record) }
+    { info: (record) => records.push(record), warn: (record) => records.push(record) }
   );
   expect(response.status).toBe(500);
   expect(response.headers.get("cache-control")).toBe("no-store");
@@ -733,7 +775,7 @@ it("preserves the first cause if the error response also fails counting", async 
           name: "RankingLookupFailure"
         });
       },
-      { info: (record) => records.push(record) }
+      { info: (record) => records.push(record), warn: (record) => records.push(record) }
     );
     expect(records[0]).toMatchObject({
       errorName: "RankingLookupFailure",

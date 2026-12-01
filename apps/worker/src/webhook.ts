@@ -1,4 +1,4 @@
-import type { DiscoveryLogger } from "@slashwho/application";
+import { logFailure, type DiscoveryLogger } from "@slashwho/application";
 
 export const DEFAULT_WEBHOOK_TIMEOUT_MS = 5_000;
 
@@ -7,9 +7,10 @@ export type WebhookOptions = {
   fetch?: typeof globalThis.fetch;
   timeoutMs?: number;
   /**
-   * What a failed delivery logs: an `event` and any fixed context, to which
-   * the failure kind and, for a refusal, the HTTP status are added. Never the
-   * URL -- a webhook's secret is in its path.
+   * What a failed delivery logs, at warn: an `event` and any fixed context,
+   * to which the failure kind and, for a refusal, the HTTP status or, for a
+   * network failure, `errorFields` are added. Never the URL -- a webhook's
+   * secret is in its path.
    */
   failureRecord: Readonly<Record<string, unknown>>;
   /**
@@ -42,7 +43,7 @@ export async function postWebhook(
       )
     });
     if (!response.ok) {
-      options.logger?.info({
+      options.logger?.warn({
         ...options.failureRecord,
         failure: "http_status",
         status: response.status
@@ -51,10 +52,12 @@ export async function postWebhook(
     }
   } catch (error) {
     if (error instanceof WebhookDeliveryError) throw error;
-    options.logger?.info({
-      ...options.failureRecord,
-      failure: "network_or_timeout"
-    });
+    // The class tells a timeout (TimeoutError) from a dropped connection.
+    logFailure(
+      options.logger,
+      { ...options.failureRecord, failure: "network_or_timeout" },
+      error
+    );
     if (options.throwOnFailure) throw new WebhookDeliveryError();
   }
 }

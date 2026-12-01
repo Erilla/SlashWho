@@ -876,7 +876,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                   )
                 : 0;
               if (blockedForMs >= 15 * 60_000) {
-                options.logger?.info({
+                options.logger?.warn({
                   event: "fingerprint_admission_blocked",
                   blockedForMs
                 });

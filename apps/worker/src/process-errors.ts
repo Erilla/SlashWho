@@ -1,4 +1,4 @@
-type ErrorLogger = { info(value: Record<string, unknown>): void };
+import { errorFields, type StructuredLogger } from "@slashwho/application";
 
 type ProcessEvents = {
   on(
@@ -8,38 +8,28 @@ type ProcessEvents = {
 };
 
 /**
- * The error's class name, reduced to identifier characters and bounded in length.
- * Never its message: a startup or runtime error can carry a database URL,
- * upstream payload, or credential in its text.
- */
-export function errorName(error: unknown): string {
-  const raw =
-    error instanceof Error
-      ? (error.constructor?.name ?? error.name)
-      : typeof error;
-  return raw.replaceAll(/[^A-Za-z0-9_]/g, "").slice(0, 64) || "unknown";
-}
-
-/**
  * Registering either listener replaces Node's default crash, so both log a
- * structured record and then terminate, keeping an escaped error fatal.
+ * structured record and then terminate, keeping an escaped error fatal. The
+ * record is at `error` and names the error by `errorFields` only, never its
+ * message: a startup or runtime error can carry a database URL, upstream
+ * payload, or credential in its text.
  */
 export function installProcessErrorHandlers(
   target: ProcessEvents,
-  logger: ErrorLogger,
+  logger: Pick<StructuredLogger, "error">,
   terminate: (exitCode: number) => void
 ): void {
   target.on("uncaughtException", (error) => {
-    logger.info({
+    logger.error({
       event: "worker_uncaught_exception",
-      errorName: errorName(error)
+      ...errorFields(error)
     });
     terminate(1);
   });
   target.on("unhandledRejection", (reason) => {
-    logger.info({
+    logger.error({
       event: "worker_unhandled_rejection",
-      errorName: errorName(reason)
+      ...errorFields(reason)
     });
     terminate(1);
   });

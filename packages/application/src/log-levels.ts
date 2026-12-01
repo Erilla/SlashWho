@@ -7,11 +7,11 @@ type LogRecord = Record<string, unknown>;
  * levels, narrowed to the three it uses (#869). Which level a record gets:
  *
  * - `error`: the process cannot carry on as it was -- an uncaught exception
- *   or unhandled rejection, a failed start or stop, a dead parser thread.
+ *   or unhandled rejection, a failed start or stop.
  * - `warn`: something failed and the process carried on -- every
- *   `*_failed` and `*_blocked` record, and a routine record (a tick, a job,
- *   a request) whose work threw, which is the record that carries
- *   `errorName` and `errorCode`.
+ *   `*_failed` and `*_blocked` record, a parser thread that died and was
+ *   replaced, and a routine record (a tick, a job, a request) whose work
+ *   threw, which is the record that carries `errorName` and `errorCode`.
  * - `info`: everything else, including an outcome the design expects
  *   (`cancelled`, `points_budget_low`, a run left waiting), throttling and
  *   pressure signals, and every routine tick.

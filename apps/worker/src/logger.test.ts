@@ -9,6 +9,47 @@ import type { drainApplicantIntents } from "./applicant-watcher";
 import { createWorkerLogger, redactSensitive } from "./logger";
 
 describe("worker logger", () => {
+  it.each([
+    ["info", 30],
+    ["warn", 40],
+    ["error", 50]
+  ] as const)(
+    "applies the allowlist and redaction at %s, the level it writes (#869)",
+    async (level, number) => {
+      // Break caught: the allowlist and redaction must not depend on the
+      // level; a failure record at warn or error passes the same formatter.
+      const marker = "UNIQUE_LEVEL_MARKER_4e1c07";
+      const output = new PassThrough();
+      let captured = "";
+      output.on("data", (chunk) => {
+        captured += chunk.toString();
+      });
+      const logger = createWorkerLogger(output);
+
+      logger[level]({
+        event: "queue_depth_failed",
+        errorName: "TypeError",
+        errorCode: null,
+        battletag: `Fakename#1234 ${marker}`,
+        rawUrl: `https://raider.io/?access_key=${marker}`,
+        queues: { webhookUrl: marker, depth: 1 }
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const record = JSON.parse(captured) as Record<string, unknown>;
+      expect(record).toMatchObject({
+        level: number,
+        event: "queue_depth_failed",
+        errorName: "TypeError",
+        errorCode: null,
+        queues: { webhookUrl: "[Redacted]", depth: 1 },
+        droppedFields: ["battletag", "rawUrl"]
+      });
+      expect(captured).not.toContain(marker);
+      expect(captured).not.toContain("Fakename");
+    }
+  );
+
   it("redacts credentials, bodies, and private lookup values", async () => {
     // Break caught: sensitive lookup or request values could enter structured logs.
     const marker = "UNIQUE_PRIVATE_MARKER_9f103d";
