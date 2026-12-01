@@ -339,7 +339,11 @@ function zoneRankingsResponse(
 
 function clientFor(
   responder: (url: URL, init?: RequestInit) => Response | Promise<Response>,
-  clock: Readonly<{ monotonic?: () => number }> = {}
+  clock: Readonly<{
+    monotonic?: () => number;
+    requestDeadlineMs?: number;
+    onTimeout?: () => void;
+  }> = {}
 ) {
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(
@@ -7348,6 +7352,9 @@ describe("searching one tier's guild attendance", () => {
       listed?: (index: number) => boolean;
       refuseGuild?: string;
       monotonic?: () => number;
+      /** Every report hydration connects and never answers. */
+      hangHydration?: boolean;
+      onTimeout?: () => void;
     }> = {}
   ) {
     const requests: Sent[] = [];
@@ -7383,13 +7390,22 @@ describe("searching one tier's guild attendance", () => {
           );
         }
         if (query === "ReportByCode") {
+          if (options.hangHydration) return new Promise<Response>(() => {});
           const code = body.variables.code!;
           const index = Number(code.replace(/^\D+/, ""));
           return hydrated(code, startOf(index));
         }
         return emptyZoneRankingsResponse();
       },
-      options.monotonic ? { monotonic: options.monotonic } : {}
+      {
+        ...(options.monotonic ? { monotonic: options.monotonic } : {}),
+        ...(options.hangHydration
+          ? {
+              requestDeadlineMs: 20,
+              ...(options.onTimeout ? { onTimeout: options.onTimeout } : {})
+            }
+          : {})
+      }
     );
     return { client, requests };
   }
@@ -7436,6 +7452,45 @@ describe("searching one tier's guild attendance", () => {
       }
     });
     expect(result).not.toHaveProperty("limitation");
+  });
+
+  it("stops hydrating after the first timeout, so a hang costs one deadline (#937)", async () => {
+    // Break caught: the search reads past a report it could not hydrate, so
+    // with every hydration hanging it spent a full deadline on each of 21
+    // reports -- and on 60 at the default cap, 3,600 s, past the evidence
+    // job's 1,800 s expiry.
+    const onTimeout = vi.fn();
+    const requestEvents: string[] = [];
+    const { client, requests } = tierClient({
+      hangHydration: true,
+      onTimeout
+    });
+
+    const result = await client.getFirstKillReports(key, {
+      requestCap: 5,
+      parseRequestCap: 1,
+      onRequest: (event) => requestEvents.push(event.query),
+      tierSearch: {
+        from: tierFrom,
+        to: tierTo,
+        guilds: [guild],
+        requestCap: 60
+      }
+    });
+
+    const hydrations = requests.filter(
+      (request) => request.query === "ReportByCode"
+    );
+    expect(hydrations).toHaveLength(1);
+    expect(onTimeout).toHaveBeenCalledOnce();
+    // Only the request that was sent is counted as one.
+    expect(
+      requestEvents.filter((query) => query === "report_hydration")
+    ).toHaveLength(1);
+    expect(result).toMatchObject({
+      kind: "evidence",
+      tierSearch: { outcome: "incomplete", recoveredKills: 0 }
+    });
   });
 
   describe("sharing a finished walk between the characters of one press", () => {

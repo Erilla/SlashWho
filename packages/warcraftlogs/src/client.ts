@@ -4,7 +4,7 @@ import type {
   TimeoutObserver
 } from "@slashwho/upstream-http";
 
-import type { ClientContext } from "./collect/context";
+import { stopAfterFirstTimeout, type ClientContext } from "./collect/context";
 import { collectFirstKillReports } from "./collect/first-kill";
 import { getRankedKillReports } from "./collect/ranked-backfill";
 import { canonicalIdentity } from "./decode/character";
@@ -145,9 +145,15 @@ export function createWarcraftLogsClient(
     getRateLimitWithIdentity,
     resolveCharacter,
     resolveCharacterById,
+    // Each call stops asking once one of its requests has timed out, so a
+    // hung Warcraft Logs costs a call one deadline, not one per request.
     getRankedKillReports: (key, rankedOptions) =>
-      getRankedKillReports(ctx, key, rankedOptions),
+      getRankedKillReports(stopAfterFirstTimeout(ctx), key, rankedOptions),
     getFirstKillReports: (key, firstKillOptions) =>
-      collectFirstKillReports(ctx, key, firstKillOptions)
+      collectFirstKillReports(
+        stopAfterFirstTimeout(ctx),
+        key,
+        firstKillOptions
+      )
   };
 }
