@@ -117,11 +117,8 @@ function unavailableOutcome(
   limitation: WarcraftLogsLimitation
 ): Extract<CharacterIdResolution, { kind: "unavailable" }>["outcome"] {
   if (limitation.failureCode !== undefined) return limitation.failureCode;
-  switch (limitation.code) {
-    case "schema_drift":
-    case "rate_limited":
-      return limitation.code;
-    default:
-      return "transient";
-  }
+  return limitation.code === "schema_drift" ||
+    limitation.code === "rate_limited"
+    ? limitation.code
+    : "transient";
 }

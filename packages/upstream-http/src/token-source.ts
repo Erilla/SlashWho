@@ -73,16 +73,16 @@ export function createClientCredentialsTokenSource(
     try {
       response = await deadline.race(
         options.fetch(options.url.toString(), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Authorization: `Basic ${Buffer.from(
-            `${options.clientId}:${options.clientSecret}`
-          ).toString("base64")}`
-        },
-        body: "grant_type=client_credentials",
-        signal: deadline.signal
-      })
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Authorization: `Basic ${Buffer.from(
+              `${options.clientId}:${options.clientSecret}`
+            ).toString("base64")}`
+          },
+          body: "grant_type=client_credentials",
+          signal: deadline.signal
+        })
       );
     } catch {
       throw fail(deadline.expired() ? tokenTimeout : { kind: "transient" });

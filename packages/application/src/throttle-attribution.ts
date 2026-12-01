@@ -119,9 +119,7 @@ export const timeoutFields: readonly string[] = (
  * the total. A no-op outside any unit.
  */
 export function recordUpstreamTimeout(provider: TimedOutProvider): void {
-  slots
-    .getStore()
-    ?.scope?.increment(`${fieldPrefix[provider]}TimeoutCalls`);
+  slots.getStore()?.scope?.increment(`${fieldPrefix[provider]}TimeoutCalls`);
 }
 
 /** An upstream client's `onTimeout` callback for `provider`. */

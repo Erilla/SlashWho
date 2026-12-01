@@ -290,7 +290,8 @@ export function createBlizzardClient(
       throw createBlizzardError({ kind: "schema_drift" });
     }
     signal?.throwIfAborted();
-    if (normalized === null) throw createBlizzardError({ kind: "schema_drift" });
+    if (normalized === null)
+      throw createBlizzardError({ kind: "schema_drift" });
     return normalized;
   }
 

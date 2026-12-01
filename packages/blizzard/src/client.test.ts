@@ -689,7 +689,8 @@ describe("Blizzard request deadline (#893)", () => {
     // request, and the evidence queue's single slot, until the job expired.
     const onTimeout = vi.fn();
     const { gateway } = clientFor(
-      (url) => (endpointOf(url) === "token" ? fixtureResponse("token-valid") : never()),
+      (url) =>
+        endpointOf(url) === "token" ? fixtureResponse("token-valid") : never(),
       { requestDeadlineMs: 20, onTimeout }
     );
 

@@ -148,10 +148,26 @@ describe("GET /api/warcraft-logs/characters/:characterId", () => {
   });
 
   it.each([
-    [{ kind: "not_found", outcome: "not_found" } as const, 404, "character_not_found"],
-    [{ kind: "not_found", outcome: "private" } as const, 404, "character_not_found"],
-    [{ kind: "unavailable", outcome: "auth" } as const, 503, "upstream_unavailable"],
-    [{ kind: "unavailable", outcome: "timeout" } as const, 503, "upstream_unavailable"]
+    [
+      { kind: "not_found", outcome: "not_found" } as const,
+      404,
+      "character_not_found"
+    ],
+    [
+      { kind: "not_found", outcome: "private" } as const,
+      404,
+      "character_not_found"
+    ],
+    [
+      { kind: "unavailable", outcome: "auth" } as const,
+      503,
+      "upstream_unavailable"
+    ],
+    [
+      { kind: "unavailable", outcome: "timeout" } as const,
+      503,
+      "upstream_unavailable"
+    ]
   ])("maps %o to %i, recording its outcome", async (result, status, code) => {
     // Break caught (#894): an unavailable lookup was a bare 503, with no
     // record of whether the token was refused, the request timed out, or
