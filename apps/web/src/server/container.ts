@@ -137,7 +137,14 @@ export type WebContainerDependencies = Readonly<{
   createApplicantDossierService(options: {
     repositories: Pick<
       Repositories,
-      "snapshots" | "evidence" | "manualConnections" | "recentSearches"
+      | "snapshots"
+      | "evidence"
+      | "manualConnections"
+      | "recentSearches"
+      | "runs"
+      | "suppressions"
+      | "characters"
+      | "groupReads"
     >;
     queue: Pick<
       DiscoveryQueue,

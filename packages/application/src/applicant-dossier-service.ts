@@ -17,7 +17,6 @@ import type {
   EvidenceRunPhase,
   EvidenceRunProgress,
   GroupRead,
-  GroupReadRepository,
   RecentDossierSearch,
   Repositories,
   StoredCharacterMythicKill,
@@ -1511,10 +1510,8 @@ export function createApplicantDossierService(options: {
     | "runs"
     | "suppressions"
     | "characters"
-  > & {
-    /** Every dossier read resolves from the group read (#932). */
-    groupReads: GroupReadRepository;
-  };
+    | "groupReads"
+  >;
   queue: Pick<
     DiscoveryQueue,
     | "enqueueCharacterEvidence"
@@ -1574,42 +1571,18 @@ export function createApplicantDossierService(options: {
     target: CharacterKey
   ): Promise<boolean> {
     const wanted = canonicalCharacterId(target);
-    if (repositories.groupReads) {
-      if (wanted === canonicalCharacterId(root))
-        return !(await repositories.suppressions?.isActive(root, new Date()));
-      const group = await repositories.groupReads.read(root, new Date());
-      const origin = group?.graph.idOf(root);
-      return (
-        !!group &&
-        !!origin &&
-        [...groupPageMembers(origin, group.graph)].some(
-          (id) =>
-            canonicalCharacterId(group.graph.characters.get(id)!.key) === wanted
-        )
-      );
-    }
-    if (wanted === canonicalCharacterId(root)) return true;
-    const snapshot = await repositories.snapshots.getCurrent(root);
-    if (
-      snapshot?.characters.some(
-        (item) => canonicalCharacterId(item.key) === wanted
+    if (wanted === canonicalCharacterId(root))
+      return !(await repositories.suppressions?.isActive(root, new Date()));
+    const group = await repositories.groupReads.read(root, new Date());
+    const origin = group?.graph.idOf(root);
+    return (
+      !!group &&
+      !!origin &&
+      [...groupPageMembers(origin, group.graph)].some(
+        (id) =>
+          canonicalCharacterId(group.graph.characters.get(id)!.key) === wanted
       )
-    )
-      return true;
-    for (const connection of await repositories.manualConnections.list(root)) {
-      if (canonicalCharacterId(connection.key) === wanted) return true;
-      if (connection.pending) continue;
-      const discovered = await repositories.snapshots.getCurrent(
-        connection.key
-      );
-      if (
-        discovered?.characters.some(
-          (item) => canonicalCharacterId(item.key) === wanted
-        )
-      )
-        return true;
-    }
-    return false;
+    );
   }
   /**
    * The other keys of this dossier that share the target's recorded Warcraft
@@ -1623,46 +1596,14 @@ export function createApplicantDossierService(options: {
     target: CharacterKey
   ): Promise<readonly CharacterKey[]> {
     if (!repositories.evidence.warcraftLogsCharacterIds) return [];
-    if (repositories.groupReads) {
-      const group = await repositories.groupReads.read(root, new Date());
-      const originId = group?.graph.idOf(root);
-      const targetId = group?.graph.idOf(target);
-      if (!group || !originId || !targetId) return [];
-      const members = groupPageMembers(originId, group.graph);
-      return [...group.graph.sharedIdentity(targetId)]
-        .filter((id) => members.has(id) && id !== targetId && id !== originId)
-        .map((id) => group.graph.characters.get(id)!.key);
-    }
-    const snapshot = await repositories.snapshots.getCurrent(root);
-    const keys = [...(snapshot?.characters.map((item) => item.key) ?? [])];
-    for (const connection of await repositories.manualConnections.list(root)) {
-      keys.push(connection.key);
-      if (connection.pending) continue;
-      const discovered = await repositories.snapshots.getCurrent(
-        connection.key
-      );
-      keys.push(...(discovered?.characters.map((item) => item.key) ?? []));
-    }
-    const recorded = await repositories.evidence.warcraftLogsCharacterIds([
-      target,
-      ...keys
-    ]);
-    const idOf = (key: CharacterKey) =>
-      recorded.find(
-        (entry) => canonicalCharacterId(entry.key) === canonicalCharacterId(key)
-      )?.characterId;
-    const targetId = idOf(target);
-    if (targetId === undefined) return [];
-    const excludedIds = new Set([
-      canonicalCharacterId(root),
-      canonicalCharacterId(target)
-    ]);
-    return keys.filter((key) => {
-      const id = canonicalCharacterId(key);
-      if (excludedIds.has(id) || idOf(key) !== targetId) return false;
-      excludedIds.add(id);
-      return true;
-    });
+    const group = await repositories.groupReads.read(root, new Date());
+    const originId = group?.graph.idOf(root);
+    const targetId = group?.graph.idOf(target);
+    if (!group || !originId || !targetId) return [];
+    const members = groupPageMembers(originId, group.graph);
+    return [...group.graph.sharedIdentity(targetId)]
+      .filter((id) => members.has(id) && id !== targetId && id !== originId)
+      .map((id) => group.graph.characters.get(id)!.key);
   }
   async function queueHistoricAliasRecollection(
     root: CharacterKey,
@@ -1820,18 +1761,39 @@ export function createApplicantDossierService(options: {
    */
   function requestedForBot(
     subject: DossierSubject,
-    evidence: IdentityEvidence | undefined,
+    collected: ReadonlySet<string>,
     declared: ReadonlySet<string>,
     running: ReadonlySet<string>
   ): boolean {
     if (subject.pending === true) return true;
-    if (evidence?.collectedAt) return true;
     return [subject.key, ...(subject.warcraftLogsAliases ?? [])].some(
       (candidate) => {
         const id = canonicalCharacterId(candidate);
-        return declared.has(id) || running.has(id);
+        return collected.has(id) || declared.has(id) || running.has(id);
       }
     );
+  }
+
+  /**
+   * The ids of the subjects' keys with collected evidence: what
+   * `readStoredEvidence` would give a `collectedAt` for, without hydrating
+   * it. A suppressed alias is skipped there, so it is skipped here; each
+   * subject's own key was checked when the subjects were built.
+   */
+  async function collectedIds(
+    subjects: readonly DossierSubject[],
+    repositories: typeof options.repositories,
+    at: Date
+  ): Promise<ReadonlySet<string>> {
+    const keys: CharacterKey[] = [];
+    for (const subject of subjects) {
+      keys.push(subject.key);
+      for (const alias of subject.warcraftLogsAliases ?? [])
+        if (!(await repositories.suppressions.isActive(alias, at)))
+          keys.push(alias);
+    }
+    const collected = await repositories.evidence.collectedKeys(keys);
+    return new Set(collected.map(canonicalCharacterId));
   }
 
   async function characterHasDossier(
@@ -1896,13 +1858,11 @@ export function createApplicantDossierService(options: {
         group.graph.idOf(subject.key) === undefined
           ? { ...subject, pending: true }
           : subject;
-      skipped = [];
-      for (const subject of resolved.skipped) {
-        if (!(await repositories.suppressions.isActive(subject.key, at)))
-          skipped.push(shaped(subject));
-      }
+      // Every included member, past the ceiling too: the bot's derive filter
+      // runs first and the ceiling is cut from what it keeps (#939), so a
+      // member nobody requested never costs a displayed member its slot.
       subjects = [];
-      for (const subject of resolved.selected) {
+      for (const subject of [...resolved.selected, ...resolved.skipped]) {
         if (!(await repositories.suppressions.isActive(subject.key, at)))
           subjects.push(shaped(subject));
       }
@@ -1929,31 +1889,46 @@ export function createApplicantDossierService(options: {
         });
       }
     }
-    let evidence = await readStoredEvidence(subjects, repositories, at);
-    const keys = subjects.flatMap((subject) => [
-      subject.key,
-      ...(subject.warcraftLogsAliases ?? [])
-    ]);
-    const [activeRuns, activeDiscoveryRuns] = await Promise.all([
-      repositories.evidence.activeRuns(keys),
-      repositories.runs.findActiveMany(keys)
+    const keysOf = (list: readonly DossierSubject[]) =>
+      list.flatMap((subject) => [
+        subject.key,
+        ...(subject.warcraftLogsAliases ?? [])
+      ]);
+    let [activeRuns, activeDiscoveryRuns] = await Promise.all([
+      repositories.evidence.activeRuns(keysOf(subjects)),
+      repositories.runs.findActiveMany(keysOf(subjects))
     ]);
     const activeIds = new Set(
       activeRuns.map((run) => canonicalCharacterId(run.key))
     );
     if (declared) {
-      // A member left out has no active run, so the run ids and the
-      // discovery flag below need no filtering.
       const running = new Set([
         ...activeIds,
         ...activeDiscoveryRuns.map((run) => canonicalCharacterId(run.rootKey))
       ]);
-      const shown = subjects.map((subject, index) =>
-        requestedForBot(subject, evidence[index], declared, running)
+      // The filter runs over every member, past the ceiling too (#939), but
+      // needs only whether each has collected evidence: one set-based read.
+      // Only the members shown are hydrated, so the evidence reads stay
+      // bounded by the ceiling as they were before the filter moved.
+      const collected = await collectedIds(subjects, repositories, at);
+      const kept = subjects.filter((subject) =>
+        requestedForBot(subject, collected, declared, running)
       );
-      subjects = subjects.filter((_subject, index) => shown[index]);
-      evidence = evidence.filter((_item, index) => shown[index]);
+      const ceiling = options.config.DOSSIER_CHARACTER_CEILING;
+      subjects = kept.slice(0, ceiling);
+      skipped = kept.slice(ceiling);
+      // A member left out by the filter has no active run, but one past the
+      // ceiling may: the run ids and the discovery flag speak only for the
+      // members shown, as they did when only those were read.
+      const shownIds = new Set(keysOf(subjects).map(canonicalCharacterId));
+      activeRuns = activeRuns.filter((run) =>
+        shownIds.has(canonicalCharacterId(run.key))
+      );
+      activeDiscoveryRuns = activeDiscoveryRuns.filter((run) =>
+        shownIds.has(canonicalCharacterId(run.rootKey))
+      );
     }
+    const evidence = await readStoredEvidence(subjects, repositories, at);
     const views = subjects.map((subject, index) => {
       const active = [subject.key, ...(subject.warcraftLogsAliases ?? [])].some(
         (key) => activeIds.has(canonicalCharacterId(key))
@@ -2216,7 +2191,7 @@ export function createApplicantDossierService(options: {
       if (!target) return { kind: "invalid", code: "invalid_character_url" };
       const repositories = scopedRepositories(scope);
       if (repositories.manualConnections.setGroupExcluded) {
-        const group = await repositories.groupReads?.read(root, new Date());
+        const group = await repositories.groupReads.read(root, new Date());
         const targetId = group?.graph.idOf(target);
         const keys =
           targetId && group
@@ -2357,7 +2332,11 @@ export function createApplicantDossierService(options: {
         // active: the one case the web client asks for the initial scope in.
         // Without that, a direct call queued a full collection at public-read
         // limits and left no search behind (#709).
-        const group = await repositories.groupReads?.read(key, new Date());
+        // A never-seen character has no characters row until its first
+        // discovery publishes, so during that first search there is no group
+        // read: the active run is read directly. This is a live path, not a
+        // fallback for stores without a group read (#939).
+        const group = await repositories.groupReads.read(key, new Date());
         const active = group
           ? groupMemberFacts(group, key).runs.some((run) =>
               ["queued", "running", "retrying"].includes(run.status)

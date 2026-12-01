@@ -403,4 +403,80 @@ describe("bot dossier reads from the group (#932)", () => {
     expect(read.status).toEqual(["o"]);
     expect(read.characters.map((c) => c.name)).toEqual(["o"]);
   });
+
+  it("leaves unrequested members out before the display ceiling, so they cannot cost a slot (#939)", async () => {
+    // Break caught: the 50-character ceiling was cut before the bot's
+    // derive filter. Fifty-five members nobody requested sorted ahead of
+    // five with evidence, took the ceiling's slots, were then dropped, and
+    // the evidenced five were pushed past the ceiling: hidden, and their
+    // request_cap shortfall turned a settled dossier "partial".
+    expect(config.DOSSIER_CHARACTER_CEILING).toBe(50);
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const named = (prefix: string, count: number) =>
+      Array.from(
+        { length: count },
+        (_, index) =>
+          `${prefix}${letters[Math.floor(index / 26)]}${letters[index % 26]}`
+      );
+    const unrequested = named("b", 55);
+    const evidenced = named("z", 5);
+    await ensure("o", "a", ...unrequested, ...evidenced);
+    await publish("o", ["a"]);
+    await publish("a", [...unrequested, ...evidenced]);
+    for (const name of ["o", "a", ...evidenced]) await evidence(name);
+
+    const read = await bot();
+    expect(read.characters.map((c) => c.name).sort()).toEqual(
+      ["a", "o", ...evidenced].sort()
+    );
+    expect(read.status.sort()).toEqual(["a", "o", ...evidenced].sort());
+    expect(read.state).toBe("ready");
+    expect(read.summaryState).toBe("ready");
+  });
+
+  it("still caps the members it shows at the display ceiling (#939)", async () => {
+    // Break caught: moving the filter ahead of the ceiling must not drop
+    // the ceiling itself; 52 evidenced members still show 50 and read
+    // partial for the two past it.
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const members = Array.from(
+      { length: 51 },
+      (_, index) => `m${letters[Math.floor(index / 26)]}${letters[index % 26]}`
+    );
+    await ensure("o", ...members);
+    await publish("o", members);
+    for (const name of ["o", ...members]) await evidence(name);
+
+    const read = await bot();
+    expect(read.characters).toHaveLength(50);
+    expect(read.status).toHaveLength(50);
+    expect(read.state).toBe("partial");
+  });
+
+  it("reports only the shown members' runs when a running member is past the ceiling (#939)", async () => {
+    // Break caught: reading every member's runs to apply the filter first
+    // let a member past the ceiling put its run id in the status, which
+    // the bot would then poll for a character it never shows, and its
+    // discovery run read the dossier as collecting.
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const members = Array.from(
+      { length: 50 },
+      (_, index) => `m${letters[Math.floor(index / 26)]}${letters[index % 26]}`
+    );
+    await ensure("o", ...members, "zz");
+    await publish("o", [...members, "zz"]);
+    for (const name of ["o", ...members]) await evidence(name);
+    await evidence("zz", "running");
+    // And its own discovery: past the ceiling, it must not hold the bot at
+    // collecting either.
+    await repositories.runs.createOrReuse(key("zz"), "anonymous");
+
+    const status = await dossiers().readStatus(key("o"));
+    if (status.kind !== "ok") throw new Error("expected a dossier");
+    expect(status.evidence.map((e) => e.key.name)).not.toContain("zz");
+    expect(botDossierStatusOf(status)).toMatchObject({
+      evidenceRunIds: [],
+      state: "partial"
+    });
+  });
 });

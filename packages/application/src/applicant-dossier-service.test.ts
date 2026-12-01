@@ -134,7 +134,6 @@ function withGroupRead(repositories: Repositories): GroupRead {
 function fixture(
   options: {
     snapshot?: StoredSnapshot | null;
-    containingSnapshot?: StoredSnapshot | null;
     characterCap?: number;
     warcraftLogsRequestCap?: number;
     providerConcurrency?: number;
@@ -231,11 +230,6 @@ function fixture(
         .fn()
         .mockResolvedValue(
           "snapshot" in options ? options.snapshot : storedSnapshot()
-        ),
-      getCurrentDeclaringCharacter: vi
-        .fn()
-        .mockResolvedValue(
-          "containingSnapshot" in options ? options.containingSnapshot : null
         ),
       create: vi.fn(),
       createAndFinishFingerprintSweep: vi.fn(),
@@ -423,6 +417,19 @@ function fixture(
   // Dossier reads resolve from the group read only (#932): the mocks answer
   // it with the group their snapshots and manual connections make.
   repositories.groupReads = groupReadFromMocks(repositories);
+  // The set-based read answers as getCompleted's implementation would,
+  // without counting as a hydration (#939).
+  repositories.evidence.collectedKeys = vi.fn(
+    async (keys: readonly CharacterKey[]) => {
+      const answer = vi
+        .mocked(repositories.evidence.getCompleted)
+        .getMockImplementation();
+      const found: CharacterKey[] = [];
+      for (const key of keys)
+        if ((await answer?.(key))?.run.completedAt) found.push(key);
+      return found;
+    }
+  );
   const search = {
     create: vi.fn().mockResolvedValue({
       kind: "character",
@@ -1352,6 +1359,27 @@ describe("applicant dossier service", () => {
     );
   });
 
+  it("collects initial evidence for a first search, before the character has a row (#939)", async () => {
+    // Break caught: a never-seen character gets its characters row only when
+    // discovery publishes, so during its first search the group read is
+    // null. Reading that as "nothing collecting" withheld the initial dossier
+    // for every first search; the active discovery run is the answer.
+    const { dossiers, repositories } = fixture({
+      snapshot: null,
+      storedEvidence: false,
+      activeDiscoveryRun: true
+    });
+    await expect(repositories.groupReads.read(root, new Date())).resolves.toBe(
+      null
+    );
+
+    await expect(dossiers.readInitial(root)).resolves.toMatchObject({
+      kind: "ready",
+      dossier: { research: { state: "initial" } }
+    });
+    expect(repositories.runs.findActive).toHaveBeenCalledWith(root);
+  });
+
   it("shows stored initial evidence without asking after a discovery run", async () => {
     // Completed evidence is already public dossier material, so showing it
     // needs no search; the ordinary read serves it the same way.
@@ -1835,6 +1863,11 @@ describe("applicant dossier service", () => {
       RATE_LIMIT_HASH_SECRET: "r".repeat(32)
     });
     const searchRepositories = {
+      groupReads: {
+        async read() {
+          return null;
+        }
+      },
       searchReservations: {
         async reserve() {
           return {
@@ -3344,40 +3377,6 @@ describe("applicant dossier service", () => {
     expect(warcraftLogs.getFirstKillReports).not.toHaveBeenCalled();
   });
 
-  it("does not borrow a fingerprint-derived membership", async () => {
-    // Break caught: an inferred link is not strong enough to present another
-    // root's whole alt list under the searched character's name.
-    const { dossiers } = fixture({
-      snapshot: null,
-      containingSnapshot: storedSnapshot()
-    });
-
-    const result = await dossiers.read(alt);
-
-    expect(result).toMatchObject({
-      kind: "ready",
-      dossier: {
-        root: alt,
-        characters: [{ key: alt, source: "submitted" }],
-        research: { state: "initial" }
-      }
-    });
-  });
-
-  it("prefers a character's own snapshot to one it is a member of", async () => {
-    const { dossiers, repositories } = fixture({
-      containingSnapshot: storedSnapshot()
-    });
-
-    await expect(dossiers.read(root)).resolves.toMatchObject({
-      kind: "ready",
-      dossier: { root, research: { state: "complete" } }
-    });
-    expect(
-      repositories.snapshots.getCurrentDeclaringCharacter
-    ).not.toHaveBeenCalled();
-  });
-
   it("reads cached root-only evidence without contacting snapshot repositories", async () => {
     // Break caught: initial dossier reads could bypass the durable cache and re-query Warcraft Logs.
     const { dossiers, repositories, runsCreate, warcraftLogs } = fixture();
@@ -4265,6 +4264,39 @@ describe("manually connected characters", () => {
     );
     expect(manualAltCharacter).toMatchObject({ source: "fingerprint_derived" });
     expect(manualAltCharacter?.excluded).toBeUndefined();
+  });
+
+  it("hydrates only the members the bot shows, past the ceiling too (#939)", async () => {
+    // Break caught: the bot's derive filter runs over every member, past the
+    // ceiling too. Hydrating each to read its collectedAt put a suppression
+    // check and about seven queries per member on the bounded web pool, for
+    // a whole group rather than the members shown. Past the ceiling only the
+    // set-based collectedKeys read may run.
+    const { dossiers, repositories } = fixture({ characterCap: 1 });
+    Object.assign(repositories, {
+      suppressions: { isActive: vi.fn().mockResolvedValue(false) },
+      characters: { find: vi.fn().mockResolvedValue(true) }
+    });
+    Object.assign(repositories.runs, {
+      findActiveMany: vi.fn().mockResolvedValue([])
+    });
+    Object.assign(repositories.evidence, {
+      activeRuns: vi.fn().mockResolvedValue([])
+    });
+
+    const status = await dossiers.readStatus(root);
+
+    if (status.kind !== "ok") throw new Error("expected a dossier");
+    const shown = status.evidence.map((item) => item.key.name);
+    expect(shown).toHaveLength(1);
+    const members = vi
+      .mocked(repositories.evidence.collectedKeys)
+      .mock.calls.flatMap(([keys]) => keys.map((key) => key.name));
+    expect(new Set(members).size).toBeGreaterThan(1);
+    const hydrated = vi
+      .mocked(repositories.evidence.getCompleted)
+      .mock.calls.map(([key]) => key.name);
+    expect([...new Set(hydrated)]).toEqual(shown);
   });
 
   it("spends no character-cap slot on an excluded connection", async () => {

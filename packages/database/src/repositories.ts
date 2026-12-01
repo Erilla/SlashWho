@@ -167,16 +167,6 @@ export interface SnapshotRepository {
   ): Promise<StoredSnapshot | null>;
   getCurrent(key: CharacterKey): Promise<StoredSnapshot | null>;
   /**
-   * The newest current snapshot of another root that lists this key as a
-   * Raider.IO-declared member (`claimed` or `declared_main`). Only each root's
-   * latest completed snapshot is considered, so a newer observation that drops
-   * the character retires the claim, and the source is filtered before the
-   * newest is chosen, so a newer inferred membership elsewhere cannot hide it.
-   */
-  getCurrentDeclaringCharacter?(
-    key: CharacterKey
-  ): Promise<StoredSnapshot | null>;
-  /**
    * Characters whose current snapshot stores this key as their direct declared
    * main. Only the first declared-main membership is direct (later ones are a
    * forward chain), and only the latest completed snapshot per declaring root
@@ -1408,6 +1398,13 @@ export interface EvidenceRepository {
     key: CharacterKey,
     measureReadStep?: EvidenceReadStepMeasurement
   ): Promise<CompletedCharacterEvidence | null>;
+  /**
+   * The keys whose completed evidence has a collection time: for each key,
+   * the same answer as `getCompleted(key)?.run.completedAt != null`, in one
+   * query and with nothing hydrated. The bot's derive filter needs only this
+   * for members past the display ceiling (#939).
+   */
+  collectedKeys(keys: readonly CharacterKey[]): Promise<CharacterKey[]>;
   /** Records a successful legacy rank fallback on the published kill itself. */
   recordHistoricRankLookup(
     killId: string,
@@ -1664,8 +1661,6 @@ export type FingerprintAdmissionDispatch =
   | { kind: "settled" };
 
 export interface FingerprintSweepRepository {
-  /** True when a dossier visit may start a new cadence-gated sweep. */
-  isDueForVisit?(key: CharacterKey, cadenceCutoff: Date): Promise<boolean>;
   requestAdmission(input: {
     runId: string;
     key: CharacterKey;
@@ -2231,7 +2226,7 @@ export type CharacterGroupMerge = Readonly<{
 }>;
 
 export interface Repositories {
-  groupReads?: GroupReadRepository;
+  groupReads: GroupReadRepository;
   fingerprintDeliveries?: import("./fingerprint-delivery").FingerprintDeliveryRepository;
   accountAuth: AccountAuthRepository;
   accountMail: AccountMailRepository;
