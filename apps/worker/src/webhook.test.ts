@@ -9,7 +9,7 @@ describe("postWebhook", () => {
     const fetch = vi
       .fn()
       .mockResolvedValue(new Response(null, { status: 204 }));
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
     await postWebhook(
       "https://example.test/hook",
@@ -24,13 +24,14 @@ describe("postWebhook", () => {
       signal: expect.any(AbortSignal)
     });
     expect(logger.info).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it("logs a refusal with its status, and never the URL", async () => {
     const fetch = vi
       .fn()
       .mockResolvedValue(new Response(null, { status: 404 }));
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
     await postWebhook(
       "https://example.test/hook/secret",
@@ -38,17 +39,22 @@ describe("postWebhook", () => {
       { fetch, logger, failureRecord }
     );
 
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       ...failureRecord,
       failure: "http_status",
       status: 404
     });
-    expect(JSON.stringify(logger.info.mock.calls)).not.toContain("secret");
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("secret");
   });
 
   it("logs a network failure or timeout rather than throwing", async () => {
-    const fetch = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
-    const logger = { info: vi.fn() };
+    const fetch = vi
+      .fn()
+      .mockRejectedValue(
+        new TypeError("fetch failed: https://example.test/hook/secret")
+      );
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
     await expect(
       postWebhook(
@@ -58,14 +64,19 @@ describe("postWebhook", () => {
       )
     ).resolves.toBeUndefined();
 
-    expect(logger.info).toHaveBeenCalledWith({
+    // At warn, with the error's class: a timeout and a dropped connection
+    // differ there (#869, #870). Never the message, which holds the URL.
+    expect(logger.warn).toHaveBeenCalledWith({
       ...failureRecord,
-      failure: "network_or_timeout"
+      failure: "network_or_timeout",
+      errorName: "TypeError",
+      errorCode: null
     });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("secret");
   });
 
   it("throws after logging when asked to, for an alert job that must retry (#903)", async () => {
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     for (const fetch of [
       vi.fn().mockResolvedValue(new Response(null, { status: 500 })),
       vi.fn().mockRejectedValue(new TypeError("fetch failed"))
@@ -78,6 +89,6 @@ describe("postWebhook", () => {
         )
       ).rejects.toMatchObject({ code: "webhook_delivery_failed" });
     }
-    expect(logger.info).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
   });
 });

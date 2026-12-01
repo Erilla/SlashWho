@@ -72,7 +72,7 @@ describe("worker main", () => {
       await expect(
         main({
           loadConfig: () => ({ ...config, port: occupied.port }),
-          createLogger: () => ({ info() {} }),
+          createLogger: () => ({ info() {}, warn() {}, error() {} }),
           createRuntime: async () => ({
             health: async () => ({ live: true, ready: true }),
             probe: async () => ({
@@ -101,11 +101,12 @@ describe("worker main", () => {
       code: "EADDRINUSE"
     });
     const terminate = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
     await expect(
       main({
         loadConfig: () => config,
-        createLogger: () => ({ info() {} }),
+        createLogger: () => logger,
         createRuntime: async () => ({
           health: async () => ({ live: true, ready: true }),
           probe: async () => ({
@@ -126,6 +127,12 @@ describe("worker main", () => {
 
     expect(terminate).toHaveBeenCalledTimes(1);
     expect(terminate).toHaveBeenCalledWith(1);
+    // Break caught: the record carried no error at all, at info (#869, #870).
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith({
+      event: "worker_stop_failed",
+      errorName: "DiscoveryQueueStopTimeoutError",
+      errorCode: "discovery_queue_stop_timeout"
+    });
   });
 
   it("consumes a signal-stop rejection and requests non-graceful termination", async () => {
@@ -141,9 +148,10 @@ describe("worker main", () => {
       onUnhandled = () => resolve("unhandled");
       process.once("unhandledRejection", onUnhandled);
     });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     await main({
       loadConfig: () => config,
-      createLogger: () => ({ info() {} }),
+      createLogger: () => logger,
       createRuntime: async () => ({
         health: async () => ({ live: true, ready: true }),
         probe: async () => ({
@@ -173,16 +181,24 @@ describe("worker main", () => {
       ]);
       expect(outcome).toBe("terminated");
       expect(terminate).toHaveBeenCalledWith(1);
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith({
+        event: "worker_stop_failed",
+        errorName: "Error",
+        errorCode: "discovery_queue_stop_timeout"
+      });
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain(
+        "settlement"
+      );
     } finally {
       process.removeListener("SIGTERM", listener!);
       process.removeListener("unhandledRejection", onUnhandled);
     }
   });
 
-  it("logs a startup failure by error class and exits non-zero", async () => {
+  it("logs a startup failure at error, by class and code, and exits non-zero", async () => {
     // Break caught: a crash-looping deploy logged no reason for the failure.
     class DatabaseStartupError extends Error {}
-    const info = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const target = Object.assign(new EventEmitter(), {
       exitCode: undefined as number | undefined
     });
@@ -190,9 +206,11 @@ describe("worker main", () => {
     await startWorker(
       {
         loadConfig: () => config,
-        createLogger: () => ({ info }),
+        createLogger: () => logger,
         createRuntime: async () => {
-          throw new DatabaseStartupError("postgres://user:secret@host/db");
+          throw new DatabaseStartupError(
+            "Fakename#1234 postgres://user:secret@host/db"
+          );
         },
         startHealthServer,
         terminate() {}
@@ -200,10 +218,15 @@ describe("worker main", () => {
       target
     );
 
-    expect(info).toHaveBeenCalledExactlyOnceWith({
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith({
       event: "worker_start_failed",
-      errorName: "DatabaseStartupError"
+      errorName: "DatabaseStartupError",
+      errorCode: null
     });
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.error.mock.calls)).not.toMatch(
+      /secret|Fakename/
+    );
     expect(target.exitCode).toBe(1);
     expect(target.listenerCount("uncaughtException")).toBe(1);
     expect(target.listenerCount("unhandledRejection")).toBe(1);
@@ -211,7 +234,7 @@ describe("worker main", () => {
 
   it("logs a config failure, which happens before the runtime exists", async () => {
     // Break caught: a logger created after loadConfig cannot report its failure.
-    const info = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const target = Object.assign(new EventEmitter(), {
       exitCode: undefined as number | undefined
     });
@@ -221,7 +244,7 @@ describe("worker main", () => {
         loadConfig: () => {
           throw new TypeError("DATABASE_URL is missing");
         },
-        createLogger: () => ({ info }),
+        createLogger: () => logger,
         createRuntime: async () => {
           throw new Error("unreachable");
         },
@@ -231,9 +254,10 @@ describe("worker main", () => {
       target
     );
 
-    expect(info).toHaveBeenCalledExactlyOnceWith({
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith({
       event: "worker_start_failed",
-      errorName: "TypeError"
+      errorName: "TypeError",
+      errorCode: null
     });
     expect(target.exitCode).toBe(1);
   });

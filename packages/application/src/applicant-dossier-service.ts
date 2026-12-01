@@ -6,6 +6,7 @@ import {
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
 import { reportWebRejoins } from "./group-merge-alert";
+import { logFailure, type StructuredLogger } from "./log-levels";
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
   CharacterGroupMerge,
@@ -1523,7 +1524,7 @@ export function createApplicantDossierService(options: {
   config: ApplicationConfig;
   evidenceJobCredentialEncryptionKey: Buffer;
   onCacheEvent?: ((source: string, event: string) => void) | undefined;
-  logger?: { info(value: Record<string, unknown>): void };
+  logger?: StructuredLogger;
 }): ApplicantDossierService {
   const { gatewaysFor, scopedConcurrency } = createDossierGateways(options);
   // Built per call and never captured at construction: this service is a
@@ -2109,8 +2110,12 @@ export function createApplicantDossierService(options: {
       ) {
         await scopedRepositories(scope)
           .recentSearches?.record?.(key)
-          ?.catch(() => {
-            options.logger?.info({ event: "dossier_search_record_failed" });
+          ?.catch((error: unknown) => {
+            logFailure(
+              options.logger,
+              { event: "dossier_search_record_failed" },
+              error
+            );
           });
       }
       return result;
@@ -2407,8 +2412,12 @@ export function createApplicantDossierService(options: {
             group
           )
         )
-        .catch(() => {
-          options.logger?.info({ event: "fingerprint_sweep_schedule_failed" });
+        .catch((error: unknown) => {
+          logFailure(
+            options.logger,
+            { event: "fingerprint_sweep_schedule_failed" },
+            error
+          );
         });
 
       const at = new Date();

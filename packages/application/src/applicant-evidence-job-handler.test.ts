@@ -1,3 +1,4 @@
+import { levelOf, recordingLogger } from "./test-support/recording-logger";
 import { readFileSync } from "node:fs";
 
 import type {
@@ -2045,7 +2046,7 @@ describe("applicant evidence job handler", () => {
       warcraftLogs,
       parseRequestCap: 48,
       pointsReserve: 5_000,
-      logger: { info: (record) => records.push(record) }
+      logger: recordingLogger((record) => records.push(record))
     });
 
     await handler.execute(run.id);
@@ -2264,7 +2265,7 @@ describe("applicant evidence job handler", () => {
           tierBests: []
         }))
       },
-      logger: { info: (value) => infos.push(value) }
+      logger: recordingLogger((value) => infos.push(value))
     });
 
     await handler.execute(run.id);
@@ -2341,7 +2342,7 @@ describe("applicant evidence job handler", () => {
         evidence,
         warcraftLogs,
         monotonic: () => clock.now,
-        logger: { info: (value) => infos.push(value) }
+        logger: recordingLogger((value) => infos.push(value))
       });
       await handler.execute(run.id);
       return { record: infos.at(-1), cost: evidence.costs.at(-1) };
@@ -2576,7 +2577,7 @@ describe("applicant evidence job handler", () => {
       const handler = handlerFor({
         evidence,
         warcraftLogs: scanningGateway(0, 2_523.24),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await expect(handler.execute(run.id, context)).resolves.toBeUndefined();
@@ -2849,7 +2850,7 @@ describe("applicant evidence job handler", () => {
       const records: Array<Record<string, unknown>> = [];
       const handler = handlerFor({
         ...baseOptions(),
-        logger: { info: (record) => records.push(record) },
+        logger: recordingLogger((record) => records.push(record)),
         monotonic: (() => {
           let index = 0;
           const steps = [0, 50, 50, 50];
@@ -2897,7 +2898,7 @@ describe("applicant evidence job handler", () => {
             return collect();
           }
         },
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await attributeThrottlesTo({ runId: "run-1" }, () =>
@@ -2933,7 +2934,7 @@ describe("applicant evidence job handler", () => {
         let now = 0;
         const handler = handlerFor({
           ...baseOptions(),
-          logger: { info: (record) => records.push(record) },
+          logger: recordingLogger((record) => records.push(record)),
           monotonic: () => now,
           blizzard: {
             getCompletedAchievements: async () => {
@@ -3006,7 +3007,7 @@ describe("applicant evidence job handler", () => {
             };
           }
         },
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await handler.execute("run-2");
@@ -3048,7 +3049,7 @@ describe("applicant evidence job handler", () => {
             };
           }
         },
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await handler.execute("run-timed");
@@ -3079,7 +3080,7 @@ describe("applicant evidence job handler", () => {
             code: "rate_limited" as const
           })
         },
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await handler.execute("run-2");
@@ -3097,7 +3098,7 @@ describe("applicant evidence job handler", () => {
       const handler = handlerFor({
         ...baseOptions(),
         evidence: evidenceStore({ claim: async () => null }),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await handler.execute("run-3");
@@ -3125,7 +3126,7 @@ describe("applicant evidence job handler", () => {
             costs.push(cost);
           }
         }),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await handler.execute("run-origin", {
@@ -3176,7 +3177,7 @@ describe("applicant evidence job handler", () => {
             wipes: []
           })
         },
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await handler.execute("run-5");
@@ -3199,7 +3200,7 @@ describe("applicant evidence job handler", () => {
       controller.abort(new Error("aborted"));
       const handler = handlerFor({
         ...baseOptions(),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await expect(
@@ -3212,6 +3213,8 @@ describe("applicant evidence job handler", () => {
 
       expect(records).toHaveLength(1);
       expect(records[0]).toMatchObject({ outcome: "cancelled" });
+      // A cancelled run ended as designed: not a failure (#869).
+      expect(levelOf(records[0])).toBe("info");
     });
 
     it("records an unexpected_error outcome exactly once and stops rather than rethrowing", async () => {
@@ -3228,7 +3231,7 @@ describe("applicant evidence job handler", () => {
             throw failure;
           }
         }),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       // A real queue context, so the stop is the classification's doing and
@@ -3250,6 +3253,8 @@ describe("applicant evidence job handler", () => {
         // throws too and the run leaves the active set the only way left.
         stopDisposition: "failed"
       });
+      // An unexplained error is a failure the queue carried on from (#869).
+      expect(levelOf(records[0])).toBe("warn");
     });
 
     it("names the cause of an unexpected error on the record", async () => {
@@ -3265,7 +3270,7 @@ describe("applicant evidence job handler", () => {
             throw new RangeError("character_evidence_publication_invalid");
           }
         }),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await expect(handler.execute("run-7a")).resolves.toBeUndefined();
@@ -3292,7 +3297,7 @@ describe("applicant evidence job handler", () => {
             );
           }
         }),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await expect(handler.execute("run-7b")).resolves.toBeUndefined();
@@ -3320,7 +3325,7 @@ describe("applicant evidence job handler", () => {
             );
           }
         }),
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await expect(handler.execute("run-7c")).resolves.toBeUndefined();
@@ -3363,7 +3368,7 @@ describe("applicant evidence job handler", () => {
           })
         }),
         decryptionKey: encryptionKey,
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await handler.execute("run-8");
@@ -3558,7 +3563,7 @@ describe("applicant evidence job handler", () => {
               };
             }
           },
-          logger: { info: (record) => records.push(record) },
+          logger: recordingLogger((record) => records.push(record)),
           monotonic: () => (clock += 5)
         });
 
@@ -3816,7 +3821,7 @@ describe("applicant evidence job handler", () => {
         const handler = handlerFor({
           ...baseOptions(),
           evidence,
-          logger: { info: (record) => records.push(record) }
+          logger: recordingLogger((record) => records.push(record))
         });
 
         await expect(
@@ -3848,7 +3853,7 @@ describe("applicant evidence job handler", () => {
               throw new Error("insert failed");
             }
           }),
-          logger: { info: (record) => records.push(record) }
+          logger: recordingLogger((record) => records.push(record))
         });
 
         await expect(handler.execute("run-cost-7")).resolves.toBeUndefined();
@@ -3856,8 +3861,15 @@ describe("applicant evidence job handler", () => {
         expect(published).toEqual(["run-cost-7"]);
         expect(records).toEqual([
           expect.objectContaining({ outcome: "complete" }),
-          expect.objectContaining({ event: "evidence_run_cost_record_failed" })
+          {
+            event: "evidence_run_cost_record_failed",
+            runId: "run-cost-7",
+            errorName: "Error",
+            errorCode: null
+          }
         ]);
+        // The cause is kept now that `bestEffort` hands it on (#870).
+        expect(records.map(levelOf)).toEqual(["info", "warn"]);
       });
 
       it("records the cost after the outcome has been logged", async () => {
@@ -3872,11 +3884,9 @@ describe("applicant evidence job handler", () => {
               order.push("cost");
             }
           }),
-          logger: {
-            info: (record) => {
-              order.push(record.event === "evidence_job" ? "log" : "other");
-            }
-          }
+          logger: recordingLogger((record) => {
+            order.push(record.event === "evidence_job" ? "log" : "other");
+          })
         });
 
         await handler.execute("run-cost-8");
@@ -4077,23 +4087,41 @@ describe("applicant evidence job handler", () => {
         }),
         evidenceRunNotifier: {
           started: () => {
-            throw new Error("webhook down");
+            throw new TypeError(
+              "Fakename#1234 https://discord.com/api/webhooks/1/secret"
+            );
           },
           finished: () => {
-            throw new Error("webhook down");
+            throw new Error("webhook_delivery_failed");
           }
         },
-        logger: { info: (record) => records.push(record) }
+        logger: recordingLogger((record) => records.push(record))
       });
 
       await expect(handler.execute("run-5")).resolves.toBeUndefined();
 
       expect(published).toHaveLength(1);
-      expect(
-        records.filter(
-          (entry) => entry.event === "evidence_run_announcement_failed"
-        )
-      ).toHaveLength(2);
+      const failures = records.filter(
+        (entry) => entry.event === "evidence_run_announcement_failed"
+      );
+      expect(failures).toEqual([
+        {
+          event: "evidence_run_announcement_failed",
+          runId: "run-5",
+          phase: "started",
+          errorName: "TypeError",
+          errorCode: null
+        },
+        {
+          event: "evidence_run_announcement_failed",
+          runId: "run-5",
+          phase: "finished",
+          errorName: "Error",
+          errorCode: "webhook_delivery_failed"
+        }
+      ]);
+      expect(failures.map(levelOf)).toEqual(["warn", "warn"]);
+      expect(JSON.stringify(records)).not.toMatch(/Fakename|discord\.com/);
     });
   });
 
@@ -6291,7 +6319,7 @@ describe("applicant evidence job handler", () => {
             resolveCharacter
           },
           pointsReserve: 0,
-          logger: { info: (value) => infos.push(value) }
+          logger: recordingLogger((value) => infos.push(value))
         });
 
         await handler.execute(run.id);

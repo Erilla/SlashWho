@@ -1,7 +1,10 @@
-import { decryptAccountMail } from "@slashwho/application";
+import {
+  decryptAccountMail,
+  logFailure,
+  type StructuredLogger
+} from "@slashwho/application";
 import type { AccountMailRepository } from "@slashwho/database";
 import { type Clock, elapsedMs, monotonicClock } from "./cycle-log";
-import { errorName } from "./process-errors";
 
 export type AccountMailConfig = {
   resendApiKey: string;
@@ -9,11 +12,44 @@ export type AccountMailConfig = {
   accountCredentialEncryptionKey: Buffer;
 };
 
-/** Named so a failed tick's `errorName` separates the provider from storage. */
+/**
+ * What went wrong with a Resend request, closed so it can be logged: a
+ * refusal (with its status), the request's own timeout, the worker's stop
+ * aborting it, or anything else on the way.
+ */
+export type AccountMailFailure =
+  "http_status" | "timeout" | "aborted" | "network";
+
+/**
+ * Named so a failed tick's `errorName` separates the provider from storage.
+ * Its message is always the code; what went wrong is in `failure` and
+ * `status`, passed as an object so they are never read as an error code.
+ */
 export class AccountMailDeliveryError extends Error {
-  constructor() {
+  readonly failure: AccountMailFailure;
+  readonly status: number | null;
+
+  constructor(detail: { failure: AccountMailFailure; status?: number }) {
     super("account_mail_delivery_failed");
+    this.failure = detail.failure;
+    this.status = detail.status ?? null;
   }
+}
+
+function deliveryFailure(error: unknown): AccountMailFailure {
+  const name = (error as { name?: unknown } | null)?.name;
+  if (name === "TimeoutError") return "timeout";
+  if (name === "AbortError") return "aborted";
+  return "network";
+}
+
+/** A failed tick's closed delivery fields; nothing for a storage failure. */
+function deliveryFields(error: unknown): Record<string, unknown> {
+  if (!(error instanceof AccountMailDeliveryError)) return {};
+  return {
+    failure: error.failure,
+    ...(error.status === null ? {} : { status: error.status })
+  };
 }
 
 export async function sendResend(
@@ -23,8 +59,9 @@ export async function sendResend(
   fetch: typeof globalThis.fetch = globalThis.fetch,
   signal?: AbortSignal
 ): Promise<void> {
+  let response: Response;
   try {
-    const response = await fetch("https://api.resend.com/emails", {
+    response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${config.resendApiKey}`,
@@ -39,9 +76,14 @@ export async function sendResend(
     });
     // Never read or log provider response bodies, including errors.
     await response.body?.cancel();
-    if (!response.ok) throw new Error();
-  } catch {
-    throw new AccountMailDeliveryError();
+  } catch (error) {
+    throw new AccountMailDeliveryError({ failure: deliveryFailure(error) });
+  }
+  if (!response.ok) {
+    throw new AccountMailDeliveryError({
+      failure: "http_status",
+      status: response.status
+    });
   }
 }
 
@@ -86,7 +128,7 @@ export class AccountMailStopTimeoutError extends Error {
 export function startAccountMailWorker(
   repository: AccountMailRepository,
   config: AccountMailConfig,
-  logger?: { info(event: Record<string, unknown>): void },
+  logger?: StructuredLogger,
   options: { clock?: Clock } = {}
 ): { stop(timeoutMs?: number): Promise<void> } {
   let stopped = false;
@@ -103,11 +145,15 @@ export function startAccountMailWorker(
           signal: controller.signal
         });
       } catch (error) {
-        logger?.info({
-          event: "account_mail_delivery_failed",
-          durationMs: elapsedMs(clock, startedAt),
-          errorName: errorName(error)
-        });
+        logFailure(
+          logger,
+          {
+            event: "account_mail_delivery_failed",
+            durationMs: elapsedMs(clock, startedAt),
+            ...deliveryFields(error)
+          },
+          error
+        );
       }
       // An idle tick claims nothing and recurs every five seconds, so only a
       // tick that sent something earns a record.

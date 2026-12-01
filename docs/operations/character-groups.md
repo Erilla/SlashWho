@@ -127,8 +127,9 @@ deliberately. Each is caught afterwards by the rejoin alert.
   `durationMs`. It comes from the expiry step, which runs first in the hourly
   maintenance, capped at 15 s of the 30 s groups budget. The recompute cycle
   takes what remains.
-- **`character_groups_expiry_failed`** with `errorName`, `errorCode` when
-  there is a safe one, and `durationMs`. The recompute cycle still runs.
+- **`character_groups_expiry_failed`**, at warn, with `errorName`,
+  `errorCode` (`null` when there is no safe one), and `durationMs`. The
+  recompute cycle still runs.
 - **`applicant_links`** gains `skipped_rejected`.
 
 ### Rollback
@@ -472,8 +473,9 @@ someone opens the page or its own discovery runs.
   with no webhook, and counts merges through manual links as well as
   observed ones;
 - `character_groups_write` with `unknownCharacters`;
-- `character_groups_write_failed` with `stage` (`write` or `recompute`),
-  `errorName`, and `errorCode` when there is a safe one: the PostgreSQL
+- `character_groups_write_failed`, at warn, with `stage` (`write` or
+  `recompute`), `errorName`, and `errorCode` (`null` when there is no safe
+  one): the PostgreSQL
   SQLSTATE (`55P03` is a lock timeout), or the repository's own error code.
   The maintenance pass adds `durationMs`.
 

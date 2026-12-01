@@ -191,7 +191,7 @@ it("continues notifying later applicants when one delivery throws", async () => 
       if (received.length === 1) throw new Error("webhook unavailable");
     }
   );
-  const logger = { info: vi.fn() };
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   await announceNewApplicantIntents(
     {
       baseline: false,
@@ -211,8 +211,10 @@ it("continues notifying later applicants when one delivery throws", async () => 
     logger
   );
   expect(received).toEqual(["First#111", "Second#222"]);
-  expect(logger.info).toHaveBeenCalledWith({
-    event: "applicant_announcement_failed"
+  expect(logger.warn).toHaveBeenCalledWith({
+    event: "applicant_announcement_failed",
+    errorName: "Error",
+    errorCode: null
   });
 });
 
@@ -240,6 +242,34 @@ it("resolves the worker account key only while active and at the reserved versio
   expect(await resolve("alice", 1)).toBeNull();
   expect(get).toHaveBeenCalledWith("alice", "warcraftlogs");
 });
+
+type LevelledMocks = Record<
+  "info" | "warn" | "error",
+  {
+    mock: {
+      calls: unknown[][];
+      invocationCallOrder: number[];
+    };
+  }
+>;
+
+/** Every record a mocked logger wrote, in order, with its level (#869). */
+function written(
+  logger: LevelledMocks,
+  event?: string
+): Array<{ level: string; record: Record<string, unknown> }> {
+  return (["info", "warn", "error"] as const)
+    .flatMap((level) =>
+      logger[level].mock.calls.map((call, index) => ({
+        level,
+        record: call[0] as Record<string, unknown>,
+        order: logger[level].mock.invocationCallOrder[index]!
+      }))
+    )
+    .sort((a, b) => a.order - b.order)
+    .filter(({ record }) => event === undefined || record.event === event)
+    .map(({ level, record }) => ({ level, record }));
+}
 
 const config: WorkerConfig = {
   applicantWatcher: {
@@ -652,14 +682,19 @@ function maintenanceHarness(
     fakes.cleanup.evidence.mockImplementation(overrides.clearStaleCredentials);
   }
   const logged: Record<string, unknown>[] = [];
-  const logger = {
-    info: vi.fn((record: Record<string, unknown>) => {
+  const levels = new Map<Record<string, unknown>, string>();
+  const at = (level: string) =>
+    vi.fn((record: Record<string, unknown>) => {
+      levels.set(record, level);
       logged.push(record);
-    })
-  };
+    });
+  const logger = { info: at("info"), warn: at("warn"), error: at("error") };
   return {
     fakes,
     logged,
+    /** The level a logged record was written at (#869). */
+    levelOf: (record: Record<string, unknown> | undefined) =>
+      record === undefined ? undefined : levels.get(record),
     run: async () => {
       const runtime = await createWorkerRuntime(
         config,
@@ -751,7 +786,7 @@ describe("worker runtime", () => {
     // to the Blizzard client it constructs (or never wire it in the first
     // place) with nothing here to notice -- upstream throttling would then
     // vanish from the logs.
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const fetchSpy = vi.fn(
       async () =>
         new Response(null, {
@@ -840,7 +875,7 @@ describe("worker runtime", () => {
   it("swallows and logs a rejected discovery announcement", async () => {
     // Break caught: Discord rate limits a busy webhook, and a 429 that
     // propagated would fail the discovery run it was only describing.
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const fetch = vi.fn(async () => new Response(null, { status: 429 }));
     const notifier = createDiscoveryRunNotifier(
       {
@@ -860,7 +895,7 @@ describe("worker runtime", () => {
         attempt: 1
       })
     ).resolves.toBeUndefined();
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "discovery_announcement_delivery_failed",
       failure: "http_status",
       status: 429
@@ -1005,7 +1040,7 @@ describe("worker runtime", () => {
     // Break caught: a ten-character sweep announces twice per run, which is
     // squarely inside Discord's rate limit, and a 429 that propagated would
     // fail the evidence run it was only describing.
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const fetch = vi.fn(async () => new Response(null, { status: 429 }));
     const notifier = createEvidenceRunNotifier(
       {
@@ -1029,7 +1064,7 @@ describe("worker runtime", () => {
         pointsSpent: null
       })
     ).resolves.toBeUndefined();
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "evidence_announcement_delivery_failed",
       failure: "http_status",
       status: 429
@@ -1039,7 +1074,7 @@ describe("worker runtime", () => {
   it("swallows and logs an evidence announcement that never returns", async () => {
     // Break caught: a stalled webhook request would hold the evidence run
     // open behind a chat message it does not depend on.
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const fetch = vi.fn(async () => {
       throw new Error("network down");
     });
@@ -1061,9 +1096,11 @@ describe("worker runtime", () => {
         attempt: 1
       })
     ).resolves.toBeUndefined();
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "evidence_announcement_delivery_failed",
-      failure: "network_or_timeout"
+      failure: "network_or_timeout",
+      errorName: "Error",
+      errorCode: null
     });
   });
 
@@ -1241,7 +1278,7 @@ describe("worker runtime", () => {
   it("swallows and logs a non-successful maintainer webhook response", async () => {
     // Break caught: a provider outage could reject discovery work and cause the
     // durable job to retry after its sweep had already changed state.
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const fetch = vi.fn(async () => new Response(null, { status: 503 }));
     const notifier = createFingerprintAlertNotifier(
       {
@@ -1258,7 +1295,7 @@ describe("worker runtime", () => {
         details: { committedRequests: 95, hourlyBudget: 100 }
       })
     ).resolves.toBeUndefined();
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "maintainer_alert_delivery_failed",
       alertEvent: "fingerprint_reservation_pressure",
       failure: "http_status",
@@ -1269,7 +1306,7 @@ describe("worker runtime", () => {
   it("times out and swallows a stalled maintainer webhook request", async () => {
     // Break caught: an unresponsive webhook could strand a sweep indefinitely
     // even though alert delivery is only an operational side effect.
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     let requestSignal: AbortSignal | null | undefined;
     const fetch = vi.fn(
       async (
@@ -1302,10 +1339,12 @@ describe("worker runtime", () => {
       })
     ).resolves.toBeUndefined();
     expect(requestSignal?.aborted).toBe(true);
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "maintainer_alert_delivery_failed",
       alertEvent: "fingerprint_admission_blocked",
-      failure: "network_or_timeout"
+      failure: "network_or_timeout",
+      errorName: "TimeoutError",
+      errorCode: null
     });
   });
 
@@ -1365,7 +1404,7 @@ describe("worker runtime", () => {
   it("gives the discovery handler the redacting worker logger", async () => {
     // Break caught: discovery could run with no operational logging at all.
     const fakes = runtimeFakes();
-    const logger = { info() {} };
+    const logger = { info() {}, warn() {}, error() {} };
     let handlerOptions: DiscoveryJobHandlerOptions | undefined;
     fakes.dependencies.createHandler = (
       options: DiscoveryJobHandlerOptions
@@ -1908,7 +1947,9 @@ describe("worker runtime", () => {
     const fakes = runtimeFakes();
     const logged: Array<Record<string, unknown>> = [];
     const runtime = await createWorkerRuntime(config, fakes.dependencies, {
-      info: (record) => logged.push(record)
+      info: (record) => logged.push(record),
+      warn: (record) => logged.push(record),
+      error: (record) => logged.push(record)
     });
 
     await fakes.maintenanceHandler?.();
@@ -1998,7 +2039,7 @@ describe("worker runtime", () => {
         }
       ]
     });
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       fakes.dependencies,
@@ -2029,7 +2070,7 @@ describe("worker runtime", () => {
 
   it("still sweeps when the queue depth read fails", async () => {
     const fakes = runtimeFakes({ queueDepthRows: new RangeError("boom") });
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       fakes.dependencies,
@@ -2038,9 +2079,10 @@ describe("worker runtime", () => {
 
     await fakes.evidenceResumeHandler?.();
 
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "queue_depth_failed",
-      failure: "RangeError"
+      errorName: "RangeError",
+      errorCode: null
     });
     expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({ event: "evidence_resume_sweep" })
@@ -2052,7 +2094,7 @@ describe("worker runtime", () => {
     // Break caught: an admitted cycle deduplicated onto the job that queued it
     // never runs, and only a restart used to find its chain again.
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       fakes.dependencies,
@@ -2073,7 +2115,7 @@ describe("worker runtime", () => {
 
   it("still sweeps when stranded chain recovery fails", async () => {
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       fakes.dependencies,
@@ -2086,9 +2128,10 @@ describe("worker runtime", () => {
 
     await fakes.evidenceResumeHandler?.();
 
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "fingerprint_continuation_recovery_failed",
-      failure: "RangeError"
+      errorName: "RangeError",
+      errorCode: null
     });
     expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({ event: "evidence_resume_sweep" })
@@ -2120,7 +2163,7 @@ describe("worker runtime", () => {
       kind: "reserved",
       run: { id: "00000000-0000-4000-8000-000000000041" }
     });
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       fakes.dependencies,
@@ -2130,9 +2173,10 @@ describe("worker runtime", () => {
     await fakes.evidenceResumeHandler?.();
 
     expect(fakes.evidenceMarkEnqueued).toHaveBeenCalledOnce();
-    expect(logger.info).toHaveBeenCalledWith({
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "evidence_recovery_failed",
-      failure: "RangeError"
+      errorName: "RangeError",
+      errorCode: null
     });
     await runtime.stop();
   });
@@ -2147,7 +2191,7 @@ describe("worker runtime", () => {
       createdAt: new Date(Date.now() - 21 * 60_000)
     });
     fakes.settledEvidenceJobs.push("00000000-0000-4000-8000-000000000043");
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       fakes.dependencies,
@@ -2178,7 +2222,7 @@ describe("worker runtime", () => {
     // was invisible, and a failed one logged nothing at all before the queue
     // retried it.
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       { ...fakes.dependencies, clock: steppingClock() },
@@ -2189,10 +2233,10 @@ describe("worker runtime", () => {
     fakes.listResumable.mockRejectedValueOnce(new TypeError("private-value"));
     await expect(fakes.evidenceResumeHandler?.()).rejects.toThrow(TypeError);
 
-    const sweeps = logger.info.mock.calls
-      .map(([record]) => record)
-      .filter((record) => record.event === "evidence_resume_sweep");
-    expect(sweeps).toEqual([
+    const sweeps = written(logger, "evidence_resume_sweep");
+    // A routine sweep at info, a failed one at warn (#869).
+    expect(sweeps.map(({ level }) => level)).toEqual(["info", "warn"]);
+    expect(sweeps.map(({ record }) => record)).toEqual([
       {
         event: "evidence_resume_sweep",
         resumed: 0,
@@ -2205,12 +2249,11 @@ describe("worker runtime", () => {
         released: 0,
         republished: 0,
         durationMs: 25,
-        errorName: "TypeError"
+        errorName: "TypeError",
+        errorCode: null
       }
     ]);
-    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
-      "private-value"
-    );
+    expect(JSON.stringify(written(logger))).not.toContain("private-value");
     await runtime.stop();
   });
 
@@ -2218,7 +2261,7 @@ describe("worker runtime", () => {
     // Break caught (#507): the cleanup record carried counts but no duration,
     // and a cycle that threw logged nothing before its retry.
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       { ...fakes.dependencies, clock: steppingClock() },
@@ -2231,10 +2274,9 @@ describe("worker runtime", () => {
     );
     await expect(fakes.maintenanceHandler?.()).rejects.toThrow(RangeError);
 
-    const cleanups = logger.info.mock.calls
-      .map(([record]) => record)
-      .filter((record) => record.event === "evidence_cache_cleanup");
-    expect(cleanups).toEqual([
+    const cleanups = written(logger, "evidence_cache_cleanup");
+    expect(cleanups.map(({ level }) => level)).toEqual(["info", "warn"]);
+    expect(cleanups.map(({ record }) => record)).toEqual([
       {
         event: "evidence_cache_cleanup",
         removedEvidenceRuns: 6,
@@ -2248,12 +2290,11 @@ describe("worker runtime", () => {
         removedEvidenceRuns: 6,
         removedRunCosts: undefined,
         durationMs: 25,
-        errorName: "RangeError"
+        errorName: "RangeError",
+        errorCode: null
       })
     ]);
-    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
-      "private-value"
-    );
+    expect(JSON.stringify(written(logger))).not.toContain("private-value");
     await runtime.stop();
   });
 
@@ -2314,7 +2355,7 @@ describe("worker runtime", () => {
         mergedGroups: 0
       };
     });
-    const { run, logged } = maintenanceHarness({
+    const { run, logged, levelOf } = maintenanceHarness({
       characterConnections: { expiryPass, recomputePass },
       clearStaleCredentials: async () => {
         throw new Error("database_unavailable");
@@ -2330,8 +2371,16 @@ describe("worker runtime", () => {
     ).toEqual({
       event: "character_groups_expiry_failed",
       errorName: "RangeError",
+      errorCode: null,
       durationMs: expect.any(Number)
     });
+    expect(
+      levelOf(
+        logged.find(
+          (record) => record.event === "character_groups_expiry_failed"
+        )
+      )
+    ).toBe("warn");
     expect(logged).toContainEqual(
       expect.objectContaining({ event: "character_groups_recompute" })
     );
@@ -2461,6 +2510,7 @@ describe("worker runtime", () => {
       // A maintenance failure loses no write: the next cycle heals it.
       stage: "recompute",
       errorName: "RangeError",
+      errorCode: null,
       durationMs: expect.any(Number)
     });
   });
@@ -2523,7 +2573,7 @@ describe("worker runtime", () => {
       if (runId === brokenRunId) throw new SyntaxError(brokenRunId);
       return admitWaiting(runId, at);
     };
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       { ...fakes.dependencies, clock: steppingClock() },
@@ -2538,20 +2588,21 @@ describe("worker runtime", () => {
       SyntaxError
     );
 
-    const admissions = logger.info.mock.calls
-      .map(([record]) => record)
-      .filter((record) => record.event === "fingerprint_admission");
-    expect(admissions).toEqual([
+    const admissions = written(logger, "fingerprint_admission");
+    // Waiting is the admission working: info. A throw is a failure: warn.
+    expect(admissions.map(({ level }) => level)).toEqual(["info", "warn"]);
+    expect(admissions.map(({ record }) => record)).toEqual([
       { event: "fingerprint_admission", outcome: "waiting", durationMs: 25 },
       {
         event: "fingerprint_admission",
         durationMs: 25,
-        errorName: "SyntaxError"
+        errorName: "SyntaxError",
+        errorCode: null
       }
     ]);
     // Neither the run id nor the error message reaches a record.
-    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(brokenRunId);
-    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(waitingRunId);
+    expect(JSON.stringify(written(logger))).not.toContain(brokenRunId);
+    expect(JSON.stringify(written(logger))).not.toContain(waitingRunId);
     await runtime.stop();
   });
 
@@ -2572,9 +2623,9 @@ describe("worker runtime", () => {
       WarcraftLogsGateway,
       "getFirstKillReports" | "getRateLimit" | "resolveCharacterById"
     >;
-  const applicantRecords = (logger: { info: ReturnType<typeof vi.fn> }) =>
-    logger.info.mock.calls
-      .map(([record]) => record as Record<string, unknown>)
+  const applicantRecords = (logger: LevelledMocks) =>
+    written(logger)
+      .map(({ record }) => record)
       .filter((record) => String(record.event).startsWith("applicant_sheet"));
 
   it("times the applicant sheet poll and drain", async () => {
@@ -2601,7 +2652,7 @@ describe("worker runtime", () => {
       pointsBlocked: false
     });
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       applicantConfig,
       {
@@ -2695,7 +2746,7 @@ describe("worker runtime", () => {
       new RangeError("private-value")
     );
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       applicantConfig,
       {
@@ -2713,17 +2764,22 @@ describe("worker runtime", () => {
         event: "applicant_sheet_poll_failed",
         failures: 1,
         durationMs: 25,
-        errorName: "TypeError"
+        errorName: "TypeError",
+        errorCode: null
       },
       {
         event: "applicant_sheet_drain_failed",
         durationMs: 25,
-        errorName: "RangeError"
+        errorName: "RangeError",
+        errorCode: null
       }
     ]);
-    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
-      "private-value"
-    );
+    expect(
+      written(logger)
+        .filter(({ record }) => String(record.event).endsWith("_failed"))
+        .map(({ level }) => level)
+    ).toEqual(["warn", "warn"]);
+    expect(JSON.stringify(written(logger))).not.toContain("private-value");
     await runtime.stop();
   });
 
@@ -2821,27 +2877,24 @@ describe("worker runtime", () => {
         new TypeError("private-value")
       );
       const fakes = runtimeFakes();
-      const logger = { info: vi.fn() };
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
       const runtime = await createWorkerRuntime(
         linkingConfig,
         { ...fakes.dependencies, createEvidenceGateway: applicantGateway },
         logger
       );
       await fakes.applicantSheetTickHandler?.();
-      const records = logger.info.mock.calls.map(
-        ([record]) => record as Record<string, unknown>
-      );
-      expect(records).toContainEqual({
+      const records = written(logger).map(({ record }) => record);
+      expect(logger.warn).toHaveBeenCalledWith({
         event: "applicant_applications_settle_failed",
-        errorName: "TypeError"
+        errorName: "TypeError",
+        errorCode: null
       });
       expect(records.map((record) => record.event)).not.toContain(
         "applicant_sheet_tick_failed"
       );
       expect(linkApplicantApplications).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
-        "private-value"
-      );
+      expect(JSON.stringify(records)).not.toContain("private-value");
       await runtime.stop();
     } finally {
       resetPoll();
@@ -2860,7 +2913,7 @@ describe("worker runtime", () => {
       vi.mocked(settleApplicantApplications).mockClear();
       vi.mocked(linkApplicantApplications).mockClear();
       const fakes = runtimeFakes();
-      const logger = { info: vi.fn() };
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
       const runtime = await createWorkerRuntime(
         linkingConfig,
         {
@@ -2871,22 +2924,19 @@ describe("worker runtime", () => {
         logger
       );
       await fakes.applicantSheetTickHandler?.();
-      const records = logger.info.mock.calls.map(
-        ([record]) => record as Record<string, unknown>
-      );
-      expect(records).toContainEqual({
+      const records = written(logger).map(({ record }) => record);
+      expect(logger.warn).toHaveBeenCalledWith({
         event: "applicant_sheet_drain_failed",
         durationMs: 25,
-        errorName: "RangeError"
+        errorName: "RangeError",
+        errorCode: null
       });
       expect(records.map((record) => record.event)).not.toContain(
         "applicant_sheet_tick_failed"
       );
       expect(settleApplicantApplications).toHaveBeenCalledTimes(1);
       expect(linkApplicantApplications).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
-        "private-value"
-      );
+      expect(JSON.stringify(records)).not.toContain("private-value");
       await runtime.stop();
     } finally {
       resetPoll();
@@ -2908,7 +2958,7 @@ describe("worker runtime", () => {
       await off.stop();
 
       const enabled = runtimeFakes();
-      const logger = { info: vi.fn() };
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
       const on = await createWorkerRuntime(
         linkingConfig,
         { ...enabled.dependencies, createEvidenceGateway: applicantGateway },
@@ -2938,21 +2988,22 @@ describe("worker runtime", () => {
         new TypeError("private-value")
       );
       const fakes = runtimeFakes();
-      const logger = { info: vi.fn() };
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
       const runtime = await createWorkerRuntime(
         linkingConfig,
         { ...fakes.dependencies, createEvidenceGateway: applicantGateway },
         logger
       );
       await fakes.applicantSheetTickHandler?.();
-      const events = logger.info.mock.calls.map(
-        ([record]) => (record as { event: string }).event
-      );
-      expect(events).toContain("applicant_links_failed");
+      expect(logger.warn).toHaveBeenCalledWith({
+        event: "applicant_links_failed",
+        durationMs: expect.any(Number),
+        errorName: "TypeError",
+        errorCode: null
+      });
+      const events = written(logger).map(({ record }) => record.event);
       expect(events).not.toContain("applicant_sheet_tick_failed");
-      expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
-        "private-value"
-      );
+      expect(JSON.stringify(written(logger))).not.toContain("private-value");
       await runtime.stop();
     } finally {
       resetPoll();
@@ -2962,7 +3013,7 @@ describe("worker runtime", () => {
   it("closes stale applications in hourly maintenance even with linking off", async () => {
     vi.mocked(closeStaleApplicantApplications).mockClear();
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       applicantConfig,
       { ...fakes.dependencies, createEvidenceGateway: applicantGateway },
@@ -2994,19 +3045,18 @@ describe("worker runtime", () => {
       new TypeError("private-value")
     );
     const fakes = runtimeFakes();
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       applicantConfig,
       { ...fakes.dependencies, createEvidenceGateway: applicantGateway },
       logger
     );
     await fakes.maintenanceHandler?.();
-    const records = logger.info.mock.calls.map(
-      ([record]) => record as Record<string, unknown>
-    );
-    expect(records).toContainEqual({
+    const records = written(logger).map(({ record }) => record);
+    expect(logger.warn).toHaveBeenCalledWith({
       event: "applicant_applications_cleanup_failed",
-      errorName: "TypeError"
+      errorName: "TypeError",
+      errorCode: null
     });
     expect(records.map((record) => record.event)).toContain(
       "evidence_cache_cleanup"
@@ -3411,7 +3461,7 @@ describe("worker runtime", () => {
       completedAt: new Date(Date.now() - 19 * 60_000).toISOString(),
       troubledRaidIds: { parses: [], tierBests: [] }
     });
-    const logger = { info: vi.fn() };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = await createWorkerRuntime(
       config,
       fakes.dependencies,

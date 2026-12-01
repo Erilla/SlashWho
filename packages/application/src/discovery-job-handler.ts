@@ -14,7 +14,6 @@ import type {
 import {
   canonicalCharacterId,
   MAX_CONTINUATION_NON_PROGRESS_CYCLES,
-  characterGroupsErrorCode,
   deduplicateCharacters,
   discoverCharacter,
   discoverFingerprintMatches,
@@ -25,6 +24,8 @@ import {
 } from "@slashwho/domain";
 
 import { bestEffort } from "./best-effort";
+import { errorFields } from "./error-fields";
+import { logFailure, type StructuredLogger } from "./log-levels";
 import { notifyGroupMerges, notifyGroupRejoins } from "./group-merge-alert";
 import { excludeBlizzardSlotWait } from "./blizzard-slot-wait";
 import { createBlizzardFingerprintAdapter } from "./blizzard-fingerprint-adapter";
@@ -151,9 +152,8 @@ function scopedBlizzardGateway(
  */
 export type DiscoveryExecutionContext = DiscoveryWorkContext & JobTelemetry;
 
-export type DiscoveryLogger = {
-  info(value: Record<string, unknown>): void;
-};
+/** See `StructuredLogger` for which level a record is written at. */
+export type DiscoveryLogger = StructuredLogger;
 
 /** Delivery seam for a maintainer-owned alert integration (PagerDuty, email, etc.). */
 export type FingerprintAlertNotifier = {
@@ -267,6 +267,12 @@ type DiscoveryRunRecord = {
   fingerprintReservedRequests: number;
   fingerprintUsedRequests: number;
   fingerprintDurationMs: number;
+  /**
+   * What an unexpected error was, on the attempt that hit one: class plus a
+   * code-authored identifier, never the message (#870).
+   */
+  errorName?: string;
+  errorCode?: string | null;
 };
 
 export type RetryableDiscoveryError = Error & {
@@ -515,15 +521,14 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
     // Runs inside the handler's `finally`: a logger that throws here would
     // replace the run's own outcome, so it is swallowed.
     try {
-      const errorCode = characterGroupsErrorCode(error);
-      options.logger?.info({
-        event: "character_groups_write_failed",
-        stage,
-        errorName: error instanceof Error ? error.name : "unknown",
-        // The SQLSTATE (55P03 is a lock timeout) or the repository's own
-        // code: what tells a transient failure from a real fault.
-        ...(errorCode === undefined ? {} : { errorCode })
-      });
+      // `errorCode` carries the SQLSTATE (55P03 is a lock timeout) or the
+      // repository's own code: what tells a transient failure from a real
+      // fault.
+      logFailure(
+        options.logger,
+        { event: "character_groups_write_failed", stage },
+        error
+      );
     } catch {
       // Best effort only.
     }
@@ -665,11 +670,12 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
             name: run.rootKey.name,
             attempt: context.attempt
           }),
-        () =>
-          options.logger?.info({
-            event: "discovery_run_announcement_failed",
-            runId
-          })
+        (error) =>
+          logFailure(
+            options.logger,
+            { event: "discovery_run_announcement_failed", runId },
+            error
+          )
       );
       const record: DiscoveryRunRecord = {
         event: "discovery_run",
@@ -870,7 +876,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                   )
                 : 0;
               if (blockedForMs >= 15 * 60_000) {
-                options.logger?.info({
+                options.logger?.warn({
                   event: "fingerprint_admission_blocked",
                   blockedForMs
                 });
@@ -1338,6 +1344,8 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         }
         if (isRetryableDiscoveryError(error)) throw error;
         record.outcome = "unexpected_error";
+        ({ errorName: record.errorName, errorCode: record.errorCode } =
+          errorFields(error));
 
         const current = await repositories.runs.find(runId);
         if (current?.status === "complete" || current?.status === "failed") {
@@ -1380,7 +1388,11 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
       } finally {
         if (options.logger) {
           record.durationMs = Math.max(0, Math.round(monotonic() - observedAt));
-          options.logger.info({ ...record, ...scope.totals() });
+          // An attempt that hit an unexpected error is a failure the
+          // queue carries on from, whatever outcome it then reached.
+          const line = { ...record, ...scope.totals() };
+          if (record.errorName === undefined) options.logger.info(line);
+          else options.logger.warn(line);
         }
         if (pendingWrite) {
           await writeCommittedObservations(pendingWrite, context.signal);

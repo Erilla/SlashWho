@@ -22,7 +22,11 @@ import { randomUUID, createHash } from "node:crypto";
 
 import { parseCharacterRoute } from "../lib/character-route";
 import { loadWebConfig } from "./config";
-import { errorFields, type ErrorFields } from "@slashwho/application";
+import {
+  errorFields,
+  type ErrorFields,
+  type StructuredLogger
+} from "@slashwho/application";
 import { webLogger } from "./logger";
 
 export function apiError(
@@ -136,9 +140,8 @@ export function startResultResponse(
   return apiError(result.code);
 }
 
-type HttpLogger = {
-  info(value: Record<string, unknown>): void;
-};
+/** A failed request is written at warn, every other at info (#869). */
+type HttpLogger = Pick<StructuredLogger, "info" | "warn">;
 
 function publicResponseCount(body: string): number | undefined {
   let value: Record<string, unknown> | null;
@@ -324,7 +327,7 @@ export async function withHttpRequest(
       serverTiming(scope.totals(), Math.max(0, Math.round(clock() - startedAt)))
     );
   }
-  logger.info({
+  const line = {
     event: "http_request",
     correlationId,
     endpoint,
@@ -333,7 +336,9 @@ export async function withHttpRequest(
     ...scope.totals(),
     ...(count === undefined ? {} : { count }),
     ...(failure ?? {})
-  });
+  };
+  if (failure === undefined) logger.info(line);
+  else logger.warn(line);
   return response;
 }
 

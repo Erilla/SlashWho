@@ -33,7 +33,7 @@ vi.mock("../../apps/web/src/server/container", () => ({
   getContainer: async () => ({ searches, dossiers })
 }));
 vi.mock("../../apps/web/src/server/logger", () => ({
-  webLogger: { info() {} }
+  webLogger: { info() {}, warn() {}, error() {} }
 }));
 
 import {

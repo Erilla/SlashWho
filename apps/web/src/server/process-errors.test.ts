@@ -39,9 +39,12 @@ describe("web process error handlers", () => {
 
       expect(lines).toHaveLength(1);
       const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+      // pino's `error` level (#869): the allowlist still applied.
       expect(record).toMatchObject({
+        level: 50,
         event: logEvent,
-        errorName: "UpstreamPayloadError"
+        errorName: "UpstreamPayloadError",
+        errorCode: null
       });
       expect(lines[0]).not.toContain("Ryii");
     }

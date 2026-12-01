@@ -47,6 +47,7 @@ import { bestEffort } from "./best-effort";
 import { createConcurrencyLimiter } from "./concurrency";
 import { decryptCredential } from "./credential-encryption";
 import { errorFields } from "./error-fields";
+import { logFailure, type StructuredLogger } from "./log-levels";
 import {
   classifyEvidenceFailure,
   evidenceRetryDecision,
@@ -486,7 +487,7 @@ export type ApplicantEvidenceJobHandlerOptions = Readonly<{
    */
   failureCooldownMs: number;
   now?: () => Date;
-  logger?: { info(value: Record<string, unknown>): void };
+  logger?: StructuredLogger;
   evidenceRunNotifier?: EvidenceRunNotifier;
   monotonic?: () => number;
 }>;
@@ -1351,11 +1352,12 @@ export function createApplicantEvidenceJobHandler(
       // A measurement that could not be stored is not a run that failed. The
       // `evidence_job` line still carries the same numbers; only the ability
       // to query them is lost.
-      () =>
-        options.logger?.info({
-          event: "evidence_run_cost_record_failed",
-          runId: state.job.runId
-        })
+      (error) =>
+        logFailure(
+          options.logger,
+          { event: "evidence_run_cost_record_failed", runId: state.job.runId },
+          error
+        )
     );
   }
 
@@ -1363,13 +1365,17 @@ export function createApplicantEvidenceJobHandler(
   function announcementFailed(
     state: AttemptState,
     phase: "started" | "finished"
-  ): () => void {
-    return () =>
-      options.logger?.info({
-        event: "evidence_run_announcement_failed",
-        runId: state.job.runId,
-        phase
-      });
+  ): (error: unknown) => void {
+    return (error) =>
+      logFailure(
+        options.logger,
+        {
+          event: "evidence_run_announcement_failed",
+          runId: state.job.runId,
+          phase
+        },
+        error
+      );
   }
 
   return {
@@ -2738,7 +2744,11 @@ export function createApplicantEvidenceJobHandler(
         // built without a logger still ran for as long as it ran.
         record.durationMs = Math.max(0, Math.round(monotonic() - observedAt));
         if (options.logger) {
-          options.logger.info({ ...record, ...scope.totals() });
+          // Only an unexplained error is a failure: a cancelled run or one
+          // the points gate refused ended as designed.
+          const line = { ...record, ...scope.totals() };
+          if (record.outcome === "unexpected_error") options.logger.warn(line);
+          else options.logger.info(line);
         }
         const announced = state.announced;
         if (announced) {

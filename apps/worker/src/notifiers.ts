@@ -1,8 +1,9 @@
-import type {
-  DiscoveryLogger,
-  DiscoveryRunNotifier,
-  EvidenceRunNotifier,
-  FingerprintAlertNotifier
+import {
+  logFailure,
+  type DiscoveryLogger,
+  type DiscoveryRunNotifier,
+  type EvidenceRunNotifier,
+  type FingerprintAlertNotifier
 } from "@slashwho/application";
 
 import type { NewApplicant } from "./applicant-watcher";
@@ -184,8 +185,8 @@ export async function announceNewApplicantIntents(
         event: "applicant_new_intents",
         details: { count: poll.created }
       });
-    } catch {
-      logger?.info({ event: "applicant_announcement_failed" });
+    } catch (error) {
+      logFailure(logger, { event: "applicant_announcement_failed" }, error);
     }
     return;
   }
@@ -203,8 +204,8 @@ export async function announceNewApplicantIntents(
             : {})
         }
       });
-    } catch {
-      logger?.info({ event: "applicant_announcement_failed" });
+    } catch (error) {
+      logFailure(logger, { event: "applicant_announcement_failed" }, error);
     }
   }
 }

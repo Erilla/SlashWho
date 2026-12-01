@@ -12,7 +12,12 @@ import {
 
 const logged = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock("../../apps/web/src/server/logger", () => ({
-  webLogger: { info: (record: Record<string, unknown>) => logged.push(record) }
+  webLogger: {
+    info: (record: Record<string, unknown>) => logged.push(record),
+    // A failed request is written at warn (#869).
+    warn: (record: Record<string, unknown>) => logged.push(record),
+    error: (record: Record<string, unknown>) => logged.push(record)
+  }
 }));
 
 import {
@@ -132,7 +137,10 @@ describe("web dossier reads on an exhausted pool (#819)", () => {
             result.kind === "not_ready" ? 0 : result.dossier.characters.length
         });
       },
-      { info: (record) => void records.push(record) },
+      {
+        info: (record) => void records.push(record),
+        warn: (record) => void records.push(record)
+      },
       undefined,
       { wholeRead: true }
     );

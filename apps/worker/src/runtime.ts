@@ -13,6 +13,7 @@ import {
   timeoutCounter,
   decryptCredential,
   throttleReporter,
+  logFailure,
   type DiscoveryJobHandler,
   type DiscoveryJobHandlerOptions,
   type DiscoveryLogger,
@@ -37,10 +38,7 @@ import {
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
-import {
-  characterGroupsErrorCode,
-  type RaiderIoGateway as DiscoveryRaiderIoGateway
-} from "@slashwho/domain";
+import { type RaiderIoGateway as DiscoveryRaiderIoGateway } from "@slashwho/domain";
 import {
   createRaiderIoClient,
   type RaiderIoGateway as EvidenceRaiderIoGateway
@@ -67,7 +65,6 @@ import {
 } from "./applicant-watcher";
 import type { WorkerConfig } from "./config";
 import { type Clock, elapsedMs, monotonicClock } from "./cycle-log";
-import { errorName } from "./process-errors";
 import {
   AccountMailStopTimeoutError,
   startAccountMailWorker
@@ -336,7 +333,7 @@ export function createFingerprintIntegration(
 ): FingerprintIntegration {
   const parserPool = createFingerprintParserPool(FINGERPRINT_PARSER_THREADS, {
     onThreadDeath: ({ pendingParses }) =>
-      logger?.info({ event: "fingerprint_parser_thread_died", pendingParses })
+      logger?.warn({ event: "fingerprint_parser_thread_died", pendingParses })
   });
   return {
     closeFingerprintParser: () => parserPool.close(),
@@ -771,7 +768,7 @@ function fingerprintAdmissionWork(
     // stays out: the outcome and the time taken are what show a slow cycle.
     const startedAt = clock();
     let outcome: string | undefined;
-    let failure: string | undefined;
+    let failure: { error: unknown } | undefined;
     try {
       const admission = await repositories.fingerprintSweeps.admitWaiting(
         runId,
@@ -783,7 +780,7 @@ function fingerprintAdmissionWork(
           ? Math.max(0, Date.now() - admission.blockedSince.getTime())
           : 0;
         if (blockedForMs >= 15 * 60_000) {
-          logger?.info({
+          logger?.warn({
             event: "fingerprint_admission_blocked",
             blockedForMs
           });
@@ -799,15 +796,16 @@ function fingerprintAdmissionWork(
     } catch (error) {
       // A waiting run throws only to ask the queue for a later retry; that
       // is the outcome working, not a failure.
-      if (outcome !== "waiting") failure = errorName(error);
+      if (outcome !== "waiting") failure = { error };
       throw error;
     } finally {
-      logger?.info({
+      const record = {
         event: "fingerprint_admission",
         ...(outcome === undefined ? {} : { outcome }),
-        durationMs: elapsedMs(clock, startedAt),
-        ...(failure === undefined ? {} : { errorName: failure })
-      });
+        durationMs: elapsedMs(clock, startedAt)
+      };
+      if (failure === undefined) logger?.info(record);
+      else logFailure(logger, record, failure.error);
     }
   };
 }
@@ -829,10 +827,11 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
       await repositories.fingerprintDeliveries.recoverTerminal();
       await drainFingerprintBacklog(context, fingerprintRunDispatcher(context));
     } catch (error) {
-      logger?.info({
-        event: "fingerprint_delivery_recovery_failed",
-        errorName: errorName(error)
-      });
+      logFailure(
+        logger,
+        { event: "fingerprint_delivery_recovery_failed" },
+        error
+      );
     }
   }
   const sweepStartedAt = clock();
@@ -846,10 +845,7 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
       queues: await readQueueDepths(pool)
     });
   } catch (error) {
-    logger?.info({
-      event: "queue_depth_failed",
-      failure: error instanceof Error ? error.name : "unknown"
-    });
+    logFailure(logger, { event: "queue_depth_failed" }, error);
   }
   // A sweep chain can strand without a restart too: an admitted cycle whose
   // discovery job was deduplicated onto the still-running cycle that queued
@@ -861,10 +857,11 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
       logger?.info({ event: "fingerprint_continuations_recovered", recovered });
     }
   } catch (error) {
-    logger?.info({
-      event: "fingerprint_continuation_recovery_failed",
-      failure: error instanceof Error ? error.name : "unknown"
-    });
+    logFailure(
+      logger,
+      { event: "fingerprint_continuation_recovery_failed" },
+      error
+    );
   }
   // Recovery runs first, and shares this five-minute schedule rather than
   // the hourly cleanup, because an abandoned run is precisely what hides a
@@ -893,10 +890,7 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
       }
     ));
   } catch (error) {
-    logger?.info({
-      event: "evidence_recovery_failed",
-      failure: error instanceof Error ? error.name : "unknown"
-    });
+    logFailure(logger, { event: "evidence_recovery_failed" }, error);
   }
   let resumed: number;
   try {
@@ -909,13 +903,16 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
     });
   } catch (error) {
     // Still rethrown for the queue's one retry, but no longer silent.
-    logger?.info({
-      event: "evidence_resume_sweep",
-      released,
-      republished,
-      durationMs: elapsedMs(clock, sweepStartedAt),
-      errorName: errorName(error)
-    });
+    logFailure(
+      logger,
+      {
+        event: "evidence_resume_sweep",
+        released,
+        republished,
+        durationMs: elapsedMs(clock, sweepStartedAt)
+      },
+      error
+    );
     throw error;
   }
   // Counts only, never a character key -- recovery reads one now, to mark
@@ -1088,12 +1085,15 @@ function createApplicantSheetTick(
           config.applicantWatcher.cadenceMs *
             2 ** Math.min(applicantPollFailures, 4)
         );
-      logger?.info({
-        event: "applicant_sheet_poll_failed",
-        failures: applicantPollFailures,
-        durationMs: elapsedMs(clock, pollStartedAt),
-        errorName: errorName(error)
-      });
+      logFailure(
+        logger,
+        {
+          event: "applicant_sheet_poll_failed",
+          failures: applicantPollFailures,
+          durationMs: elapsedMs(clock, pollStartedAt)
+        },
+        error
+      );
     }
   }
 
@@ -1168,12 +1168,15 @@ function createApplicantSheetTick(
             durationMs: elapsedMs(clock, drainStartedAt)
           });
         } catch (error) {
-          // The name only: an error message can carry identities.
-          logger?.info({
-            event: "applicant_sheet_drain_failed",
-            durationMs: elapsedMs(clock, drainStartedAt),
-            errorName: errorName(error)
-          });
+          // Class and code only: an error message can carry identities.
+          logFailure(
+            logger,
+            {
+              event: "applicant_sheet_drain_failed",
+              durationMs: elapsedMs(clock, drainStartedAt)
+            },
+            error
+          );
         }
       }
       try {
@@ -1182,10 +1185,11 @@ function createApplicantSheetTick(
         // a points block skips the drain.
         await settleApplicantApplications(pool as Pool);
       } catch (error) {
-        logger?.info({
-          event: "applicant_applications_settle_failed",
-          errorName: errorName(error)
-        });
+        logFailure(
+          logger,
+          { event: "applicant_applications_settle_failed" },
+          error
+        );
       }
       if (config.applicantWatcher.linkingEnabled) {
         const linkStartedAt = clock();
@@ -1201,19 +1205,25 @@ function createApplicantSheetTick(
           });
         } catch (error) {
           // Linking is best effort: a failure never stops intake or the drain.
-          logger?.info({
-            event: "applicant_links_failed",
-            durationMs: elapsedMs(clock, linkStartedAt),
-            errorName: errorName(error)
-          });
+          logFailure(
+            logger,
+            {
+              event: "applicant_links_failed",
+              durationMs: elapsedMs(clock, linkStartedAt)
+            },
+            error
+          );
         }
       }
     } catch (error) {
-      logger?.info({
-        event: "applicant_sheet_tick_failed",
-        durationMs: elapsedMs(clock, tickStartedAt),
-        errorName: errorName(error)
-      });
+      logFailure(
+        logger,
+        {
+          event: "applicant_sheet_tick_failed",
+          durationMs: elapsedMs(clock, tickStartedAt)
+        },
+        error
+      );
     }
   };
 }
@@ -1230,15 +1240,17 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
   // only — never a credential, a run id or a character key. It is written
   // once the whole cycle has run, so its duration covers the search
   // recovery too, and a failed cycle still reports what it had removed.
-  const record = (failure?: unknown) =>
-    logger?.info({
+  const record = (failure?: { error: unknown }) => {
+    const line = {
       event: "evidence_cache_cleanup",
       removedEvidenceRuns,
       removedCollectionStages,
       removedRunCosts,
-      durationMs: elapsedMs(clock, startedAt),
-      ...(failure === undefined ? {} : { errorName: errorName(failure) })
-    });
+      durationMs: elapsedMs(clock, startedAt)
+    };
+    if (failure === undefined) logger?.info(line);
+    else logFailure(logger, line, failure.error);
+  };
   try {
     await cleanupExpired(repositories);
     removedEvidenceRuns = await repositories.evidence.clearStaleCredentials({
@@ -1257,7 +1269,7 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
     );
     await recoverPendingSearches(repositories, queue);
   } catch (error) {
-    record(error);
+    record({ error });
     throw error;
   }
   record();
@@ -1292,10 +1304,11 @@ async function maintenanceCleanup(context: WorkerContext): Promise<void> {
         ...cleaned
       });
     } catch (error) {
-      context.logger?.info({
-        event: "applicant_applications_cleanup_failed",
-        errorName: errorName(error)
-      });
+      logFailure(
+        context.logger,
+        { event: "applicant_applications_cleanup_failed" },
+        error
+      );
     }
   } finally {
     // Expiry first, in its own try, so neither the cleanup's failure nor its
@@ -1346,13 +1359,15 @@ async function characterGroupsExpiry(context: WorkerContext): Promise<void> {
     }
     await notifyGroupRejoins(notifier, result.rejoins, "maintenance", logger);
   } catch (error) {
-    const errorCode = characterGroupsErrorCode(error);
-    logger?.info({
-      event: "character_groups_expiry_failed",
-      errorName: errorName(error),
-      ...(errorCode === undefined ? {} : { errorCode }),
-      durationMs: elapsedMs(clock, startedAt)
-    });
+    // `errorCode` carries the SQLSTATE or the repository's own code.
+    logFailure(
+      logger,
+      {
+        event: "character_groups_expiry_failed",
+        durationMs: elapsedMs(clock, startedAt)
+      },
+      error
+    );
   }
 }
 
@@ -1392,16 +1407,17 @@ async function characterGroupsRecompute(
       );
     }
   } catch (error) {
-    const errorCode = characterGroupsErrorCode(error);
-    logger?.info({
-      event: "character_groups_write_failed",
-      // Nothing was written here, so no write was lost: the next
-      // maintenance cycle recomputes what this one missed.
-      stage: "recompute",
-      errorName: errorName(error),
-      ...(errorCode === undefined ? {} : { errorCode }),
-      durationMs: elapsedMs(clock, startedAt)
-    });
+    logFailure(
+      logger,
+      {
+        event: "character_groups_write_failed",
+        // Nothing was written here, so no write was lost: the next
+        // maintenance cycle recomputes what this one missed.
+        stage: "recompute",
+        durationMs: elapsedMs(clock, startedAt)
+      },
+      error
+    );
   }
 }
 

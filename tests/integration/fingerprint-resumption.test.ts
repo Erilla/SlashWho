@@ -225,7 +225,13 @@ describe("fingerprint resumption through the worker dispatcher", () => {
           info(record) {
             if (record.event === "discovery_run")
               outcomes.push(String(record.outcome));
-          }
+          },
+          // A run that hit an unexpected error is written at warn (#869).
+          warn(record) {
+            if (record.event === "discovery_run")
+              outcomes.push(String(record.outcome));
+          },
+          error() {}
         }
       );
     const runtime = await start();

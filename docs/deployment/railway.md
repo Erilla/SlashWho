@@ -236,6 +236,27 @@ The scheduled GitHub live smoke reads the worker domain from the repository vari
 
 After each staging deploy, verify `/health`, `/ready`, one new search, one stale refresh, one immutable historical snapshot, rate limiting, a suppressed character, and a graceful worker restart. For the new cold search, confirm that submitted-character evidence and `Linked-character research is still running; this evidence covers only the submitted character.` appear before linked-character discovery finishes. Also open a character with stored evidence but no current discovery snapshot and confirm `Linked-character research is pending; stored evidence is shown only for the submitted character.` appears immediately. Release discovery and confirm `Linked-character research is complete.` replaces either pending state. In `test`, temporarily use a deliberately bounded fingerprint sweep to exercise a capped run and confirm `Additional linked characters may exist; this dossier is not exhaustive.` appears, then confirm that the continuation cycles run without operator action and the message becomes `Linked-character research is complete.` once the roster is exhausted. Restore the normal test budget afterwards. Promote only the validated `main` commit by fast-forwarding `prod`.
 
+## Log levels
+
+Both services write JSON lines through pino, so Railway's level filter works
+on them (#869). The rule, kept with `StructuredLogger` in
+`packages/application/src/log-levels.ts`:
+
+- `error` (50): the process cannot carry on as it was. Uncaught exceptions,
+  unhandled rejections, `worker_start_failed` and `worker_stop_failed`.
+- `warn` (40): something failed and the process carried on. Every `*_failed`
+  and `*_blocked` record, `fingerprint_parser_thread_died`, and a routine
+  record whose work threw: a tick, a `discovery_run` that hit an unexpected
+  error, an `evidence_job` with outcome `unexpected_error`, a failed
+  `http_request`.
+- `info` (30): everything else, including expected outcomes such as
+  `cancelled` and `points_budget_low`, throttling, and every routine tick.
+
+A failure record names its cause with `errorName` (the error's class) and
+`errorCode` (a code-authored identifier or SQLSTATE, `null` when there is
+none), never the error's message (#870). The allowlist and redaction run at
+every level.
+
 ## Backups
 
 **Production currently has no backups, and this is a known, accepted gap.**

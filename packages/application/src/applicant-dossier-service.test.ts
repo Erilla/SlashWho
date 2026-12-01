@@ -1,3 +1,4 @@
+import type { StructuredLogger } from "./log-levels";
 import type { SearchService } from "./search-service";
 import type {
   GroupRead,
@@ -179,7 +180,7 @@ function fixture(
     /** The phase ledger `listPhases` returns for the active run. */
     activePhases?: readonly EvidenceRunPhase[];
     onCacheEvent?: (source: string, event: string) => void;
-    logger?: { info(value: Record<string, unknown>): void };
+    logger?: StructuredLogger;
     tierSearches?: readonly {
       key: CharacterKey;
       raidId: string;
@@ -5242,7 +5243,7 @@ describe("group dossier admission and root access", () => {
 });
 
 it("logs committed group merges from web edits using counts only", async () => {
-  const logger = { info: vi.fn() };
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const { dossiers, repositories } = fixture({ logger });
   const merges = [{ groupSizes: [2, 3], sources: [], throughObserved: false }];
   Object.assign(repositories.manualConnections, {

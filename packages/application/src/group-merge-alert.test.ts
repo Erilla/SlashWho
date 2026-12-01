@@ -1,3 +1,4 @@
+import { levelOf, recordingLogger } from "./test-support/recording-logger";
 import { expect, it } from "vitest";
 import {
   notifyGroupMerges,
@@ -67,10 +68,8 @@ it("rethrows a failed rejoin send only when asked, so a notice job retries (#903
 });
 
 it("logs a web rejoin before enqueueing it, and logs a failed enqueue without throwing (#903)", async () => {
-  const logged: unknown[] = [];
-  const logger = {
-    info: (value: Record<string, unknown>) => logged.push(value)
-  };
+  const logged: Array<Record<string, unknown>> = [];
+  const logger = recordingLogger((value) => logged.push(value));
   const enqueued: number[] = [];
   await reportWebRejoins(0, {
     logger,
@@ -95,6 +94,11 @@ it("logs a web rejoin before enqueueing it, and logs a failed enqueue without th
   expect(logged).toEqual([
     { event: "character_groups_rejoined", stage: "web", rejoins: 2 },
     { event: "character_groups_rejoined", stage: "web", rejoins: 1 },
-    { event: "character_groups_rejoin_notice_failed" }
+    {
+      event: "character_groups_rejoin_notice_failed",
+      errorName: "Error",
+      errorCode: null
+    }
   ]);
+  expect(logged.map(levelOf)).toEqual(["info", "info", "warn"]);
 });

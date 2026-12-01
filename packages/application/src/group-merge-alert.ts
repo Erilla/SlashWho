@@ -1,5 +1,6 @@
 import type { CharacterGroupMerge } from "@slashwho/database";
 import type { FingerprintAlertNotifier } from "./discovery-job-handler";
+import { logFailure, type StructuredLogger } from "./log-levels";
 
 /**
  * A merge that put a rejected pair back in one group ("Not the same person"
@@ -46,7 +47,7 @@ export async function notifyGroupRejoins(
 export async function reportWebRejoins(
   rejoins: number,
   deps: {
-    logger?: { info(value: Record<string, unknown>): void } | undefined;
+    logger?: Pick<StructuredLogger, "info" | "warn"> | undefined;
     queue?:
       { enqueueGroupRejoinNotice?(rejoins: number): Promise<void> } | undefined;
   }
@@ -63,9 +64,13 @@ export async function reportWebRejoins(
   }
   try {
     await deps.queue?.enqueueGroupRejoinNotice?.(rejoins);
-  } catch {
+  } catch (error) {
     try {
-      deps.logger?.info({ event: "character_groups_rejoin_notice_failed" });
+      logFailure(
+        deps.logger,
+        { event: "character_groups_rejoin_notice_failed" },
+        error
+      );
     } catch {
       /* An alert cannot fail a committed edit. */
     }

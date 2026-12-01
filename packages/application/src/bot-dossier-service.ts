@@ -4,6 +4,7 @@ import type {
   BotDossierState
 } from "@slashwho/contracts";
 import { reportWebRejoins } from "./group-merge-alert";
+import type { StructuredLogger } from "./log-levels";
 import type { DiscoveryQueue, Repositories } from "@slashwho/database";
 import {
   canonicalCharacterId,
@@ -179,7 +180,7 @@ export function createBotDossierService(options: {
   /** Where a bot add's rejoin goes: the worker sends the alert (#903). */
   queue?: Pick<DiscoveryQueue, "enqueueGroupRejoinNotice">;
   /** Logs a bot add's rejoin before it is enqueued, as a web add's is. */
-  logger?: { info(value: Record<string, unknown>): void };
+  logger?: StructuredLogger;
   config: ApplicationConfig;
 }): BotDossierService {
   /**

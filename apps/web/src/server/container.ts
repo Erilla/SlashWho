@@ -9,7 +9,8 @@ import {
   type ApplicantDossierService,
   type ApplicationConfig,
   type BotDossierService,
-  type SearchService
+  type SearchService,
+  type StructuredLogger
 } from "@slashwho/application";
 import {
   createDiscoveryQueue,
@@ -157,7 +158,7 @@ export type WebContainerDependencies = Readonly<{
     config: ApplicationConfig;
     evidenceJobCredentialEncryptionKey: Buffer;
     onCacheEvent?: ((source: string, event: string) => void) | undefined;
-    logger?: { info(value: Record<string, unknown>): void };
+    logger?: StructuredLogger;
   }): ApplicantDossierService;
 }>;
 

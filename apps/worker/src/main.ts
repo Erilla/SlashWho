@@ -1,3 +1,4 @@
+import { errorFields, type StructuredLogger } from "@slashwho/application";
 import { DiscoveryQueueStopTimeoutError } from "@slashwho/database";
 
 import { loadWorkerConfig, type WorkerConfig } from "./config";
@@ -7,10 +8,10 @@ import {
   type HealthServerOptions
 } from "./health-server";
 import { createWorkerLogger } from "./logger";
-import { errorName, installProcessErrorHandlers } from "./process-errors";
+import { installProcessErrorHandlers } from "./process-errors";
 import { createWorkerRuntime, type WorkerRuntime } from "./runtime";
 
-type WorkerLogger = { info(value: Record<string, unknown>): void };
+type WorkerLogger = StructuredLogger;
 
 export type WorkerMainDependencies = {
   loadConfig(): WorkerConfig;
@@ -38,8 +39,9 @@ export async function main(
 ): Promise<void> {
   const config = dependencies.loadConfig();
   const runtime = await dependencies.createRuntime(config, logger);
-  const terminateAfterStopFailure = () => {
-    logger.info({ event: "worker_stop_failed" });
+  // A stop that cannot finish ends the process: `error`, with the cause.
+  const terminateAfterStopFailure = (error: unknown) => {
+    logger.error({ event: "worker_stop_failed", ...errorFields(error) });
     dependencies.terminate(1);
   };
   let healthServer: HealthServer;
@@ -55,7 +57,7 @@ export async function main(
       await runtime.stop();
     } catch (stopError) {
       if (stopError instanceof DiscoveryQueueStopTimeoutError) {
-        terminateAfterStopFailure();
+        terminateAfterStopFailure(stopError);
       }
     }
     throw error;
@@ -97,7 +99,7 @@ export async function startWorker(
   try {
     await main(dependencies, logger);
   } catch (error) {
-    logger.info({ event: "worker_start_failed", errorName: errorName(error) });
+    logger.error({ event: "worker_start_failed", ...errorFields(error) });
     target.exitCode = 1;
   }
 }
