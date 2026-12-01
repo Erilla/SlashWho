@@ -150,10 +150,6 @@ export function createWarcraftLogsClient(
     getRankedKillReports: (key, rankedOptions) =>
       getRankedKillReports(stopAfterFirstTimeout(ctx), key, rankedOptions),
     getFirstKillReports: (key, firstKillOptions) =>
-      collectFirstKillReports(
-        stopAfterFirstTimeout(ctx),
-        key,
-        firstKillOptions
-      )
+      collectFirstKillReports(stopAfterFirstTimeout(ctx), key, firstKillOptions)
   };
 }

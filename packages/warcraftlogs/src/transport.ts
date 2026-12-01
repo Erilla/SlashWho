@@ -53,7 +53,10 @@ function failureLimitation(failure: UpstreamFailure): WarcraftLogsLimitation {
  * (2026-09-30), the slowest single request per run was p99 33.0 s and at most
  * 51.2 s, nearly all of them history scans. 60 s clears every request seen,
  * so it ends only a hung one, which would otherwise hold the evidence queue's
- * single slot until its 1,800 s job expiry.
+ * single slot until its 1,800 s job expiry. With the 15 s token deadline and
+ * the one auth retry, which always fetches a fresh token, a request takes at
+ * most 150 s; a gateway call stops asking after its first timeout
+ * (`stopAfterFirstTimeout`), so a hang costs a call one such request.
  */
 export const WARCRAFT_LOGS_REQUEST_DEADLINE_MS = 60_000;
 
@@ -254,7 +257,7 @@ export function createTransport(
     };
 
     // Each attempt, the auth retry included, has a deadline of its own, so
-    // one request costs at most two of them. It covers the body read, which
+    // one request costs at most two of them, plus a token deadline each. It covers the body read, which
     // is read once and never through a clone: in undici a collected clone
     // cancels the unread original. A request that timed out may still have
     // been charged by Warcraft Logs; a run's spend is read from the
