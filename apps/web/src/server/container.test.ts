@@ -14,6 +14,7 @@ import {
   sharedContainerSlot,
   WEB_POOL_CONNECTION_TIMEOUT_MS,
   webPoolConfig,
+  webQueueOptions,
   type WebContainer
 } from "./container";
 import { createContainerProvider } from "./container";
@@ -37,10 +38,20 @@ it("bounds the web pool by the connection budget and its checkout wait", () => {
   // burst of large dossiers queue every later request with no bound (#819).
   expect(webPoolConfig("postgres://db")).toEqual({
     connectionString: "postgres://db",
+    application_name: "slashwho-web",
     max: WEB_POOL_MAX,
     connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
   });
   expect(WEB_POOL_CONNECTION_TIMEOUT_MS).toBe(5_000);
+});
+
+it("names the web's pg-boss apart from its pool (#897)", () => {
+  // Break caught: a queue with no application_name shows up blank in
+  // pg_stat_activity, beside the pool's slashwho-web.
+  expect(webQueueOptions("postgres://db")).toEqual({
+    connectionString: "postgres://db",
+    applicationName: "slashwho-web-queue"
+  });
 });
 
 it("builds the default pool as the web pool that reports timed-out checkouts", async () => {
@@ -49,6 +60,7 @@ it("builds the default pool as the web pool that reports timed-out checkouts", a
   expect(defaultWebContainerDependencies.createPool).toBe(createWebPool);
   const pool = createWebPool("postgres://db");
   expect(pool.options).toMatchObject({
+    application_name: "slashwho-web",
     max: WEB_POOL_MAX,
     connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
   });

@@ -28,6 +28,7 @@ import {
 import {
   collectCharacterEvidenceQueueName,
   createDiscoveryQueue,
+  DATABASE_APPLICATION_NAMES,
   evidenceRunPriority,
   createPostgresRepositories,
   DiscoveryQueueStopTimeoutError,
@@ -1426,7 +1427,10 @@ export async function createWorkerRuntime(
   dependencies: WorkerRuntimeDependencies = defaultDependencies,
   logger?: DiscoveryLogger
 ): Promise<WorkerRuntime> {
-  const pool = dependencies.createPool(config.databaseUrl, "slashwho-worker");
+  const pool = dependencies.createPool(
+    config.databaseUrl,
+    DATABASE_APPLICATION_NAMES.worker
+  );
   const clock = dependencies.clock ?? monotonicClock;
   let queue: DiscoveryQueue | undefined;
   let ready = false;
@@ -1439,7 +1443,7 @@ export async function createWorkerRuntime(
     const repositories = dependencies.createRepositories(pool);
     const initializedQueue = dependencies.createQueue(
       config.databaseUrl,
-      "slashwho-worker"
+      DATABASE_APPLICATION_NAMES.workerQueue
     );
     queue = initializedQueue;
     const context: WorkerContext = {

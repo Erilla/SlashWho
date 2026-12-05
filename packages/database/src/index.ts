@@ -13,6 +13,10 @@ export {
   isDatabasePoolExhausted
 } from "./pool-exhaustion";
 export {
+  DATABASE_APPLICATION_NAMES,
+  type DatabaseApplicationName
+} from "./application-names";
+export {
   QUEUE_POOL_MAX,
   WEB_POOL_MAX,
   WORKER_POOL_MAX

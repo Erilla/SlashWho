@@ -15,9 +15,11 @@ import {
 import {
   createDiscoveryQueue,
   createExhaustionAwarePool,
+  DATABASE_APPLICATION_NAMES,
   createPostgresRepositories,
   WEB_POOL_MAX,
   runMigrations,
+  type CreateDiscoveryQueueOptions,
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
@@ -70,8 +72,19 @@ export const WEB_POOL_CONNECTION_TIMEOUT_MS = 5_000;
 export function webPoolConfig(connectionString: string): PoolConfig {
   return {
     connectionString,
+    application_name: DATABASE_APPLICATION_NAMES.web,
     max: WEB_POOL_MAX,
     connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+  };
+}
+
+/** The web's pg-boss, named apart from its pool for `pg_stat_activity`. */
+export function webQueueOptions(
+  connectionString: string
+): CreateDiscoveryQueueOptions {
+  return {
+    connectionString,
+    applicationName: DATABASE_APPLICATION_NAMES.webQueue
   };
 }
 
@@ -178,7 +191,8 @@ export const defaultWebContainerDependencies: WebContainerDependencies = {
   createPool: createWebPool,
   runMigrations: (pool) => runMigrations(pool as Pool),
   createRepositories: (pool) => createPostgresRepositories(pool as Pool),
-  createQueue: (connectionString) => createDiscoveryQueue({ connectionString }),
+  createQueue: (connectionString) =>
+    createDiscoveryQueue(webQueueOptions(connectionString)),
   createSearchService,
   createRaiderIoGateway: createRaiderIoClient,
   createBlizzardGateway: createBlizzardClient,

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 
-import { migrateFromEnvironment } from "./cli-migrate";
+import { migrateFromEnvironment, migrationPoolConfig } from "./cli-migrate";
 import { resolveMigrationsFolder } from "./migrate";
 
 it("uses the packaged migration directory when configured", () => {
@@ -52,4 +52,13 @@ it("closes the deployment pool when migration fails", async () => {
     )
   ).rejects.toThrow("migration_failed");
   expect(pool.end).toHaveBeenCalledOnce();
+});
+
+it("names the migration pool for pg_stat_activity (#897)", () => {
+  // Break caught: a migration holding a lock showed a blank
+  // application_name, indistinguishable from any other unnamed client.
+  expect(migrationPoolConfig("postgres://db")).toEqual({
+    connectionString: "postgres://db",
+    application_name: "slashwho-migrate"
+  });
 });
