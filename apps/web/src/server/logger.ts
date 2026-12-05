@@ -102,7 +102,11 @@ const allowlist = new Set([
   // The wait to check out a database client (#879): summed, longest and
   // count, then the most checkouts found queued and clients found open.
   // Integers only; pinned to `DB_POOL_WAIT_FIELDS` by the logger test.
-  // `dbMs` still times each repository call whole, so it includes this wait.
+  // `dbMs` still times each repository call whole, so it includes this wait,
+  // and so does `dbMaxCallMs`: `dbMs - dbPoolWaitMs` is the time spent with
+  // a client in hand. The subtraction holds only because web request scopes
+  // are not `overlapping: "shared"`; in a shared scope `dbMs` is a share of
+  // wall time while `dbPoolWaitMs` sums each checkout's own wait.
   "dbPoolWaitMs",
   "dbPoolWaitMaxMs",
   "dbPoolWaitCalls",
