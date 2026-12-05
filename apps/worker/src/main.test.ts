@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 
 import { DiscoveryQueueStopTimeoutError } from "@slashwho/database";
+import pino from "pino";
 import { describe, expect, it, vi } from "vitest";
 
 import type { WorkerConfig } from "./config";
@@ -291,28 +292,42 @@ describe("worker main", () => {
     expect(target.exitCode).toBe(1);
   });
 
-  it.each([
-    [0, "info"],
-    [1, "error"]
-  ] as const)(
-    "records exit code %i and uptime at %s when the process exits (#874)",
-    async (exitCode, level) => {
-      // Break caught: a stop Railway made with no worker_stopping line left
-      // no record of the exit code at all.
-      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-      const target = fakeProcess();
-      const signals = signalListeners();
-
+  /**
+   * Starts the worker against a fake process and returns it, so a test can
+   * emit `exit`; the signal listeners `main` adds are removed again.
+   */
+  async function startForExit(logger: Parameters<typeof main>[1]) {
+    const target = fakeProcess();
+    const signals = signalListeners();
+    try {
       await startWorker(
         {
           loadConfig: () => config,
-          createLogger: () => logger,
+          createLogger: () => logger!,
           createRuntime: async () => ({ ...runtimeStub, stop: async () => {} }),
           startHealthServer: async () => ({ port: 3001, async stop() {} }),
           terminate() {}
         },
         target
       );
+    } finally {
+      signals.restore();
+    }
+    return target;
+  }
+
+  it.each([
+    [0, "info", "error"],
+    [1, "error", "info"],
+    // Any failure code, not only 1, is a failure.
+    [2, "error", "info"]
+  ] as const)(
+    "records exit code %i and uptime at %s when the process exits (#874)",
+    async (exitCode, level, otherLevel) => {
+      // Break caught: a stop Railway made with no worker_stopping line left
+      // no record of the exit code at all.
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const target = await startForExit(logger);
       logger.info.mockClear();
       target.emit("exit", exitCode);
 
@@ -321,10 +336,46 @@ describe("worker main", () => {
         exitCode,
         uptimeMs: 12_346
       });
+      expect(logger[otherLevel]).not.toHaveBeenCalled();
       expect(target.listenerCount("exit")).toBe(0);
-      signals.restore();
     }
   );
+
+  it("flushes the exit record synchronously once it is written (#874)", async () => {
+    // Break caught: pino flushes its buffer from an exit listener registered
+    // before this one, so an unflushed worker_exit was lost on process.exit.
+    const order: string[] = [];
+    const flushSync = vi.fn(() => order.push("flush"));
+    const logger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(() => order.push("error")),
+      [pino.symbols.streamSym]: { flushSync }
+    };
+    const target = await startForExit(logger);
+
+    target.emit("exit", 1);
+
+    expect(order).toEqual(["error", "flush"]);
+  });
+
+  it("never throws from the exit listener, and still flushes (#874)", async () => {
+    // Break caught: a logger that throws while the process exits replaced the
+    // exit with a crash from inside the listener.
+    const flushSync = vi.fn();
+    const logger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(() => {
+        throw new Error("stream destroyed");
+      }),
+      [pino.symbols.streamSym]: { flushSync }
+    };
+    const target = await startForExit(logger);
+
+    expect(() => target.emit("exit", 1)).not.toThrow();
+    expect(flushSync).toHaveBeenCalledOnce();
+  });
 
   it("logs a stop failure after a health-bind failure instead of swallowing it (#874)", async () => {
     // Break caught: a non-timeout stop failure after the bind failed was

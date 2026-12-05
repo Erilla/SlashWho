@@ -46,6 +46,17 @@ describe("worker logger", () => {
     }
   });
 
+  it("keeps the default stdout destination asynchronous (#874)", () => {
+    // Break caught: making stdout synchronous to save the exit record would
+    // block the worker on every log line; only worker_exit is flushed.
+    const logger = createWorkerLogger();
+    const stream = (logger as unknown as Record<symbol, unknown>)[
+      pino.symbols.streamSym
+    ] as { sync?: boolean };
+
+    expect(stream.sync).toBe(false);
+  });
+
   it("never throws from a flush it cannot make (#874)", () => {
     // Break caught: an exit listener that throws replaces the exit record
     // with a crash; a test logger or a future pino has no flushSync.
