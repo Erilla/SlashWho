@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { Pool, type PoolClient } from "pg";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createExhaustionAwarePool,
   DatabasePoolExhaustedError,
   isDatabasePoolExhausted,
   isPoolAcquisitionTimeout,
@@ -65,5 +67,99 @@ describe("pool exhaustion across copies of this module (#819)", () => {
       name: "DatabasePoolExhaustedError"
     });
     expect(isDatabasePoolExhausted(lookalike)).toBe(false);
+  });
+});
+
+describe("pool checkout wait (#879)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /**
+   * A pool whose checkouts resolve after `delayMs` on a clock the test turns,
+   * without a database: `super.connect` is pg-pool's own, replaced here.
+   */
+  function fakePool(outcome: "client" | "timeout") {
+    let now = 1_000;
+    const fakeClient = { release: () => undefined } as unknown as PoolClient;
+    vi.spyOn(Pool.prototype, "connect").mockImplementation(function (
+      this: Pool,
+      callback?: (
+        error: Error | undefined,
+        client: PoolClient | undefined,
+        done: () => void
+      ) => void
+    ) {
+      const settle = new Promise<PoolClient>((resolve, reject) =>
+        setTimeout(() => {
+          now += 250;
+          if (outcome === "client") resolve(fakeClient);
+          else reject(new Error(POOL_ACQUISITION_TIMEOUT_MESSAGE));
+        }, 0)
+      );
+      if (!callback) return settle;
+      settle.then(
+        (client) => callback(undefined, client, () => undefined),
+        (error: Error) => callback(error, undefined, () => undefined)
+      );
+      return undefined as never;
+    } as never);
+    const checkouts: unknown[] = [];
+    const onExhausted = vi.fn();
+    const pool = createExhaustionAwarePool(
+      { max: 1 },
+      {
+        onExhausted,
+        onCheckout: (checkout) => void checkouts.push(checkout),
+        monotonic: () => now
+      }
+    );
+    return { pool, checkouts, onExhausted, fakeClient };
+  }
+
+  it("reports how long a promise checkout waited, and the pool it found", async () => {
+    // Break caught: without a checkout hook the wait for a free client is
+    // only ever seen inside dbMs, indistinguishable from statement time.
+    const { pool, checkouts, fakeClient } = fakePool("client");
+    await expect(pool.connect()).resolves.toBe(fakeClient);
+    expect(checkouts).toEqual([
+      { waitMs: 250, waitingCount: 0, totalCount: 0 }
+    ]);
+  });
+
+  it("reports a callback checkout, which is how Pool.query gets its client", async () => {
+    // Break caught: timing only the promise form would miss every direct
+    // repository query, which checks out through the callback.
+    const { pool, checkouts } = fakePool("client");
+    await new Promise<void>((resolve) =>
+      pool.connect(() => {
+        resolve();
+      })
+    );
+    expect(checkouts).toEqual([
+      { waitMs: 250, waitingCount: 0, totalCount: 0 }
+    ]);
+  });
+
+  it("reports the wait of a checkout that timed out, then counts it as exhausted", async () => {
+    // Break caught: the slowest wait of all, a whole acquisition timeout,
+    // would otherwise be the one checkout missing from dbPoolWaitMs.
+    const { pool, checkouts, onExhausted } = fakePool("timeout");
+    await expect(pool.connect()).rejects.toBeInstanceOf(
+      DatabasePoolExhaustedError
+    );
+    expect(checkouts).toEqual([
+      { waitMs: 250, waitingCount: 0, totalCount: 0 }
+    ]);
+    expect(onExhausted).toHaveBeenCalledOnce();
+  });
+
+  it("still counts exhaustion when given only the exhaustion observer", async () => {
+    const { pool } = fakePool("timeout");
+    void pool;
+    const onExhausted = vi.fn();
+    const bare = createExhaustionAwarePool({ max: 1 }, { onExhausted });
+    await expect(bare.connect()).rejects.toBeInstanceOf(
+      DatabasePoolExhaustedError
+    );
+    expect(onExhausted).toHaveBeenCalledOnce();
   });
 });

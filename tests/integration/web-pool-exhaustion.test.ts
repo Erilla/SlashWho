@@ -32,6 +32,7 @@ import {
   applicationConfigSchema,
   createApplicantDossierService,
   createSearchService,
+  recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   type ApplicantDossierService
 } from "../../packages/application/src";
@@ -77,7 +78,7 @@ describe("web dossier reads on an exhausted pool (#819)", () => {
         max: MAX,
         connectionTimeoutMillis: TIMEOUT_MS
       },
-      recordDatabasePoolExhaustion
+      { onExhausted: recordDatabasePoolExhaustion }
     );
   });
   beforeEach(async () => {
@@ -261,4 +262,88 @@ describe("web dossier reads on an exhausted pool (#819)", () => {
     },
     WEB_POOL_CONNECTION_TIMEOUT_MS + 15_000
   );
+});
+
+describe("web pool checkout wait on http_request (#879)", () => {
+  let admin: Pool;
+  let stop: () => Promise<void>;
+  let pool: Pool;
+
+  beforeAll(async () => {
+    ({ pool: admin, stop } = await startPostgres());
+    // One client, so a second concurrent read must queue for it.
+    pool = createExhaustionAwarePool(
+      {
+        connectionString: (admin.options as { connectionString: string })
+          .connectionString,
+        max: 1,
+        connectionTimeoutMillis: 5_000
+      },
+      {
+        onExhausted: recordDatabasePoolExhaustion,
+        onCheckout: recordDatabasePoolCheckout
+      }
+    );
+    // Opened outside any request, so no read below pays for the connection.
+    await pool.query("SELECT 1");
+  });
+  afterAll(async () => {
+    await pool.end();
+    await stop();
+  });
+
+  /** A request whose one repository-style call holds the client `holdMs`. */
+  async function read(holdMs: number): Promise<Record<string, unknown>> {
+    const records: Record<string, unknown>[] = [];
+    await withHttpRequest(
+      "dossier",
+      async (scope) => {
+        await scope.time("db", () =>
+          pool.query("SELECT pg_sleep($1::float8 / 1000)", [holdMs])
+        );
+        return Response.json({});
+      },
+      {
+        info: (record) => void records.push(record),
+        warn: (record) => void records.push(record)
+      }
+    );
+    expect(records).toHaveLength(1);
+    return records[0]!;
+  }
+
+  it("records a zero wait for a read that found a client idle", async () => {
+    const record = await read(0);
+    expect(record).toMatchObject({
+      dbPoolWaitCalls: 1,
+      dbPoolWaitingPeak: 0,
+      dbPoolTotalPeak: 1
+    });
+    // Handed an idle client on the next tick: well under a millisecond, on
+    // any machine, against a wait below of the other read's whole query.
+    expect(record.dbPoolWaitMs).toBeLessThanOrEqual(5);
+    expect(record.dbPoolWaitMaxMs).toBe(record.dbPoolWaitMs);
+  });
+
+  it("charges the queued read its wait for the one client, apart from the read holding it", async () => {
+    // Break caught: with the wait only inside dbMs, the queued read's long
+    // call looked like a slow statement (#879's evidence.reserve).
+    const HOLD_MS = 300;
+    const records = await Promise.all([read(HOLD_MS), read(HOLD_MS)]);
+    const [holder, waiter] = [...records].sort(
+      (a, b) => (a.dbPoolWaitMs as number) - (b.dbPoolWaitMs as number)
+    );
+    expect(holder!.dbPoolWaitMs).toBeLessThanOrEqual(50);
+    expect(waiter!.dbPoolWaitMs).toBeGreaterThanOrEqual(HOLD_MS - 50);
+    expect(waiter!.dbPoolWaitMaxMs).toBe(waiter!.dbPoolWaitMs);
+    expect(waiter!.dbPoolWaitCalls).toBe(1);
+    expect(waiter!.dbPoolWaitingPeak).toBe(1);
+    expect(waiter!.dbPoolTotalPeak).toBe(1);
+    // dbMs keeps its meaning: the whole repository call, wait included.
+    expect(waiter!.dbMs).toBeGreaterThanOrEqual(
+      (waiter!.dbPoolWaitMs as number) + HOLD_MS - 50
+    );
+    expect(holder).not.toHaveProperty("dbPoolExhausted");
+    expect(waiter).not.toHaveProperty("dbPoolExhausted");
+  });
 });

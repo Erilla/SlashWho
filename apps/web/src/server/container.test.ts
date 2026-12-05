@@ -1,10 +1,16 @@
-import { BLIZZARD_WEB_REQUEST_LIMITS } from "@slashwho/application";
+import {
+  attributeThrottlesTo,
+  bindThrottleScope,
+  BLIZZARD_WEB_REQUEST_LIMITS,
+  createMeasurementScope
+} from "@slashwho/application";
 import { createBlizzardClient, type BlizzardGateway } from "@slashwho/blizzard";
 import {
   WEB_POOL_MAX,
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
+import { Pool, type PoolClient } from "pg";
 import { expect, it, vi } from "vitest";
 
 import {
@@ -65,6 +71,34 @@ it("builds the default pool as the web pool that reports timed-out checkouts", a
     connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
   });
   await pool.end();
+});
+
+it("charges the web pool's checkout wait to the request that waited (#879)", async () => {
+  // Break caught: a web pool built without the checkout observer leaves
+  // dbPoolWait* off every request while the pool's own tests pass.
+  const connect = vi
+    .spyOn(Pool.prototype, "connect")
+    .mockImplementation(
+      (async () =>
+        ({ release: () => undefined }) as unknown as PoolClient) as never
+    );
+  const pool = createWebPool("postgres://db");
+  const scope = createMeasurementScope();
+  try {
+    await attributeThrottlesTo({ correlationId: "c1" }, async () => {
+      bindThrottleScope(scope);
+      await pool.connect();
+    });
+  } finally {
+    connect.mockRestore();
+    await pool.end();
+  }
+  expect(scope.totals()).toMatchObject({
+    dbPoolWaitCalls: 1,
+    dbPoolWaitingPeak: 0,
+    dbPoolTotalPeak: 0
+  });
+  expect(scope.totals().dbPoolWaitMs).toBeTypeOf("number");
 });
 
 it("shares one container between every copy of this module in the process", async () => {

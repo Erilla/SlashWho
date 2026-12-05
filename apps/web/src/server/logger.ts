@@ -99,6 +99,15 @@ const allowlist = new Set([
   // Database checkouts that timed out with every client in use (#819). A
   // count; pinned to `DB_POOL_EXHAUSTED_FIELD` by the logger test.
   "dbPoolExhausted",
+  // The wait to check out a database client (#879): summed, longest and
+  // count, then the most checkouts found queued and clients found open.
+  // Integers only; pinned to `DB_POOL_WAIT_FIELDS` by the logger test.
+  // `dbMs` still times each repository call whole, so it includes this wait.
+  "dbPoolWaitMs",
+  "dbPoolWaitMaxMs",
+  "dbPoolWaitCalls",
+  "dbPoolWaitingPeak",
+  "dbPoolTotalPeak",
   // Static collection-gate outcome; never a character identifier or query.
   "reason",
   // A Warcraft Logs character-ID lookup's outcome (#894): a member of the

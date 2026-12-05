@@ -1,6 +1,7 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
+  recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   upstreamThrottleRecord
 } from "@slashwho/application";
@@ -713,6 +714,50 @@ describe("database pool exhaustion (#819)", () => {
       }
     );
     expect(records[0]).not.toHaveProperty("dbPoolExhausted");
+  });
+});
+
+describe("database pool checkout wait (#879)", () => {
+  it("puts the request's pool wait on its http_request record, beside dbMs", async () => {
+    // Break caught: the pool records into the request's scope through the
+    // attribution slot; a request that does not open one loses every wait.
+    const records: Record<string, unknown>[] = [];
+    await withHttpRequest(
+      "dossier",
+      async (scope) => {
+        await scope.time("db", async () => {
+          recordDatabasePoolCheckout({
+            waitMs: 40,
+            waitingCount: 3,
+            totalCount: 12
+          });
+        });
+        recordDatabasePoolCheckout({
+          waitMs: 0,
+          waitingCount: 0,
+          totalCount: 12
+        });
+        return Response.json({});
+      },
+      { info: (r) => void records.push(r), warn: (r) => void records.push(r) }
+    );
+    expect(records[0]).toMatchObject({
+      event: "http_request",
+      dbPoolWaitMs: 40,
+      dbPoolWaitMaxMs: 40,
+      dbPoolWaitCalls: 2,
+      dbPoolWaitingPeak: 3,
+      dbPoolTotalPeak: 12
+    });
+  });
+
+  it("leaves the fields off a request that never checked out a client", async () => {
+    const records: Record<string, unknown>[] = [];
+    await withHttpRequest("dossier", async () => Response.json({}), {
+      info: (r) => void records.push(r),
+      warn: (r) => void records.push(r)
+    });
+    expect(records[0]).not.toHaveProperty("dbPoolWaitCalls");
   });
 });
 
