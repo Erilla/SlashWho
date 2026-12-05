@@ -25,6 +25,7 @@ describe("character groups replay pool", () => {
   it("opens every session read-only", () => {
     expect(replayPoolConfig("postgres://example.invalid/db")).toEqual({
       connectionString: "postgres://example.invalid/db",
+      application_name: "slashwho-script",
       options: "-c default_transaction_read_only=on"
     });
   });

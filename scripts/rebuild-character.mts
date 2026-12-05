@@ -1,6 +1,8 @@
 import {
   createDiscoveryQueue,
-  createPostgresRepositories
+  createPostgresRepositories,
+  scriptPoolConfig,
+  scriptQueueOptions
 } from "@slashwho/database";
 import { refreshCharacter } from "@slashwho/application";
 import { parseRaiderIoCharacterUrl } from "@slashwho/domain";
@@ -53,8 +55,8 @@ async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");
   const key = parseRaiderIoCharacterUrl(operation.characterUrl);
-  const pool = new Pool({ connectionString: databaseUrl });
-  const queue = createDiscoveryQueue({ connectionString: databaseUrl });
+  const pool = new Pool(scriptPoolConfig(databaseUrl));
+  const queue = createDiscoveryQueue(scriptQueueOptions(databaseUrl));
   try {
     await queue.start();
     const repositories = createPostgresRepositories(pool);

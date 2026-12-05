@@ -1,7 +1,8 @@
 import {
   createPostgresRepositories,
   type AccountAuthRepository,
-  type OperatorAuthRepository
+  type OperatorAuthRepository,
+  scriptPoolConfig
 } from "@slashwho/database";
 import { canonicalizeEmail } from "../apps/web/src/server/account-email";
 import { resolve } from "node:path";
@@ -174,7 +175,7 @@ async function main(): Promise<void> {
   const operation = parseOperatorOperation(process.argv.slice(2));
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = new Pool(scriptPoolConfig(databaseUrl));
   try {
     const repositories = createPostgresRepositories(pool);
     const result = await runOperatorOperation(operation, {

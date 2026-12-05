@@ -16,6 +16,8 @@ export {
 } from "./pool-exhaustion";
 export {
   DATABASE_APPLICATION_NAMES,
+  scriptPoolConfig,
+  scriptQueueOptions,
   type DatabaseApplicationName
 } from "./application-names";
 export {

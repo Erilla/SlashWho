@@ -4,7 +4,10 @@
 //   (with DATABASE_URL set; see the runbook). Run it once without --confirm
 //   to see the target DATABASE_URL points at.
 import { Pool } from "pg";
-import { createPostgresRepositories } from "@slashwho/database";
+import {
+  createPostgresRepositories,
+  scriptPoolConfig
+} from "@slashwho/database";
 import { runIfMain } from "./lib/cli.mts";
 
 /**
@@ -44,7 +47,7 @@ export function rebuildTarget(
 export async function main(): Promise<void> {
   const { target } = rebuildTarget(process.argv.slice(2), process.env);
   process.stderr.write(`rebuilding character groups on ${target}\n`);
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const pool = new Pool(scriptPoolConfig(process.env.DATABASE_URL));
   try {
     const connections = createPostgresRepositories(pool).characterConnections;
     if (!connections) throw new Error("character_connections_unavailable");
