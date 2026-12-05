@@ -1,3 +1,12 @@
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
@@ -7,20 +16,54 @@ import type {
   closeStaleApplicantApplications
 } from "./applicant-links";
 import type { drainApplicantIntents } from "./applicant-watcher";
-import { createWorkerLogger, redactSensitive } from "./logger";
+import { createWorkerLogger, flushLoggerSync, redactSensitive } from "./logger";
 
 describe("worker logger", () => {
-  it("writes to stdout synchronously by default (#874)", () => {
+  it("flushes a buffered record synchronously, as an exit listener needs (#874)", () => {
     // Break caught: pino's default stdout stream buffers and flushes from an
-    // exit listener registered before worker_exit's, so the exit record was
-    // written after the last flush and lost.
-    const logger = createWorkerLogger();
-    const stream = (logger as unknown as Record<symbol, unknown>)[
-      pino.symbols.streamSym
-    ] as { sync?: boolean; fd?: number };
+    // exit listener registered before worker_exit's, so on process.exit the
+    // exit record stayed in the buffer and was lost.
+    const directory = mkdtempSync(join(tmpdir(), "worker-exit-"));
+    const file = join(directory, "log.ndjson");
+    const fd = openSync(file, "w");
+    try {
+      const logger = createWorkerLogger(
+        pino.destination({ dest: fd, sync: false, minLength: 4096 })
+      );
+      logger.error({ event: "worker_exit", exitCode: 1, uptimeMs: 5 });
+      expect(readFileSync(file, "utf8")).toBe("");
 
-    expect(stream.sync).toBe(true);
-    expect(stream.fd).toBe(1);
+      flushLoggerSync(logger);
+
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        event: "worker_exit",
+        exitCode: 1,
+        uptimeMs: 5
+      });
+    } finally {
+      closeSync(fd);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("never throws from a flush it cannot make (#874)", () => {
+    // Break caught: an exit listener that throws replaces the exit record
+    // with a crash; a test logger or a future pino has no flushSync.
+    const streamless = createWorkerLogger(new PassThrough());
+    const failing = createWorkerLogger(
+      Object.assign(new PassThrough(), {
+        flushSync() {
+          throw new Error("flush failed");
+        }
+      })
+    );
+
+    expect(() => flushLoggerSync(streamless)).not.toThrow();
+    expect(() => flushLoggerSync(failing)).not.toThrow();
+    expect(() =>
+      flushLoggerSync({ info() {}, warn() {}, error() {} })
+    ).not.toThrow();
+    expect(() => flushLoggerSync(null)).not.toThrow();
   });
 
   it.each([

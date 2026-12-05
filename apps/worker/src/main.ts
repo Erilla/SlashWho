@@ -8,7 +8,7 @@ import {
   type HealthServer,
   type HealthServerOptions
 } from "./health-server";
-import { createWorkerLogger } from "./logger";
+import { createWorkerLogger, flushLoggerSync } from "./logger";
 import { installProcessErrorHandlers } from "./process-errors";
 import { createWorkerRuntime, type WorkerRuntime } from "./runtime";
 
@@ -99,18 +99,23 @@ type WorkerProcess = Parameters<typeof installProcessErrorHandlers>[0] & {
 /**
  * Records how the process ended (#874): its exit code and uptime, at `info`
  * for a clean exit and `error` otherwise. An `exit` listener must be
- * synchronous, and the worker logger writes synchronously, so the record
- * survives every ending except SIGKILL.
+ * synchronous, so the record is flushed synchronously after it is written;
+ * it survives every ending except SIGKILL. The listener never throws.
  */
 function recordExit(target: WorkerProcess, logger: WorkerLogger): void {
   target.once("exit", (exitCode) => {
-    const record = {
-      event: "worker_exit",
-      exitCode,
-      uptimeMs: Math.round(target.uptime() * 1000)
-    };
-    if (exitCode === 0) logger.info(record);
-    else logger.error(record);
+    try {
+      const record = {
+        event: "worker_exit",
+        exitCode,
+        uptimeMs: Math.round(target.uptime() * 1000)
+      };
+      if (exitCode === 0) logger.info(record);
+      else logger.error(record);
+    } catch {
+      // The process is ending; there is nowhere left to report this.
+    }
+    flushLoggerSync(logger);
   });
 }
 

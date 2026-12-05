@@ -264,18 +264,26 @@ export function redactSensitive(
 }
 
 /**
- * Writes to stdout synchronously. pino's default stdout stream buffers and
- * flushes from its own `exit` listener, registered when the logger is made,
- * so a record written from a later `exit` listener -- `worker_exit` (#874) --
- * would land after that flush and be lost.
+ * Writes whatever the logger's stream still buffers, synchronously. The
+ * default stdout stream stays asynchronous; this is for a record written from
+ * an `exit` listener -- `worker_exit` (#874) -- which would otherwise sit in
+ * the buffer after pino's own exit flush and be lost on `process.exit`. It
+ * never throws, because an exit listener must not: a logger with no such
+ * stream, a stream with no `flushSync`, or a failing flush is skipped.
  */
-function synchronousStdout(): DestinationStream {
-  return pino.destination({ dest: 1, sync: true });
+export function flushLoggerSync(logger: unknown): void {
+  try {
+    if (typeof logger !== "object" || logger === null) return;
+    const stream = (logger as Record<symbol, unknown>)[pino.symbols.streamSym];
+    if (typeof stream !== "object" || stream === null) return;
+    const { flushSync } = stream as { flushSync?: unknown };
+    if (typeof flushSync === "function") flushSync.call(stream);
+  } catch {
+    // Nothing is left to report it to.
+  }
 }
 
-export function createWorkerLogger(
-  destination: DestinationStream = synchronousStdout()
-): Logger {
+export function createWorkerLogger(destination?: DestinationStream): Logger {
   return createAllowlistLogger(allowlist, destination, {
     patterns: [measurementField],
     sanitize: (record) => redactSensitive(record) as Record<string, unknown>,
