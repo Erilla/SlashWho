@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Pool, type PoolClient } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -161,5 +162,45 @@ describe("pool checkout wait (#879)", () => {
       DatabasePoolExhaustedError
     );
     expect(onExhausted).toHaveBeenCalledOnce();
+  });
+});
+
+describe("checkout attribution across a release (#879)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reports a queued callback checkout in the context that asked, not the one that released", async () => {
+    // Break caught: pg-pool hands a queued client over inside the releasing
+    // request's callback, so the waiter's wait was charged to the holder and
+    // the waiter's record carried no wait at all (CI on #943).
+    const context = new AsyncLocalStorage<string>();
+    let release: (() => void) | undefined;
+    vi.spyOn(Pool.prototype, "connect").mockImplementation(function (
+      this: Pool,
+      callback?: (
+        error: Error | undefined,
+        client: PoolClient | undefined,
+        done: () => void
+      ) => void
+    ) {
+      // The client comes back from whoever releases it, in their context.
+      release = () =>
+        context.run("holder", () =>
+          callback!(undefined, {} as PoolClient, () => undefined)
+        );
+      return undefined as never;
+    } as never);
+    const seen: Array<string | undefined> = [];
+    const pool = createExhaustionAwarePool(
+      { max: 1 },
+      { onCheckout: () => void seen.push(context.getStore()) }
+    );
+    const continued = new Promise<string | undefined>((resolve) =>
+      context.run("waiter", () =>
+        pool.connect(() => resolve(context.getStore()))
+      )
+    );
+    release!();
+    await expect(continued).resolves.toBe("waiter");
+    expect(seen).toEqual(["waiter"]);
   });
 });

@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { Pool, type PoolClient, type PoolConfig } from "pg";
 
 /**
@@ -129,14 +130,22 @@ export function createExhaustionAwarePool(
     override connect(callback?: ConnectCallback): Promise<PoolClient> | void {
       const settled = this.startCheckout();
       if (callback) {
-        super.connect((error, client, done) => {
-          settled();
-          callback(
-            error ? (classify(error) as Error) : undefined,
-            client,
-            done
-          );
-        });
+        // Bound to the context that asked: pg-pool hands a queued client
+        // over inside the releasing checkout's callback, so unbound, both the
+        // report and the caller's continuation would run as whichever request
+        // released it, and the wait would be charged to that request (#879).
+        super.connect(
+          AsyncResource.bind<ConnectCallback, undefined>(
+            (error, client, done) => {
+              settled();
+              callback(
+                error ? (classify(error) as Error) : undefined,
+                client,
+                done
+              );
+            }
+          )
+        );
         return;
       }
       return super.connect().then(
