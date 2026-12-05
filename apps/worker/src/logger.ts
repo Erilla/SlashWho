@@ -1,5 +1,5 @@
 import { createAllowlistLogger, throttleFields } from "@slashwho/application";
-import type { DestinationStream, Logger } from "pino";
+import pino, { type DestinationStream, type Logger } from "pino";
 
 // The fields a worker record may carry. Like the web service's, this is the
 // primary control: a field not named here, or admitted by the measurement
@@ -21,9 +21,21 @@ const allowlist = new Set([
   "errorCode",
   "durationMs",
   "queueWaitMs",
-  // Process lifecycle.
+  // Process lifecycle: worker_exit's code and uptime (#874).
   "signal",
   "port",
+  "exitCode",
+  "uptimeMs",
+  // database_connect_retry: the wait before the next attempt (#874).
+  "delayMs",
+  // worker_startup: each startup phase's time and the attempts it took to
+  // reach the database (#874), and the searches it re-enqueued (#873).
+  "connectAttempts",
+  "connectMs",
+  "migrationMs",
+  "queueStartMs",
+  "backlogDrainMs",
+  "recoveredSearches",
   // upstream_throttle: a closed provider set and the upstream's Retry-After.
   "provider",
   "retryAfterMs",
@@ -90,8 +102,10 @@ const allowlist = new Set([
   "admitted",
   "suppressed",
   "deferred",
-  // applicant_sheet_drain: whether the Warcraft Logs allowance paused it.
+  // applicant_sheet_drain: whether the Warcraft Logs allowance paused it,
+  // and the closed code of the gate that ended it (#873).
   "pointsBlocked",
+  "stopReason",
   // applicant_links: one count per link outcome (#914, #931), never which
   // application or character it was. `expired` and `deleted` are also
   // applicant_applications_cleanup's counts of closed applications.
@@ -106,8 +120,12 @@ const allowlist = new Set([
   "expired",
   "failed",
   "deleted",
-  // Maintenance cleanup counts.
+  // Maintenance cleanup counts, including cleanupExpired's four (#873).
   "removedEvidenceRuns",
+  "removedRateLimits",
+  "removedNegativeCache",
+  "removedSuppressions",
+  "removedFingerprintRequests",
   "removedCollectionStages",
   "removedRunCosts",
   // Character groups recompute and write (#738).
@@ -243,6 +261,26 @@ export function redactSensitive(
       return [key, isSensitive ? "[Redacted]" : redactSensitive(item, visited)];
     })
   );
+}
+
+/**
+ * Writes whatever the logger's stream still buffers, synchronously. The
+ * default stdout stream stays asynchronous; this is for a record written from
+ * an `exit` listener -- `worker_exit` (#874) -- which would otherwise sit in
+ * the buffer after pino's own exit flush and be lost on `process.exit`. It
+ * never throws, because an exit listener must not: a logger with no such
+ * stream, a stream with no `flushSync`, or a failing flush is skipped.
+ */
+export function flushLoggerSync(logger: unknown): void {
+  try {
+    if (typeof logger !== "object" || logger === null) return;
+    const stream = (logger as Record<symbol, unknown>)[pino.symbols.streamSym];
+    if (typeof stream !== "object" || stream === null) return;
+    const { flushSync } = stream as { flushSync?: unknown };
+    if (typeof flushSync === "function") flushSync.call(stream);
+  } catch {
+    // Nothing is left to report it to.
+  }
 }
 
 export function createWorkerLogger(destination?: DestinationStream): Logger {

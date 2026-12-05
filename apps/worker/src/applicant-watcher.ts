@@ -797,6 +797,16 @@ export async function admitCanonicalIntent(
   }
 }
 
+/**
+ * The gate that ended a drain, as a closed code (#873): `empty` when nothing
+ * was waiting or left to claim, `queue_depth` when the discovery and evidence
+ * queues were full, `points` when the Warcraft Logs allowance could not cover
+ * another run, `daily_limit` when the daily admission cap was reached, and
+ * `per_tick` when the tick admitted as many as it may.
+ */
+export type ApplicantDrainStopReason =
+  "empty" | "queue_depth" | "points" | "daily_limit" | "per_tick";
+
 export async function drainApplicantIntents(input: {
   pool: Pool;
   config: WorkerConfig;
@@ -812,23 +822,31 @@ export async function drainApplicantIntents(input: {
   suppressed: number;
   deferred: number;
   pointsBlocked: boolean;
+  stopReason: ApplicantDrainStopReason;
 }> {
   const policy = input.config.applicantWatcher;
   let admitted = 0,
     suppressed = 0,
     deferred = 0;
   let pointsBlocked = false;
+  let stopReason: ApplicantDrainStopReason = "per_tick";
   for (let i = 0; i < policy.perTick; i++) {
     const waiting = await input.pool.query<{ count: string }>(
       "SELECT count(*)::text AS count FROM applicant_source_intents WHERE source = $1 AND (state = 'pending' OR (state = 'claimed' AND claimed_until < now())) AND (retry_after IS NULL OR retry_after <= now())",
       [source]
     );
-    if (Number(waiting.rows[0]?.count ?? 0) === 0) break;
+    if (Number(waiting.rows[0]?.count ?? 0) === 0) {
+      stopReason = "empty";
+      break;
+    }
     const queueDepth = await input.pool.query<{ count: string }>(
       "SELECT count(*)::text AS count FROM pgboss.job WHERE name = ANY($1::text[]) AND state < 'active'",
       [["discover-character", "collect-character-evidence"]]
     );
-    if (Number(queueDepth.rows[0]?.count ?? 0) >= policy.queueDepth) break;
+    if (Number(queueDepth.rows[0]?.count ?? 0) >= policy.queueDepth) {
+      stopReason = "queue_depth";
+      break;
+    }
     const recentCost = await input.pool.query<{ reserve: number | null }>(
       "SELECT MAX(points_spent) * 1.2 AS reserve FROM character_evidence_run_costs WHERE credentials = 'own' AND points_spent > 0 AND recorded_at >= now() - interval '28 days'"
     );
@@ -847,10 +865,14 @@ export async function drainApplicantIntents(input: {
         neededPoints
     ) {
       pointsBlocked = true;
+      stopReason = "points";
       break;
     }
     const intent = await claimNext(input.pool);
-    if (!intent) break;
+    if (!intent) {
+      stopReason = "empty";
+      break;
+    }
     try {
       const identity = decodeApplicantIdentity(intent.identity);
       let key: CharacterKey;
@@ -870,7 +892,10 @@ export async function drainApplicantIntents(input: {
         policy.perDay
       );
       if (admission === "duplicate" || admission === "wait") continue;
-      if (admission === "daily_limit") break;
+      if (admission === "daily_limit") {
+        stopReason = "daily_limit";
+        break;
+      }
       const outcome = await startApplicantCollection({
         key,
         observedAt: intent.observed_at,
@@ -900,5 +925,5 @@ export async function drainApplicantIntents(input: {
       );
     }
   }
-  return { admitted, suppressed, deferred, pointsBlocked };
+  return { admitted, suppressed, deferred, pointsBlocked, stopReason };
 }
