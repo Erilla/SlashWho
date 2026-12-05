@@ -2,14 +2,20 @@ import {
   attributeThrottlesTo,
   bindThrottleScope,
   BLIZZARD_WEB_REQUEST_LIMITS,
-  createMeasurementScope
+  createMeasurementScope,
+  recordDatabasePoolCheckout,
+  recordDatabasePoolExhaustion,
+  type MeasurementScope
 } from "@slashwho/application";
 import { createBlizzardClient, type BlizzardGateway } from "@slashwho/blizzard";
 import {
+  createExhaustionAwarePool,
   WEB_POOL_MAX,
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
+import { AsyncResource } from "node:async_hooks";
+import { EventEmitter } from "node:events";
 import { Pool, type PoolClient } from "pg";
 import { expect, it, vi } from "vitest";
 
@@ -99,6 +105,78 @@ it("charges the web pool's checkout wait to the request that waited (#879)", asy
     dbPoolTotalPeak: 0
   });
   expect(scope.totals().dbPoolWaitMs).toBeTypeOf("number");
+});
+
+/**
+ * A pg client without a database whose callbacks, like a real client's
+ * socket events, run in the async context it was opened in, whoever made
+ * the call. `query`'s first value is how long the query holds the client.
+ */
+class ContextBoundClient extends EventEmitter {
+  _queryable = true;
+  _ending = false;
+  private readonly opened = new AsyncResource("ContextBoundClient");
+  connect(callback: (error?: Error) => void): void {
+    setTimeout(() => this.opened.runInAsyncScope(callback), 0);
+  }
+  query(
+    _text: string,
+    values: unknown[],
+    callback: (error: Error | undefined, result: unknown) => void
+  ): void {
+    setTimeout(
+      () =>
+        this.opened.runInAsyncScope(callback, null, undefined, { rows: [] }),
+      Number(values[0])
+    );
+  }
+  isConnected(): boolean {
+    return true;
+  }
+  end(callback?: () => void): Promise<void> {
+    this._ending = true;
+    callback?.();
+    return Promise.resolve();
+  }
+}
+
+it("charges a queued checkout's wait to the request that queued, not the one that released (#879)", async () => {
+  // Break caught: pg-pool serves a queued checkout from the releasing
+  // client's callback, which runs in the context that client was opened in.
+  // Unbound, the waiter's wait went to that context (here none, so it was
+  // dropped) and the waiter's record carried no wait (CI on #943).
+  const pool = createExhaustionAwarePool(
+    { max: 1, Client: ContextBoundClient as never },
+    {
+      onExhausted: recordDatabasePoolExhaustion,
+      onCheckout: recordDatabasePoolCheckout
+    }
+  );
+  // Opened outside any request, as a pool's clients outlive the request
+  // that first opened them.
+  await pool.query("warm", [0]);
+  const unit = (id: string, scope: MeasurementScope) =>
+    attributeThrottlesTo({ correlationId: id }, async () => {
+      bindThrottleScope(scope);
+      await pool.query("hold", [150]);
+    });
+  const holder = createMeasurementScope();
+  const waiter = createMeasurementScope();
+  try {
+    await Promise.all([unit("holder", holder), unit("waiter", waiter)]);
+  } finally {
+    await pool.end();
+  }
+  expect(holder.totals()).toMatchObject({
+    dbPoolWaitCalls: 1,
+    dbPoolWaitingPeak: 0
+  });
+  expect(waiter.totals()).toMatchObject({
+    dbPoolWaitCalls: 1,
+    dbPoolWaitingPeak: 1
+  });
+  expect(holder.totals().dbPoolWaitMs).toBeLessThanOrEqual(50);
+  expect(waiter.totals().dbPoolWaitMs).toBeGreaterThanOrEqual(100);
 });
 
 it("shares one container between every copy of this module in the process", async () => {
