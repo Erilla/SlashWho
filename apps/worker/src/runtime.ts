@@ -508,20 +508,30 @@ type WorkerContext = Readonly<{
 
 /**
  * Waits for the database to answer, backing off exponentially between
- * attempts, and rethrows the last failure once the attempts run out.
+ * attempts, and rethrows the last failure once the attempts run out. Each
+ * retry is a `warn` naming its attempt, wait and error class (#874), so a
+ * database outage at boot is visible before `worker_start_failed`; the last
+ * failure is that record's to report. Returns the attempts it took.
  */
 async function connectWithRetry(
   pool: RuntimePool,
   config: WorkerConfig,
-  sleep: WorkerRuntimeDependencies["sleep"]
-): Promise<void> {
+  sleep: WorkerRuntimeDependencies["sleep"],
+  logger: DiscoveryLogger | undefined
+): Promise<number> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       await pool.query("SELECT 1");
-      return;
+      return attempt;
     } catch (error) {
       if (attempt >= config.databaseStartupAttempts) throw error;
-      await sleep(config.databaseStartupRetryMs * 2 ** (attempt - 1));
+      const delayMs = config.databaseStartupRetryMs * 2 ** (attempt - 1);
+      logFailure(
+        logger,
+        { event: "database_connect_retry", attempt, delayMs },
+        error
+      );
+      await sleep(delayMs);
     }
   }
 }
@@ -1236,6 +1246,8 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
   let removedEvidenceRuns: number | undefined;
   let removedCollectionStages: number | undefined;
   let removedRunCosts: number | undefined;
+  let expired: Awaited<ReturnType<typeof cleanupExpired>> | undefined;
+  let recoveredSearches: number | undefined;
   // On the injected logger rather than console.info: this record passes
   // through the worker's redaction like every other one. It carries counts
   // only — never a credential, a run id or a character key. It is written
@@ -1247,13 +1259,19 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
       removedEvidenceRuns,
       removedCollectionStages,
       removedRunCosts,
+      removedRateLimits: expired?.rateLimits,
+      removedNegativeCache: expired?.negativeCache,
+      removedSuppressions: expired?.suppressions,
+      removedFingerprintRequests: expired?.fingerprintRequests,
+      // Non-zero means an earlier enqueue failed after its reservation (#873).
+      recoveredSearches,
       durationMs: elapsedMs(clock, startedAt)
     };
     if (failure === undefined) logger?.info(line);
     else logFailure(logger, line, failure.error);
   };
   try {
-    await cleanupExpired(repositories);
+    expired = await cleanupExpired(repositories);
     removedEvidenceRuns = await repositories.evidence.clearStaleCredentials({
       settled: new Date(Date.now() - STALE_EVIDENCE_CREDENTIAL_RETENTION_MS),
       active: new Date(
@@ -1268,7 +1286,7 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
     removedRunCosts = await repositories.evidence.clearExpiredRunCosts(
       new Date(Date.now() - EVIDENCE_RUN_COST_RETENTION_MS)
     );
-    await recoverPendingSearches(repositories, queue);
+    recoveredSearches = await recoverPendingSearches(repositories, queue);
   } catch (error) {
     record({ error });
     throw error;
@@ -1438,8 +1456,17 @@ export async function createWorkerRuntime(
   let mailWorker: ReturnType<typeof startAccountMailWorker> | undefined;
 
   try {
-    await connectWithRetry(pool, config, dependencies.sleep);
+    const connectStartedAt = clock();
+    const connectAttempts = await connectWithRetry(
+      pool,
+      config,
+      dependencies.sleep,
+      logger
+    );
+    const connectMs = elapsedMs(clock, connectStartedAt);
+    const migrationStartedAt = clock();
     await dependencies.runMigrations(pool);
+    const migrationMs = elapsedMs(clock, migrationStartedAt);
     const repositories = dependencies.createRepositories(pool);
     const initializedQueue = dependencies.createQueue(
       config.databaseUrl,
@@ -1460,12 +1487,29 @@ export async function createWorkerRuntime(
       ? createApplicantSheetTick(context, applicantSheet, handlers)
       : null;
 
+    const queueStartedAt = clock();
     await initializedQueue.start();
+    const queueStartMs = elapsedMs(clock, queueStartedAt);
     await repositories.fingerprintDeliveries?.recoverLegacy();
     await repositories.fingerprintDeliveries?.recoverTerminal();
-    await recoverPendingSearches(repositories, initializedQueue);
+    const recoveredSearches = await recoverPendingSearches(
+      repositories,
+      initializedQueue
+    );
     const dispatchAdmittedFingerprintRun = fingerprintRunDispatcher(context);
+    const backlogDrainStartedAt = clock();
     await drainFingerprintBacklog(context, dispatchAdmittedFingerprintRun);
+    // Written once the slow phases are behind it, so a later registration
+    // failure still leaves their times (#874). Counts and durations only.
+    logger?.info({
+      event: "worker_startup",
+      connectAttempts,
+      connectMs,
+      migrationMs,
+      queueStartMs,
+      backlogDrainMs: elapsedMs(clock, backlogDrainStartedAt),
+      recoveredSearches
+    });
     await initializedQueue.workFingerprintAdmissions(
       fingerprintAdmissionWork(context, dispatchAdmittedFingerprintRun)
     );
@@ -1523,12 +1567,10 @@ export async function createWorkerRuntime(
         if (!ready || !initializedQueue.isReady()) {
           return { live: true, ready: false };
         }
-        try {
-          await pool.query("SELECT 1");
-          return { live: true, ready: true };
-        } catch {
-          return { live: true, ready: false };
-        }
+        // A failed read throws to the health server, which answers 503 and
+        // records it (#874).
+        await pool.query("SELECT 1");
+        return { live: true, ready: true };
       },
 
       async probe() {
@@ -1539,18 +1581,10 @@ export async function createWorkerRuntime(
             queueDepth: 0
           };
         }
-        try {
-          return {
-            ready: true,
-            ...(await readWorkerHealthProbe(pool))
-          };
-        } catch {
-          return {
-            ready: false,
-            lastSuccessfulRunAgeMs: null,
-            queueDepth: 0
-          };
-        }
+        return {
+          ready: true,
+          ...(await readWorkerHealthProbe(pool))
+        };
       },
 
       stop() {

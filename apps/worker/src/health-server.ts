@@ -4,6 +4,8 @@ import {
   type ServerResponse
 } from "node:http";
 
+import { errorFields, type StructuredLogger } from "@slashwho/application";
+
 export type WorkerHealth = {
   live: boolean;
   ready: boolean;
@@ -15,12 +17,49 @@ export type WorkerHealthProbe = {
   queueDepth: number;
 };
 
+/** Which readiness route a failure came from. */
+export type HealthCheck = "ready" | "probe";
+
 export type HealthServerOptions = {
   port: number;
   host?: string;
   health: () => Promise<WorkerHealth>;
   probe: () => Promise<WorkerHealthProbe>;
+  /** Told of every exception a check turns into a 503 (#874). */
+  onFailure?: (check: HealthCheck, error: unknown) => void;
 };
+
+/** How often each check may write a `health_check_failed` record. */
+export const HEALTH_FAILURE_RECORD_INTERVAL_MS = 60_000;
+
+/**
+ * Records a check's failures as `health_check_failed` at `warn` (#874), by
+ * check and error class only, at most once a minute per check: a platform
+ * probing a broken worker every few seconds must not flood the log. The
+ * failures held back since the last record are its `suppressed` count.
+ */
+export function createHealthFailureRecorder(
+  logger: Pick<StructuredLogger, "warn">,
+  now: () => number = Date.now,
+  intervalMs = HEALTH_FAILURE_RECORD_INTERVAL_MS
+): (check: HealthCheck, error: unknown) => void {
+  const state = new Map<HealthCheck, { at: number; suppressed: number }>();
+  return (check, error) => {
+    const at = now();
+    const last = state.get(check);
+    if (last && at - last.at < intervalMs) {
+      last.suppressed += 1;
+      return;
+    }
+    logger.warn({
+      event: "health_check_failed",
+      phase: check,
+      suppressed: last?.suppressed ?? 0,
+      ...errorFields(error)
+    });
+    state.set(check, { at, suppressed: 0 });
+  };
+}
 
 export type HealthServer = {
   port: number;
@@ -55,7 +94,8 @@ export async function startHealthServer(
           health.ready ? 200 : 503,
           health.ready ? { status: "ready" } : { status: "not_ready" }
         );
-      } catch {
+      } catch (error) {
+        options.onFailure?.("ready", error);
         json(response, 503, { status: "not_ready" });
       }
       return;
@@ -68,7 +108,8 @@ export async function startHealthServer(
           lastSuccessfulRunAgeMs: probe.lastSuccessfulRunAgeMs,
           queueDepth: probe.queueDepth
         });
-      } catch {
+      } catch (error) {
+        options.onFailure?.("probe", error);
         json(response, 503, { status: "not_ready" });
       }
       return;

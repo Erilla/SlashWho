@@ -367,7 +367,57 @@ it("does not admit against points already reserved by queued evidence", async ()
     admitted: 0,
     suppressed: 0,
     deferred: 0,
-    pointsBlocked: true
+    pointsBlocked: true,
+    stopReason: "points"
+  });
+});
+
+it("names the queue depth when a full queue ends the drain (#873)", async () => {
+  // Break caught: the drain broke silently on queue depth, so
+  // applicant_sheet_drain showed admitted=0 without saying which gate held it.
+  await pool.query("CREATE SCHEMA IF NOT EXISTS pgboss");
+  await pool.query(
+    "CREATE TABLE IF NOT EXISTS pgboss.job (name text, state text)"
+  );
+  await pool.query(
+    "INSERT INTO applicant_source_intents (source, identity, observed_at) VALUES ('applicant_sheet', $1, now())",
+    ['character:["eu","example","queued"]']
+  );
+  const result = await drainApplicantIntents({
+    pool,
+    config: {
+      applicantWatcher: {
+        enabled: true,
+        perTick: 2,
+        perDay: 5,
+        backlog: 100,
+        queueDepth: 0,
+        minimumPoints: 3500,
+        linkingEnabled: false
+      }
+    } as WorkerConfig,
+    repositories: createPostgresRepositories(pool),
+    queue: {} as DiscoveryQueue,
+    raiderio: {
+      getCharacter: async () => {
+        throw new Error("should_not_collect");
+      }
+    },
+    warcraftlogs: {
+      resolveCharacterById: async () => {
+        throw new Error("should_not_resolve");
+      },
+      getRateLimit: async () => {
+        throw new Error("should_not_read_allowance");
+      }
+    }
+  });
+  expect(result).toEqual({
+    admitted: 0,
+    suppressed: 0,
+    deferred: 0,
+    pointsBlocked: false,
+    stopReason: "queue_depth"
   });
 });
 
