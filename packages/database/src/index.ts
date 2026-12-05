@@ -10,8 +10,16 @@ export { StaleFingerprintDeliveryError } from "./fingerprint-delivery-error";
 export {
   DatabasePoolExhaustedError,
   createExhaustionAwarePool,
-  isDatabasePoolExhausted
+  isDatabasePoolExhausted,
+  type PoolCheckout,
+  type PoolObservers
 } from "./pool-exhaustion";
+export {
+  DATABASE_APPLICATION_NAMES,
+  scriptPoolConfig,
+  scriptQueueOptions,
+  type DatabaseApplicationName
+} from "./application-names";
 export {
   QUEUE_POOL_MAX,
   WEB_POOL_MAX,

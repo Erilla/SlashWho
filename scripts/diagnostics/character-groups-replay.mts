@@ -4,7 +4,7 @@
 // Run: corepack pnpm ops:replay-groups   (with DATABASE_URL set; see the runbook)
 // Exits 1 on any failure. Never prints a suppressed character's key.
 import { Pool } from "pg";
-import { loadCharacterGroupsAudit } from "@slashwho/database";
+import { loadCharacterGroupsAudit, scriptPoolConfig } from "@slashwho/database";
 import {
   applicationConfigSchema,
   replayCharacterGroups
@@ -32,9 +32,11 @@ export function replayConfig(
  */
 export function replayPoolConfig(connectionString: string): {
   connectionString: string;
+  application_name: string;
   options: string;
 } {
   return {
+    ...scriptPoolConfig(connectionString),
     connectionString,
     options: "-c default_transaction_read_only=on"
   };

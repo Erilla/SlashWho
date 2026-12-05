@@ -1364,12 +1364,17 @@ describe("worker runtime", () => {
     });
   });
   it("identifies both worker database pools to PostgreSQL", async () => {
+    // Break caught: the pool and pg-boss sharing one name cannot be told
+    // apart in pg_stat_activity (#897).
     const fakes = runtimeFakes();
     const pool = vi.spyOn(fakes.dependencies, "createPool");
     const queue = vi.spyOn(fakes.dependencies, "createQueue");
     const runtime = await createWorkerRuntime(config, fakes.dependencies);
     expect(pool).toHaveBeenCalledWith(config.databaseUrl, "slashwho-worker");
-    expect(queue).toHaveBeenCalledWith(config.databaseUrl, "slashwho-worker");
+    expect(queue).toHaveBeenCalledWith(
+      config.databaseUrl,
+      "slashwho-worker-queue"
+    );
     await runtime.stop();
   });
 

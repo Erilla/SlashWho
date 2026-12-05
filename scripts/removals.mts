@@ -1,4 +1,7 @@
-import { createPostgresRepositories } from "@slashwho/database";
+import {
+  createPostgresRepositories,
+  scriptPoolConfig
+} from "@slashwho/database";
 import { parseRaiderIoCharacterUrl } from "@slashwho/domain";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,7 +66,7 @@ async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");
   const key = parseRaiderIoCharacterUrl(operation.characterUrl);
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = new Pool(scriptPoolConfig(databaseUrl));
   try {
     const repositories = createPostgresRepositories(pool);
     if (operation.command === "add") {

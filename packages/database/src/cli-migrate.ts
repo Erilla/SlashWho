@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Pool } from "pg";
+import { Pool, type PoolConfig } from "pg";
 
+import { DATABASE_APPLICATION_NAMES } from "./application-names";
 import { runMigrations } from "./migrate";
 
 type MigrationPool = {
@@ -13,8 +14,17 @@ export type MigrationDependencies = Readonly<{
   runMigrations(pool: MigrationPool): Promise<void>;
 }>;
 
+/** The migration command's one-shot pool, named for `pg_stat_activity`. */
+export function migrationPoolConfig(connectionString: string): PoolConfig {
+  return {
+    connectionString,
+    application_name: DATABASE_APPLICATION_NAMES.migrate
+  };
+}
+
 const defaultDependencies: MigrationDependencies = {
-  createPool: (connectionString) => new Pool({ connectionString }),
+  createPool: (connectionString) =>
+    new Pool(migrationPoolConfig(connectionString)),
   runMigrations: (pool) => runMigrations(pool as Pool)
 };
 

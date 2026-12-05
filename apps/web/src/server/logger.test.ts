@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
   DB_POOL_EXHAUSTED_FIELD,
+  DB_POOL_WAIT_FIELDS,
   throttleFields,
   timeoutFields
 } from "@slashwho/application";
@@ -99,6 +100,11 @@ const expectedPerformanceFields = [
   "cacheFailures",
   "cacheCapacity",
   "dbPoolExhausted",
+  "dbPoolWaitMs",
+  "dbPoolWaitMaxMs",
+  "dbPoolWaitCalls",
+  "dbPoolWaitingPeak",
+  "dbPoolTotalPeak",
   "wclLookupOutcome"
 ];
 
@@ -106,6 +112,22 @@ it("allowlists the pool exhaustion counter under the name the request scope coun
   // Break caught: an unlisted field is dropped without a word, so a renamed
   // counter would leave production records reporting it as unmeasured.
   expect(allowedFields.has(DB_POOL_EXHAUSTED_FIELD)).toBe(true);
+});
+
+it("allowlists every pool checkout field under the name the request scope records (#879)", () => {
+  // Break caught: these are written through a shared constant, not a
+  // literal the source scan below can see, so a missing entry would drop
+  // them from every http_request record without a word.
+  expect(DB_POOL_WAIT_FIELDS).toEqual([
+    "dbPoolWaitMs",
+    "dbPoolWaitMaxMs",
+    "dbPoolWaitCalls",
+    "dbPoolWaitingPeak",
+    "dbPoolTotalPeak"
+  ]);
+  expect(
+    DB_POOL_WAIT_FIELDS.filter((field) => !allowedFields.has(field))
+  ).toEqual([]);
 });
 
 it("serializes closed rankings failures on http_request without lookup or response data", async () => {

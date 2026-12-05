@@ -839,7 +839,13 @@ when all of these hold:
    - **Telling connections apart.** Phase 2 sets the Railway worker's
      connection `application_name` to `slashwho-worker` (pg-boss's pool and
      the repositories' pool). Any other `pgboss` or `slashwho-*` connection
-     is then recognisably foreign.
+     is then recognisably foreign. _Superseded by #897:_ every client is now
+     named (`slashwho-web`, `slashwho-web-queue`, `slashwho-worker`,
+     `slashwho-worker-queue`, `slashwho-migrate`, `slashwho-script`,
+     `slashwho-script-queue`), so a `slashwho-*` name is no longer foreign by
+     itself. A foreign connection is one with an unnamed or `pgboss`
+     `application_name`, or a `slashwho-*` one from outside Railway's private
+     network.
 
    On test, every hourly run since 10-09 00:00 has its record. The runbook
    carries the rule that no worker runs against test's or production's

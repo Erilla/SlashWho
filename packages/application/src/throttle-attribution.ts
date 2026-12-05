@@ -143,6 +143,48 @@ export function recordDatabasePoolExhaustion(): void {
   slots.getStore()?.scope?.increment(DB_POOL_EXHAUSTED_FIELD);
 }
 
+/**
+ * The request-record fields for the wait to check out a database client
+ * (#879), apart from `dbMs`, which times each repository call whole and so
+ * still includes it. `dbPoolWaitMs` is the sum of every checkout's own wait,
+ * `dbPoolWaitMaxMs` the longest and `dbPoolWaitCalls` how many there were;
+ * `dbPoolWaitingPeak` and `dbPoolTotalPeak` are the most checkouts found
+ * queued and clients found open as any of them asked. Each is recorded
+ * through `observe`, `observeMax` or `increment`, never `time`, so even in an
+ * `overlapping: "shared"` scope the wait is each checkout's own, summed, not
+ * a share of wall time. Exported so the web logger's allowlist is checked
+ * against it rather than against a copy.
+ */
+export const DB_POOL_WAIT_FIELDS = [
+  "dbPoolWaitMs",
+  "dbPoolWaitMaxMs",
+  "dbPoolWaitCalls",
+  "dbPoolWaitingPeak",
+  "dbPoolTotalPeak"
+] as const;
+
+/**
+ * Records one database pool checkout on the enclosing unit's scope, by the
+ * same route as `recordDatabasePoolExhaustion`. A no-op outside any unit.
+ */
+export function recordDatabasePoolCheckout(
+  checkout: Readonly<{
+    waitMs: number;
+    waitingCount: number;
+    totalCount: number;
+  }>
+): void {
+  const scope = slots.getStore()?.scope;
+  if (!scope) return;
+  const [waitMs, waitMaxMs, waitCalls, waitingPeak, totalPeak] =
+    DB_POOL_WAIT_FIELDS;
+  scope.observe(waitMs, checkout.waitMs);
+  scope.observeMax(waitMaxMs, checkout.waitMs);
+  scope.increment(waitCalls);
+  scope.observeMax(waitingPeak, checkout.waitingCount);
+  scope.observeMax(totalPeak, checkout.totalCount);
+}
+
 /** How many acquisition timeouts `scope` has counted. */
 export function databasePoolExhaustions(scope: MeasurementScope): number {
   const value = scope.totals()[DB_POOL_EXHAUSTED_FIELD];

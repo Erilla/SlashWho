@@ -22,6 +22,10 @@ const rosterReadObserverIndex = new Map<string, number>([
  * attribute a query to the request that caused it.
  *
  * A Proxy keeps `packages/database/src/postgres-repositories.ts` untouched.
+ *
+ * Each call is timed whole, so `dbMs` and `dbMaxCallMs` include any wait for
+ * a pool client the call made. On the web that wait is also reported on its
+ * own, as `dbPoolWait*`, by the pool itself (#879).
  */
 export function measuredRepositories<T extends object>(
   repositories: T,

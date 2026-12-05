@@ -4,6 +4,8 @@ import { createMeasurementScope, type MeasurementScope } from "./measurement";
 import {
   attributeThrottlesTo,
   bindThrottleScope,
+  DB_POOL_WAIT_FIELDS,
+  recordDatabasePoolCheckout,
   recordUpstreamTimeout,
   throttleFields,
   throttleReporter,
@@ -185,6 +187,104 @@ describe("upstream timeout counts (#893)", () => {
   });
 });
 
+describe("database pool checkout wait (#879)", () => {
+  it("records each checkout's wait, and the queue it found, on the enclosing unit only", async () => {
+    // Break caught: the pool is a process-wide singleton, so a wait kept on
+    // the pool would mix every request's queueing together, and a wait
+    // folded into dbMs could not be told from statement time.
+    const mine = createMeasurementScope(() => 0);
+    const theirs = createMeasurementScope(() => 0);
+    await Promise.all([
+      asUnit({ correlationId: "mine" }, mine, async () => {
+        recordDatabasePoolCheckout({
+          waitMs: 0.4,
+          waitingCount: 0,
+          totalCount: 3
+        });
+        recordDatabasePoolCheckout({
+          waitMs: 120.6,
+          waitingCount: 4,
+          totalCount: 12
+        });
+        recordDatabasePoolCheckout({
+          waitMs: 30,
+          waitingCount: 1,
+          totalCount: 12
+        });
+      }),
+      asUnit({ correlationId: "theirs" }, theirs, async () => {
+        recordDatabasePoolCheckout({
+          waitMs: 0,
+          waitingCount: 0,
+          totalCount: 1
+        });
+      })
+    ]);
+
+    expect(mine.totals()).toEqual({
+      dbPoolWaitMs: 151,
+      dbPoolWaitMaxMs: 121,
+      dbPoolWaitCalls: 3,
+      dbPoolWaitingPeak: 4,
+      dbPoolTotalPeak: 12
+    });
+    // An idle checkout is a measured zero, not a missing value.
+    expect(theirs.totals()).toEqual({
+      dbPoolWaitMs: 0,
+      dbPoolWaitMaxMs: 0,
+      dbPoolWaitCalls: 1,
+      dbPoolWaitingPeak: 0,
+      dbPoolTotalPeak: 1
+    });
+    expect(() =>
+      recordDatabasePoolCheckout({ waitMs: 1, waitingCount: 0, totalCount: 1 })
+    ).not.toThrow();
+  });
+
+  it("sums every checkout's wait in a shared scope, where timed buckets are split", async () => {
+    // Break caught: in an `overlapping: "shared"` scope dbMs is a share of
+    // wall time, so a wait charged through `time` would be split as well
+    // and no longer be the time each checkout actually waited.
+    let now = 0;
+    const scope = createMeasurementScope(() => now, {
+      overlapping: "shared"
+    });
+    await asUnit({ runId: "run" }, scope, async () => {
+      await Promise.all([
+        scope.time("db", async () => {
+          recordDatabasePoolCheckout({
+            waitMs: 80,
+            waitingCount: 1,
+            totalCount: 1
+          });
+          now = 100;
+        }),
+        scope.time("db", async () => {
+          recordDatabasePoolCheckout({
+            waitMs: 80,
+            waitingCount: 1,
+            totalCount: 1
+          });
+        })
+      ]);
+    });
+    expect(scope.totals()).toMatchObject({
+      dbPoolWaitMs: 160,
+      dbPoolWaitCalls: 2
+    });
+  });
+
+  it("lists every field it can write", async () => {
+    const scope = createMeasurementScope(() => 0);
+    await asUnit({ runId: "run" }, scope, async () => {
+      recordDatabasePoolCheckout({ waitMs: 1, waitingCount: 1, totalCount: 1 });
+    });
+    expect(Object.keys(scope.totals()).sort()).toEqual(
+      [...DB_POOL_WAIT_FIELDS].sort()
+    );
+  });
+});
+
 describe("throttleReporter", () => {
   it("logs each throttle as its record and counts it on the unit", async () => {
     const records: Record<string, unknown>[] = [];
@@ -239,10 +339,17 @@ describe("attribution across copies of this module (#819)", () => {
     await routes.attributeThrottlesTo({ correlationId: "c1" }, async () => {
       routes.bindThrottleScope(scope);
       proxy.recordDatabasePoolExhaustion();
+      proxy.recordDatabasePoolCheckout({
+        waitMs: 7,
+        waitingCount: 2,
+        totalCount: 12
+      });
       proxy.recordThrottle("raiderio", 1_000);
     });
     expect(scope.totals()).toMatchObject({
       dbPoolExhausted: 1,
+      dbPoolWaitMs: 7,
+      dbPoolWaitCalls: 1,
       raiderIoThrottles: 1
     });
   });

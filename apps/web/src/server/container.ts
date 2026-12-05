@@ -3,6 +3,7 @@ import {
   createApplicantDossierService,
   createBotDossierService,
   createSearchService,
+  recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   throttleReporter,
   timeoutCounter,
@@ -15,9 +16,11 @@ import {
 import {
   createDiscoveryQueue,
   createExhaustionAwarePool,
+  DATABASE_APPLICATION_NAMES,
   createPostgresRepositories,
   WEB_POOL_MAX,
   runMigrations,
+  type CreateDiscoveryQueueOptions,
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
@@ -70,8 +73,19 @@ export const WEB_POOL_CONNECTION_TIMEOUT_MS = 5_000;
 export function webPoolConfig(connectionString: string): PoolConfig {
   return {
     connectionString,
+    application_name: DATABASE_APPLICATION_NAMES.web,
     max: WEB_POOL_MAX,
     connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+  };
+}
+
+/** The web's pg-boss, named apart from its pool for `pg_stat_activity`. */
+export function webQueueOptions(
+  connectionString: string
+): CreateDiscoveryQueueOptions {
+  return {
+    connectionString,
+    applicationName: DATABASE_APPLICATION_NAMES.webQueue
   };
 }
 
@@ -165,20 +179,24 @@ export type WebContainerDependencies = Readonly<{
 /**
  * The web's pool: bounded by `webPoolConfig`, and reporting each timed-out
  * checkout to the request it belongs to, which is what lets a whole read fail
- * on a timeout a tolerant step swallowed.
+ * on a timeout a tolerant step swallowed. Every checkout's wait for a client
+ * is charged to its request too, as `dbPoolWait*` (#879). Both go through the
+ * process-wide attribution slot, so a pool built by either Next layer's copy
+ * of this module reaches the request that is running.
  */
 export function createWebPool(connectionString: string): Pool {
-  return createExhaustionAwarePool(
-    webPoolConfig(connectionString),
-    recordDatabasePoolExhaustion
-  );
+  return createExhaustionAwarePool(webPoolConfig(connectionString), {
+    onExhausted: recordDatabasePoolExhaustion,
+    onCheckout: recordDatabasePoolCheckout
+  });
 }
 
 export const defaultWebContainerDependencies: WebContainerDependencies = {
   createPool: createWebPool,
   runMigrations: (pool) => runMigrations(pool as Pool),
   createRepositories: (pool) => createPostgresRepositories(pool as Pool),
-  createQueue: (connectionString) => createDiscoveryQueue({ connectionString }),
+  createQueue: (connectionString) =>
+    createDiscoveryQueue(webQueueOptions(connectionString)),
   createSearchService,
   createRaiderIoGateway: createRaiderIoClient,
   createBlizzardGateway: createBlizzardClient,
