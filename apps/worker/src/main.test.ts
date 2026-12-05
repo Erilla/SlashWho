@@ -4,7 +4,7 @@ import { DiscoveryQueueStopTimeoutError } from "@slashwho/database";
 import { describe, expect, it, vi } from "vitest";
 
 import type { WorkerConfig } from "./config";
-import { startHealthServer } from "./health-server";
+import { startHealthServer, type HealthServerOptions } from "./health-server";
 import { main, startWorker } from "./main";
 
 const config: WorkerConfig = {
@@ -51,6 +51,39 @@ const config: WorkerConfig = {
   fingerprintMinimumIdenticalPercent: 20,
   fingerprintSweepCadenceHours: 168,
   evidenceJobCredentialEncryptionKey: Buffer.alloc(32, "a")
+};
+
+/** A stand-in for `process`: its events, exit code and uptime. */
+function fakeProcess() {
+  return Object.assign(new EventEmitter(), {
+    exitCode: undefined as number | undefined,
+    uptime: () => 12.3456
+  });
+}
+
+/** Removes the signal listeners `main` added after `before` was taken. */
+function signalListeners() {
+  const before = {
+    SIGTERM: new Set(process.listeners("SIGTERM")),
+    SIGINT: new Set(process.listeners("SIGINT"))
+  };
+  return {
+    restore() {
+      for (const signal of ["SIGTERM", "SIGINT"] as const)
+        for (const listener of process.listeners(signal))
+          if (!before[signal].has(listener))
+            process.removeListener(signal, listener);
+    }
+  };
+}
+
+const runtimeStub = {
+  health: async () => ({ live: true, ready: true }),
+  probe: async () => ({
+    ready: true,
+    lastSuccessfulRunAgeMs: null,
+    queueDepth: 0
+  })
 };
 
 describe("worker main", () => {
@@ -199,9 +232,7 @@ describe("worker main", () => {
     // Break caught: a crash-looping deploy logged no reason for the failure.
     class DatabaseStartupError extends Error {}
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const target = Object.assign(new EventEmitter(), {
-      exitCode: undefined as number | undefined
-    });
+    const target = fakeProcess();
 
     await startWorker(
       {
@@ -235,9 +266,7 @@ describe("worker main", () => {
   it("logs a config failure, which happens before the runtime exists", async () => {
     // Break caught: a logger created after loadConfig cannot report its failure.
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const target = Object.assign(new EventEmitter(), {
-      exitCode: undefined as number | undefined
-    });
+    const target = fakeProcess();
 
     await startWorker(
       {
@@ -260,5 +289,109 @@ describe("worker main", () => {
       errorCode: null
     });
     expect(target.exitCode).toBe(1);
+  });
+
+  it.each([
+    [0, "info"],
+    [1, "error"]
+  ] as const)(
+    "records exit code %i and uptime at %s when the process exits (#874)",
+    async (exitCode, level) => {
+      // Break caught: a stop Railway made with no worker_stopping line left
+      // no record of the exit code at all.
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const target = fakeProcess();
+      const signals = signalListeners();
+
+      await startWorker(
+        {
+          loadConfig: () => config,
+          createLogger: () => logger,
+          createRuntime: async () => ({ ...runtimeStub, stop: async () => {} }),
+          startHealthServer: async () => ({ port: 3001, async stop() {} }),
+          terminate() {}
+        },
+        target
+      );
+      logger.info.mockClear();
+      target.emit("exit", exitCode);
+
+      expect(logger[level]).toHaveBeenCalledExactlyOnceWith({
+        event: "worker_exit",
+        exitCode,
+        uptimeMs: 12_346
+      });
+      expect(target.listenerCount("exit")).toBe(0);
+      signals.restore();
+    }
+  );
+
+  it("logs a stop failure after a health-bind failure instead of swallowing it (#874)", async () => {
+    // Break caught: a non-timeout stop failure after the bind failed was
+    // caught and dropped, so only the bind error was ever reported.
+    const bindError = Object.assign(new Error("health bind failed"), {
+      code: "EADDRINUSE"
+    });
+    const terminate = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await expect(
+      main({
+        loadConfig: () => config,
+        createLogger: () => logger,
+        createRuntime: async () => ({
+          ...runtimeStub,
+          stop: async () => {
+            throw new RangeError("Fakename#1234 pool close failed");
+          }
+        }),
+        startHealthServer: async () => {
+          throw bindError;
+        },
+        terminate
+      })
+    ).rejects.toBe(bindError);
+
+    // Not fatal on its own: the bind error still ends startup.
+    expect(terminate).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith({
+      event: "worker_stop_failed",
+      errorName: "RangeError",
+      errorCode: null
+    });
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain("Fakename");
+  });
+
+  it("records a failed health check through the worker logger (#874)", async () => {
+    // Break caught: /ready and /probe turned an exception into 503 with no
+    // record of why.
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    let options: HealthServerOptions | undefined;
+    const signals = signalListeners();
+
+    await main({
+      loadConfig: () => config,
+      createLogger: () => logger,
+      createRuntime: async () => ({ ...runtimeStub, stop: async () => {} }),
+      startHealthServer: async (given) => {
+        options = given;
+        return { port: 3001, async stop() {} };
+      },
+      terminate() {}
+    });
+    try {
+      options?.onFailure?.("probe", new TypeError("postgres://user:secret@db"));
+
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+        event: "health_check_failed",
+        phase: "probe",
+        suppressed: 0,
+        errorName: "TypeError",
+        errorCode: null
+      });
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("secret");
+    } finally {
+      signals.restore();
+    }
   });
 });

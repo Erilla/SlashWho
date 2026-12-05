@@ -2282,6 +2282,12 @@ describe("worker runtime", () => {
         removedEvidenceRuns: 6,
         removedCollectionStages: expect.any(Number),
         removedRunCosts: 7,
+        // cleanupExpired's counts and the searches recovered (#873).
+        removedRateLimits: 2,
+        removedNegativeCache: 3,
+        removedSuppressions: 4,
+        removedFingerprintRequests: 5,
+        recoveredSearches: 0,
         durationMs: 25
       },
       // What had been removed before the failure is still reported.
@@ -2295,6 +2301,120 @@ describe("worker runtime", () => {
       })
     ]);
     expect(JSON.stringify(written(logger))).not.toContain("private-value");
+    await runtime.stop();
+  });
+
+  it("counts the searches the hourly cleanup recovers (#873)", async () => {
+    // Break caught: recoverPendingSearches' count was discarded, and a
+    // non-zero one is the symptom of a failed enqueue.
+    const fakes = runtimeFakes();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = await createWorkerRuntime(
+      config,
+      { ...fakes.dependencies, clock: steppingClock() },
+      logger
+    );
+    fakes.pendingDispatches.push({
+      runId: "00000000-0000-4000-8000-000000000021",
+      key: { region: "eu", realm: "silvermoon", name: "stranded" }
+    });
+
+    await fakes.maintenanceHandler?.();
+
+    expect(written(logger, "evidence_cache_cleanup")).toEqual([
+      {
+        level: "info",
+        record: expect.objectContaining({ recoveredSearches: 1 })
+      }
+    ]);
+    expect(JSON.stringify(written(logger))).not.toContain("stranded");
+    await runtime.stop();
+  });
+
+  it("times each startup phase and counts what it recovered (#873, #874)", async () => {
+    // Break caught: migration and fingerprint-backlog drain time at startup,
+    // and the searches recovered then, were not recorded at all.
+    const fakes = runtimeFakes();
+    fakes.pendingDispatches.push({
+      runId: "00000000-0000-4000-8000-000000000022",
+      key: { region: "eu", realm: "silvermoon", name: "pending" }
+    });
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const runtime = await createWorkerRuntime(
+      config,
+      { ...fakes.dependencies, clock: steppingClock() },
+      logger
+    );
+
+    expect(written(logger, "worker_startup")).toEqual([
+      {
+        level: "info",
+        record: {
+          event: "worker_startup",
+          connectAttempts: 3,
+          connectMs: 25,
+          migrationMs: 25,
+          queueStartMs: 25,
+          backlogDrainMs: 25,
+          recoveredSearches: 1
+        }
+      }
+    ]);
+    expect(JSON.stringify(written(logger))).not.toContain("pending");
+    await runtime.stop();
+  });
+
+  it("warns on each database connect retry, closed (#874)", async () => {
+    // Break caught: connectWithRetry slept and retried silently, so a
+    // database outage at boot showed nothing until worker_start_failed.
+    const fakes = runtimeFakes();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const runtime = await createWorkerRuntime(
+      config,
+      fakes.dependencies,
+      logger
+    );
+
+    expect(written(logger, "database_connect_retry")).toEqual([
+      {
+        level: "warn",
+        record: {
+          event: "database_connect_retry",
+          attempt: 1,
+          delayMs: 10,
+          errorName: "Error",
+          errorCode: null
+        }
+      },
+      {
+        level: "warn",
+        record: {
+          event: "database_connect_retry",
+          attempt: 2,
+          delayMs: 20,
+          errorName: "Error",
+          errorCode: null
+        }
+      }
+    ]);
+    // The error's message stays out of the record.
+    expect(JSON.stringify(written(logger))).not.toContain("database_starting");
+    await runtime.stop();
+  });
+
+  it("lets a failed readiness read reach the health server (#874)", async () => {
+    // Break caught: /ready and /probe turned a database failure into
+    // not-ready inside the runtime, so the health server had nothing to record.
+    const fakes = runtimeFakes();
+    const runtime = await createWorkerRuntime(config, fakes.dependencies);
+    fakes.dependencies.createPool().query = async () => {
+      throw new Error("pool_failed");
+    };
+
+    await expect(runtime.health()).rejects.toThrow("pool_failed");
+    await expect(runtime.probe()).rejects.toThrow("pool_failed");
     await runtime.stop();
   });
 
@@ -2649,7 +2769,8 @@ describe("worker runtime", () => {
       admitted: 1,
       suppressed: 0,
       deferred: 0,
-      pointsBlocked: false
+      pointsBlocked: false,
+      stopReason: "empty"
     });
     const fakes = runtimeFakes();
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -2685,6 +2806,7 @@ describe("worker runtime", () => {
         suppressed: 0,
         deferred: 0,
         pointsBlocked: false,
+        stopReason: "empty",
         durationMs: 25
       }
     ]);
@@ -2713,7 +2835,8 @@ describe("worker runtime", () => {
       admitted: 0,
       suppressed: 0,
       deferred: 0,
-      pointsBlocked: false
+      pointsBlocked: false,
+      stopReason: "empty"
     });
     const notify = vi.fn<(alert: { event: string }) => Promise<undefined>>(
       async () => undefined
@@ -2807,7 +2930,8 @@ describe("worker runtime", () => {
       admitted: 0,
       suppressed: 0,
       deferred: 0,
-      pointsBlocked: false
+      pointsBlocked: false,
+      stopReason: "empty"
     });
   };
   const resetPoll = () => {
@@ -2849,7 +2973,8 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
-        pointsBlocked: true
+        pointsBlocked: true,
+        stopReason: "points"
       });
       vi.mocked(settleApplicantApplications).mockClear();
       const fakes = runtimeFakes();
@@ -3075,7 +3200,8 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
-        pointsBlocked: false
+        pointsBlocked: false,
+        stopReason: "empty"
       });
       vi.mocked(pollApplicantSheet).mockResolvedValue({
         baseline: false,
@@ -3132,7 +3258,8 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
-        pointsBlocked: true
+        pointsBlocked: true,
+        stopReason: "points"
       });
       const fakes = runtimeFakes();
       const runtime = await createWorkerRuntime(applicantConfig, {
@@ -3170,7 +3297,8 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
-        pointsBlocked: false
+        pointsBlocked: false,
+        stopReason: "empty"
       });
       const notify = vi.fn<(alert: { event: string }) => Promise<undefined>>(
         async () => undefined
@@ -3260,7 +3388,8 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
-        pointsBlocked: false
+        pointsBlocked: false,
+        stopReason: "empty"
       });
       const notify = vi.fn<(alert: { event: string }) => Promise<undefined>>(
         async () => undefined
@@ -3333,7 +3462,8 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
-        pointsBlocked: false
+        pointsBlocked: false,
+        stopReason: "empty"
       });
       const gateway = applicantGateway();
       vi.mocked(gateway.getRateLimit).mockResolvedValue({
@@ -3413,7 +3543,8 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
-        pointsBlocked: false
+        pointsBlocked: false,
+        stopReason: "empty"
       });
       const fakes = runtimeFakes();
       const runtime = await createWorkerRuntime(applicantConfig, {

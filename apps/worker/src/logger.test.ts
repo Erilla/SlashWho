@@ -1,4 +1,5 @@
 import { PassThrough } from "node:stream";
+import pino from "pino";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -9,6 +10,19 @@ import type { drainApplicantIntents } from "./applicant-watcher";
 import { createWorkerLogger, redactSensitive } from "./logger";
 
 describe("worker logger", () => {
+  it("writes to stdout synchronously by default (#874)", () => {
+    // Break caught: pino's default stdout stream buffers and flushes from an
+    // exit listener registered before worker_exit's, so the exit record was
+    // written after the last flush and lost.
+    const logger = createWorkerLogger();
+    const stream = (logger as unknown as Record<symbol, unknown>)[
+      pino.symbols.streamSym
+    ] as { sync?: boolean; fd?: number };
+
+    expect(stream.sync).toBe(true);
+    expect(stream.fd).toBe(1);
+  });
+
   it.each([
     ["info", 30],
     ["warn", 40],
@@ -489,8 +503,41 @@ describe("worker logger", () => {
         removedEvidenceRuns: 0,
         removedCollectionStages: 0,
         removedRunCosts: 0,
+        // cleanupExpired's counts and the searches recovered (#873).
+        removedRateLimits: 1,
+        removedNegativeCache: 2,
+        removedSuppressions: 3,
+        removedFingerprintRequests: 4,
+        recoveredSearches: 5,
         durationMs: 1
       },
+      // How many stranded chains were recovered, not only that some were (#873).
+      { event: "fingerprint_continuations_recovered", recovered: 2 },
+      // Startup phases and its retries (#874).
+      {
+        event: "database_connect_retry",
+        attempt: 1,
+        delayMs: 1_000,
+        errorName: "Error",
+        errorCode: "57P03"
+      },
+      {
+        event: "worker_startup",
+        connectAttempts: 2,
+        connectMs: 1,
+        migrationMs: 2,
+        queueStartMs: 3,
+        backlogDrainMs: 4,
+        recoveredSearches: 5
+      },
+      {
+        event: "health_check_failed",
+        phase: "ready",
+        suppressed: 3,
+        errorName: "Error",
+        errorCode: null
+      },
+      { event: "worker_exit", exitCode: 1, uptimeMs: 12_345 },
       {
         event: "maintainer_alert_delivery_failed",
         alertEvent: "applicant_new_intents",
@@ -550,7 +597,8 @@ describe("worker logger", () => {
       admitted: 1,
       suppressed: 2,
       deferred: 3,
-      pointsBlocked: true
+      pointsBlocked: true,
+      stopReason: "points"
     } satisfies Record<
       keyof Awaited<ReturnType<typeof drainApplicantIntents>>,
       unknown
