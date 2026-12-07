@@ -6,6 +6,8 @@ import {
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
 import { reportWebRejoins } from "./group-merge-alert";
+import { isUpstreamFailure } from "@slashwho/upstream-http";
+
 import { logFailure, type StructuredLogger } from "./log-levels";
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
@@ -1022,6 +1024,7 @@ async function gatherCuttingEdgeEvidence(
     signal?: AbortSignal;
     /** Use the stored achievements only; never call Blizzard. */
     storedOnly?: boolean;
+    logger?: Pick<StructuredLogger, "warn"> | undefined;
   }
 ): Promise<CuttingEdgeEvidenceResult> {
   // Never throws: an abort is returned as an outcome so a concurrent batch
@@ -1051,12 +1054,19 @@ async function gatherCuttingEdgeEvidence(
       };
     } catch (error) {
       if (isAbort(error, options.signal)) return { kind: "abort", error };
+      const code = blizzardLimitationCode(error);
+      // The reader sees a limitation; the log says it was Blizzard, and why.
+      logFailure(
+        options.logger,
+        { event: "blizzard_achievements_failed", reason: code },
+        error
+      );
       return {
         kind: "limitation",
         limitation: limitation(
           "blizzard",
           character.key,
-          blizzardLimitationCode(error),
+          code,
           new Date(),
           retryAfterAt(error)
         )
@@ -1221,6 +1231,8 @@ async function assembleDossier(options: {
   wclCredentialRef?:
     { accountId: string; credentialVersion: number } | undefined;
   encryptionKey: Buffer;
+  /** Where a failure the assembly carries on from is logged (#861). */
+  logger?: Pick<StructuredLogger, "warn"> | undefined;
   /** The read's scope, which times the assembly as `assemble` (#687). */
   scope?: MeasurementScope | undefined;
   /**
@@ -1298,6 +1310,7 @@ async function assembleDossier(options: {
       stored: evidence.map((item) => item.cuttingEdges),
       concurrency: options.concurrency,
       signal: options.signal,
+      logger: options.logger,
       ...(options.storedOnly ? { storedOnly: true } : {})
     }),
     options.storedOnly
@@ -1384,7 +1397,17 @@ async function assembleDossier(options: {
             .then((keys) =>
               keys ? new Set(keys.map(canonicalCharacterId)) : undefined
             )
-            .catch(() => undefined)
+            .catch((error: unknown) => {
+              logFailure(
+                options.logger,
+                {
+                  event: "tier_search_state_read_failed",
+                  stage: "with_completed_evidence"
+                },
+                error
+              );
+              return undefined;
+            })
         );
     const latestTierSearches = options.storedOnly
       ? []
@@ -1399,7 +1422,17 @@ async function assembleDossier(options: {
                 new Date(searchedAt.getTime() - TIER_SEARCH_SPACING_MS)
               )
             )
-            .catch(() => [])
+            .catch((error: unknown) => {
+              logFailure(
+                options.logger,
+                {
+                  event: "tier_search_state_read_failed",
+                  stage: "latest_tier_searches"
+                },
+                error
+              );
+              return [];
+            })
         );
     const tierSearches: ReadonlyMap<string, DossierTierSearch> =
       options.storedOnly
@@ -1621,10 +1654,14 @@ export function createApplicantDossierService(options: {
         queue: options.queue,
         ...(scope ? { scope } : {})
       });
-    } catch {
+    } catch (error) {
       // The alias edit stored a durable recollection request. The resume
       // sweep will enqueue it if the immediate dispatch could not finish.
-      options.logger?.info({ event: "historic_alias_enqueue_deferred" });
+      logFailure(
+        options.logger,
+        { event: "historic_alias_enqueue_deferred" },
+        error
+      );
     }
   }
   // A reader's refresh and an operator's rebuild are the same request, except
@@ -1669,6 +1706,7 @@ export function createApplicantDossierService(options: {
       wclCredentials: overrides?.wclCredentials,
       wclCredentialRef: overrides?.wclCredentialRef,
       encryptionKey: options.evidenceJobCredentialEncryptionKey,
+      logger: options.logger,
       scope
     };
   }
@@ -2364,8 +2402,16 @@ export function createApplicantDossierService(options: {
           requestSignal.throwIfAborted();
           if (character.isTournamentProfile === true)
             return { kind: "not_ready" };
-        } catch {
+        } catch (error) {
           signal?.throwIfAborted();
+          logFailure(
+            options.logger,
+            {
+              event: "raider_io_character_failed",
+              ...(isUpstreamFailure(error) ? { reason: error.kind } : {})
+            },
+            error
+          );
           return { kind: "not_ready" };
         }
       }

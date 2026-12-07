@@ -140,12 +140,26 @@ const cacheField: Record<string, string> = {
   capacity: "cacheCapacity"
 };
 
+/**
+ * The provider cache a failure came from, counted beside the `cacheFailures`
+ * total (#861). Exported so the web logger's allowlist is checked against it
+ * rather than against a copy.
+ */
+const cacheFailureField = {
+  blizzard: "blizzardAchievementsCacheFailures",
+  raiderio: "raiderIoRankingsCacheFailures"
+} as const;
+export const CACHE_FAILURE_FIELDS: readonly string[] =
+  Object.values(cacheFailureField);
+
 function cacheObserver(
+  provider: keyof typeof cacheFailureField,
   scope?: MeasurementScope
 ): ((event: BoundedCacheOutcome) => void) | undefined {
   if (!scope) return undefined;
   return (event) => {
     scope.increment(cacheField[event] ?? "cacheFailures");
+    if (event === "failure") scope.increment(cacheFailureField[provider]);
   };
 }
 
@@ -235,7 +249,7 @@ export function createDossierGateways(options: {
             ? cache(
                 `${key.region}/${key.realm}/${key.name}`,
                 load,
-                cacheObserver(scope)
+                cacheObserver("blizzard", scope)
               )
             : load(),
           signal
@@ -308,7 +322,7 @@ export function createDossierGateways(options: {
                 : rankings(
                     rankingRequestKey(request),
                     load,
-                    cacheObserver(scope)
+                    cacheObserver("raiderio", scope)
                   ),
               signal
             );

@@ -33,6 +33,7 @@ import {
   type CallerIdentity
 } from "./auth";
 import type { ApplicationConfig } from "./config";
+import { logFailure, type StructuredLogger } from "./log-levels";
 import { measuredRepositories } from "./measured-repositories";
 import type { MeasurementScope } from "./measurement";
 import { createRateLimiter } from "./rate-limit";
@@ -202,6 +203,8 @@ export function createSearchService(options: {
   raiderio: Pick<RaiderIoGateway, "getCharacter">;
   config: ApplicationConfig;
   now?: () => Date;
+  /** Where a failure a search carries on from is logged (#861). */
+  logger?: Pick<StructuredLogger, "warn"> | undefined;
 }): SearchService {
   const now = options.now ?? (() => new Date());
   const pendingRootLookups = new Map<string, Promise<RaiderIoCharacter>>();
@@ -401,6 +404,14 @@ export function createSearchService(options: {
             code: "character_not_found"
           });
         }
+        logFailure(
+          options.logger,
+          {
+            event: "root_lookup_failed",
+            ...(isUpstreamFailure(error) ? { reason: error.kind } : {})
+          },
+          error
+        );
         return limitedRead(caller, scope, {
           kind: "failed",
           code: "upstream_unavailable"
@@ -477,13 +488,21 @@ export function createSearchService(options: {
           correlationId: input.correlationId,
           enqueuedAt: now().toISOString()
         });
-      } catch {
+      } catch (error) {
+        logFailure(options.logger, { event: "search_enqueue_failed" }, error);
         await repositories.searchReservations.cancel(reservation.run.id);
         return { kind: "failed", code: "search_failed" };
       }
+      // The job is queued either way; recovery re-enqueues a run left unmarked.
       await repositories.searchReservations
         .markEnqueued(reservation.run.id, queueJobId)
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          logFailure(
+            options.logger,
+            { event: "search_mark_enqueued_failed" },
+            error
+          );
+        });
       return jobResult(reservation, staleCharacter, key, rootProfile);
     },
 

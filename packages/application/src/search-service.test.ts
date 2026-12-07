@@ -8,9 +8,11 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 
 import { applicationConfigSchema } from "./config";
+import type { StructuredLogger } from "./log-levels";
 import { createMeasurementScope } from "./measurement";
 import { createSearchService, recoverPendingSearches } from "./search-service";
 import { groupReadFromMocks } from "./test-support/group-read-from-mocks";
+import { attributeThrottlesTo } from "./throttle-attribution";
 
 const key = { region: "eu", realm: "silvermoon", name: "ryii" } as const;
 const characterUrl = "https://raider.io/characters/eu/silvermoon/ryii";
@@ -58,6 +60,7 @@ function policyFixture(
       status?: number;
     }>;
     now?: () => Date;
+    logger?: StructuredLogger;
   } = {}
 ) {
   let activeRun: DiscoveryRun | null = null;
@@ -529,7 +532,8 @@ function policyFixture(
     queue,
     config,
     now: options.now ?? (() => now),
-    raiderio: { getCharacter }
+    raiderio: { getCharacter },
+    ...(options.logger ? { logger: options.logger } : {})
   });
   const command = {
     characterUrl,
@@ -971,5 +975,82 @@ describe("job telemetry", () => {
       key,
       enqueuedAt: "2026-09-15T11:30:00.000Z"
     });
+  });
+});
+
+describe("swallowed search failures (#861)", () => {
+  // A message carrying what a log must never hold: a BattleTag and a URL.
+  const leaky = (fields: Record<string, unknown> = {}) =>
+    Object.assign(
+      new Error("Fakename#1234 https://raider.io/api/v1/characters?x=1"),
+      { name: "QueueError", ...fields }
+    );
+  const asRequest = <T>(work: () => Promise<T>) =>
+    attributeThrottlesTo({ correlationId: "corr-861" }, work);
+  function recordingLogger() {
+    return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  }
+  function expectNoLeak(logger: ReturnType<typeof recordingLogger>) {
+    const written = JSON.stringify(logger.warn.mock.calls);
+    expect(written).not.toContain("Fakename");
+    expect(written).not.toContain("raider.io");
+    expect(written).not.toContain("https:");
+    expect(logger.info).not.toHaveBeenCalled();
+  }
+
+  it("logs a failed root lookup with its upstream kind and still answers 503", async () => {
+    const logger = recordingLogger();
+    const fixture = policyFixture({ logger });
+    fixture.getCharacter.mockRejectedValueOnce(
+      leaky({ name: "UpstreamError", kind: "transient", status: 503 })
+    );
+
+    await expect(
+      asRequest(() => fixture.service.create(fixture.command))
+    ).resolves.toEqual({ kind: "failed", code: "upstream_unavailable" });
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "root_lookup_failed",
+      reason: "transient",
+      correlationId: "corr-861",
+      errorName: "UpstreamError",
+      errorCode: null
+    });
+    expectNoLeak(logger);
+  });
+
+  it("logs a failed enqueue and still cancels and answers search_failed", async () => {
+    const logger = recordingLogger();
+    const fixture = policyFixture({ logger, enqueueFailsOnce: true });
+
+    await expect(
+      asRequest(() => fixture.service.create(fixture.command))
+    ).resolves.toEqual({ kind: "failed", code: "search_failed" });
+    expect(fixture.cancelled).toHaveLength(1);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "search_enqueue_failed",
+      correlationId: "corr-861",
+      errorName: "Error",
+      errorCode: null
+    });
+    expectNoLeak(logger);
+  });
+
+  it("logs a failed markEnqueued and still returns the job", async () => {
+    const logger = recordingLogger();
+    const fixture = policyFixture({ logger });
+    fixture.repositories.searchReservations.markEnqueued = async () => {
+      throw leaky();
+    };
+
+    await expect(
+      asRequest(() => fixture.service.create(fixture.command))
+    ).resolves.toMatchObject({ kind: "job" });
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "search_mark_enqueued_failed",
+      correlationId: "corr-861",
+      errorName: "QueueError",
+      errorCode: null
+    });
+    expectNoLeak(logger);
   });
 });

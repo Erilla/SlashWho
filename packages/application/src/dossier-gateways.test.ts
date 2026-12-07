@@ -2,7 +2,10 @@ import { createBlizzardClient } from "@slashwho/blizzard";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MythicBossRankingsResult } from "@slashwho/raiderio";
 
-import { createDossierGateways } from "./dossier-gateways";
+import {
+  CACHE_FAILURE_FIELDS,
+  createDossierGateways
+} from "./dossier-gateways";
 import { createMeasurementScope } from "./measurement";
 
 describe("createDossierGateways", () => {
@@ -227,6 +230,55 @@ describe("rankings failure attribution", () => {
     expect(scope.totals()).toMatchObject({
       raiderIoRankingsFailureHttp4xx: 2,
       raiderIoRankingsFailureThrottled: 1
+    });
+  });
+});
+
+describe("cache failures by provider (#861)", () => {
+  it("names the provider cache that failed, beside the total", async () => {
+    // Break caught: one `cacheFailures` counter could not say whether
+    // Raider.IO rankings or Blizzard achievements were failing.
+    const { gatewaysFor } = createDossierGateways({
+      blizzard: {
+        getCompletedAchievements: async () => {
+          throw new Error("blizzard_transient");
+        }
+      },
+      raiderio: {
+        getMythicBossRankings: async () => ({
+          kind: "limitation" as const,
+          code: "unavailable" as const
+        })
+      },
+      config: {
+        NEGATIVE_CACHE_TTL_MS: 300_000,
+        DOSSIER_PROVIDER_CONCURRENCY: 4
+      }
+    });
+    const scope = createMeasurementScope();
+    const gateways = gatewaysFor(undefined, scope);
+
+    await expect(
+      gateways.blizzard.getCompletedAchievements({
+        region: "eu",
+        realm: "silvermoon",
+        name: "ryii"
+      })
+    ).rejects.toThrow();
+    await gateways.raiderio.getMythicBossRankings({
+      raidSlug: "nerub-ar-palace",
+      bossSlug: "queen-ansurek",
+      guild: { name: "Guild", realm: "silvermoon", region: "eu" }
+    });
+
+    expect(CACHE_FAILURE_FIELDS).toEqual([
+      "blizzardAchievementsCacheFailures",
+      "raiderIoRankingsCacheFailures"
+    ]);
+    expect(scope.totals()).toMatchObject({
+      cacheFailures: 2,
+      blizzardAchievementsCacheFailures: 1,
+      raiderIoRankingsCacheFailures: 1
     });
   });
 });
