@@ -1,8 +1,9 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Pool, type PoolConfig } from "pg";
+import type { Pool, PoolConfig } from "pg";
 
 import { DATABASE_APPLICATION_NAMES } from "./application-names";
+import { createDatabasePool } from "./connection-errors";
 import { runMigrations } from "./migrate";
 
 type MigrationPool = {
@@ -22,15 +23,18 @@ export function migrationPoolConfig(connectionString: string): PoolConfig {
   };
 }
 
-const defaultDependencies: MigrationDependencies = {
+export const defaultMigrationDependencies: MigrationDependencies = {
   createPool: (connectionString) =>
-    new Pool(migrationPoolConfig(connectionString)),
+    createDatabasePool(migrationPoolConfig(connectionString), () => {
+      // A closed code only, like the command's other output (#868).
+      process.stderr.write("db_pool_error\n");
+    }),
   runMigrations: (pool) => runMigrations(pool as Pool)
 };
 
 export async function migrateFromEnvironment(
   environment: Readonly<Record<string, string | undefined>> = process.env,
-  dependencies: MigrationDependencies = defaultDependencies
+  dependencies: MigrationDependencies = defaultMigrationDependencies
 ): Promise<void> {
   const databaseUrl = environment.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");

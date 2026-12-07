@@ -1,17 +1,15 @@
+import { createScriptPool, createScriptQueue } from "./lib/database.mts";
 import {
-  createDiscoveryQueue,
   createPostgresRepositories,
   type DiscoveryQueue,
   type Repositories,
-  scriptPoolConfig,
-  scriptQueueOptions
+  scriptPoolConfig
 } from "@slashwho/database";
 import { refreshCharacter } from "@slashwho/application";
 import { parseRaiderIoCharacterUrl } from "@slashwho/domain";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Pool } from "pg";
 
 const minimumIntervalMs = 1_000;
 
@@ -124,8 +122,8 @@ async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");
 
-  const pool = new Pool(scriptPoolConfig(databaseUrl));
-  const queue = createDiscoveryQueue(scriptQueueOptions(databaseUrl));
+  const pool = createScriptPool(scriptPoolConfig(databaseUrl));
+  const queue = createScriptQueue(databaseUrl);
   try {
     await queue.start();
     const repositories = createPostgresRepositories(pool);

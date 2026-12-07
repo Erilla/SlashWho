@@ -78,7 +78,7 @@ describe("web dossier reads on an exhausted pool (#819)", () => {
         max: MAX,
         connectionTimeoutMillis: TIMEOUT_MS
       },
-      { onExhausted: recordDatabasePoolExhaustion }
+      { onError: () => undefined, onExhausted: recordDatabasePoolExhaustion }
     );
   });
   beforeEach(async () => {
@@ -280,6 +280,7 @@ describe("web pool checkout wait on http_request (#879)", () => {
         connectionTimeoutMillis: 5_000
       },
       {
+        onError: () => undefined,
         onExhausted: recordDatabasePoolExhaustion,
         onCheckout: recordDatabasePoolCheckout
       }

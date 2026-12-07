@@ -62,3 +62,34 @@ it("names the migration pool for pg_stat_activity (#897)", () => {
     application_name: "slashwho-migrate"
   });
 });
+
+it("logs a dropped idle connection on the migration pool as a closed code (#868)", async () => {
+  // Break caught: a migration pool built without a listener exits the
+  // deploy's migrate step on a Postgres blip with an uncaught exception, and
+  // a listener that printed the error could leak the connection string.
+  const { defaultMigrationDependencies } = await import("./cli-migrate");
+  const written: string[] = [];
+  const write = vi
+    .spyOn(process.stderr, "write")
+    .mockImplementation((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    });
+  const pool = defaultMigrationDependencies.createPool(
+    "postgres://slashwho:hunter2@db.internal/slashwho"
+  ) as unknown as import("node:events").EventEmitter & {
+    end(): Promise<void>;
+  };
+  try {
+    expect(() =>
+      pool.emit(
+        "error",
+        new Error("terminated: postgres://slashwho:hunter2@db.internal")
+      )
+    ).not.toThrow();
+  } finally {
+    write.mockRestore();
+    await pool.end();
+  }
+  expect(written).toEqual(["db_pool_error\n"]);
+});

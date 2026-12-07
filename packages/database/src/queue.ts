@@ -2,6 +2,12 @@ import type { CharacterKey } from "@slashwho/domain";
 import { PgBoss } from "pg-boss";
 
 import { QUEUE_POOL_MAX } from "./connection-budget";
+import {
+  queueErrorCause,
+  queueWarningType,
+  type DatabaseErrorHandler,
+  type QueueWarningType
+} from "./connection-errors";
 
 export const discoverCharacterQueueName = "discover-character";
 export const maintenanceCleanupQueueName = "maintenance-cleanup";
@@ -146,6 +152,16 @@ export interface DiscoveryQueue {
 export type CreateDiscoveryQueueOptions = {
   connectionString: string;
   applicationName?: string | undefined;
+  /**
+   * Told about each pg-boss `error` (#868): its pool losing an idle
+   * connection, a failed poll or maintenance pass. pg-boss carries on and
+   * retries on its next interval; this only reports. The queue listens
+   * whether or not this is given, so an unheard `error` never becomes an
+   * uncaught exception.
+   */
+  onError?: DatabaseErrorHandler | undefined;
+  /** Told about each pg-boss `warning`, by closed type only (#868). */
+  onWarning?: ((warningType: QueueWarningType) => void) | undefined;
 };
 
 /**
@@ -265,6 +281,20 @@ export function createDiscoveryQueue(
   options: CreateDiscoveryQueueOptions
 ): DiscoveryQueue {
   const boss = new PgBoss(discoveryQueueBossOptions(options));
+  boss.on("error", (error: unknown) => {
+    try {
+      options.onError?.(queueErrorCause(error));
+    } catch {
+      // Reporting failed; pg-boss carries on regardless.
+    }
+  });
+  boss.on("warning", (warning: unknown) => {
+    try {
+      options.onWarning?.(queueWarningType(warning));
+    } catch {
+      // As above.
+    }
+  });
   const inFlight = new Set<Promise<void>>();
   /**
    * Aborted by `stop`, so a shutdown can end work it cannot wait out. Every

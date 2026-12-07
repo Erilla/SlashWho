@@ -57,7 +57,9 @@ import {
   createRaiderIoGateway,
   createWorkerRuntime,
   createAccountWarcraftLogsResolver,
-  workerPoolConfig
+  defaultWorkerRuntimeDependencies,
+  workerPoolConfig,
+  workerQueueOptions
 } from "./runtime";
 
 // The applicant watcher builds its Sheet client itself rather than taking it
@@ -1405,13 +1407,96 @@ describe("worker runtime", () => {
     const fakes = runtimeFakes();
     const pool = vi.spyOn(fakes.dependencies, "createPool");
     const queue = vi.spyOn(fakes.dependencies, "createQueue");
-    const runtime = await createWorkerRuntime(config, fakes.dependencies);
-    expect(pool).toHaveBeenCalledWith(config.databaseUrl, "slashwho-worker");
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = await createWorkerRuntime(
+      config,
+      fakes.dependencies,
+      logger
+    );
+    expect(pool).toHaveBeenCalledWith(
+      config.databaseUrl,
+      "slashwho-worker",
+      logger
+    );
     expect(queue).toHaveBeenCalledWith(
       config.databaseUrl,
-      "slashwho-worker-queue"
+      "slashwho-worker-queue",
+      logger
     );
     await runtime.stop();
+  });
+
+  it("logs the worker pool's dropped idle connection instead of exiting (#868)", async () => {
+    // Break caught: with no pool `error` listener, a Postgres restart became
+    // worker_uncaught_exception and exit(1), abandoning in-flight jobs with
+    // nothing in the logs naming the database.
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const pool = defaultWorkerRuntimeDependencies.createPool(
+      "postgres://worker:hunter2@db.internal/slashwho",
+      "slashwho-worker",
+      logger
+    ) as unknown as import("pg").Pool;
+    const uncaught = vi.fn();
+    process.on("uncaughtException", uncaught);
+    try {
+      expect(() =>
+        pool.emit(
+          "error",
+          Object.assign(
+            new Error("terminated: postgres://worker:hunter2@db.internal"),
+            { code: "57P01" }
+          )
+        )
+      ).not.toThrow();
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off("uncaughtException", uncaught);
+      await pool.end();
+    }
+    expect(uncaught).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "db_pool_error",
+      applicationName: "slashwho-worker",
+      errorName: "Error",
+      errorCode: "57P01"
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(
+      /hunter2|db\.internal/
+    );
+  });
+
+  it("logs the worker pg-boss's errors and warnings (#868)", () => {
+    // Break caught: pg-boss re-emits its own pool's dropped connection as
+    // `error`; unlogged, the worker cannot say the queue lost its database.
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const options = workerQueueOptions(
+      "postgres://db",
+      "slashwho-worker-queue",
+      logger
+    );
+    expect(options).toMatchObject({
+      connectionString: "postgres://db",
+      applicationName: "slashwho-worker-queue"
+    });
+    options.onError?.(Object.assign(new Error("x"), { code: "57P01" }));
+    options.onWarning?.("clock_skew");
+    expect(logger.warn.mock.calls).toEqual([
+      [
+        {
+          event: "queue_error",
+          applicationName: "slashwho-worker-queue",
+          errorName: "Error",
+          errorCode: "57P01"
+        }
+      ],
+      [
+        {
+          event: "queue_warning",
+          applicationName: "slashwho-worker-queue",
+          warningType: "clock_skew"
+        }
+      ]
+    ]);
   });
 
   it("reports aggregate worker progress without run or character identity", async () => {

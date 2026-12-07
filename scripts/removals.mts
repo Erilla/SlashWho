@@ -1,3 +1,4 @@
+import { createScriptPool } from "./lib/database.mts";
 import {
   createPostgresRepositories,
   scriptPoolConfig
@@ -5,7 +6,6 @@ import {
 import { parseRaiderIoCharacterUrl } from "@slashwho/domain";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Pool } from "pg";
 
 const commands = ["add", "audit", "expire", "verify"] as const;
 
@@ -66,7 +66,7 @@ async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");
   const key = parseRaiderIoCharacterUrl(operation.characterUrl);
-  const pool = new Pool(scriptPoolConfig(databaseUrl));
+  const pool = createScriptPool(scriptPoolConfig(databaseUrl));
   try {
     const repositories = createPostgresRepositories(pool);
     if (operation.command === "add") {

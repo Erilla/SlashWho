@@ -1,3 +1,4 @@
+import { createScriptPool } from "./lib/database.mts";
 import {
   createPostgresRepositories,
   type AccountAuthRepository,
@@ -7,7 +8,6 @@ import {
 import { canonicalizeEmail } from "../apps/web/src/server/account-email";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Pool } from "pg";
 
 const commands = [
   "provision",
@@ -175,7 +175,7 @@ async function main(): Promise<void> {
   const operation = parseOperatorOperation(process.argv.slice(2));
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");
-  const pool = new Pool(scriptPoolConfig(databaseUrl));
+  const pool = createScriptPool(scriptPoolConfig(databaseUrl));
   try {
     const repositories = createPostgresRepositories(pool);
     const result = await runOperatorOperation(operation, {

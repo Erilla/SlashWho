@@ -108,6 +108,7 @@ describe("pool checkout wait (#879)", () => {
     const pool = createExhaustionAwarePool(
       { max: 1 },
       {
+        onError: () => undefined,
         onExhausted,
         onCheckout: (checkout) => void checkouts.push(checkout),
         monotonic: () => now
@@ -157,7 +158,10 @@ describe("pool checkout wait (#879)", () => {
     const { pool } = fakePool("timeout");
     void pool;
     const onExhausted = vi.fn();
-    const bare = createExhaustionAwarePool({ max: 1 }, { onExhausted });
+    const bare = createExhaustionAwarePool(
+      { max: 1 },
+      { onError: () => undefined, onExhausted }
+    );
     await expect(bare.connect()).rejects.toBeInstanceOf(
       DatabasePoolExhaustedError
     );
@@ -192,7 +196,10 @@ describe("checkout attribution across a release (#879)", () => {
     const seen: Array<string | undefined> = [];
     const pool = createExhaustionAwarePool(
       { max: 1 },
-      { onCheckout: () => void seen.push(context.getStore()) }
+      {
+        onError: () => undefined,
+        onCheckout: () => void seen.push(context.getStore())
+      }
     );
     const continued = new Promise<string | undefined>((resolve) =>
       context.run("waiter", () =>

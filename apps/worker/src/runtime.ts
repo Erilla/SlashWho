@@ -13,6 +13,8 @@ import {
   timeoutCounter,
   decryptCredential,
   throttleReporter,
+  databasePoolErrorLogger,
+  discoveryQueueEventLoggers,
   logFailure,
   type DiscoveryJobHandler,
   type DiscoveryJobHandlerOptions,
@@ -27,6 +29,7 @@ import {
 } from "@slashwho/blizzard";
 import {
   collectCharacterEvidenceQueueName,
+  createDatabasePool,
   createDiscoveryQueue,
   DATABASE_APPLICATION_NAMES,
   evidenceRunPriority,
@@ -36,6 +39,7 @@ import {
   fingerprintAdmissionQueueName,
   runMigrations,
   WORKER_POOL_MAX,
+  type CreateDiscoveryQueueOptions,
   type DiscoveryQueue,
   type Repositories
 } from "@slashwho/database";
@@ -48,7 +52,7 @@ import {
   createWarcraftLogsClient,
   type WarcraftLogsGateway
 } from "@slashwho/warcraftlogs";
-import { Pool, type PoolConfig } from "pg";
+import type { Pool, PoolConfig } from "pg";
 import { notifyGroupMerges, notifyGroupRejoins } from "@slashwho/application";
 
 import { createApplicantSheetClient } from "./applicant-sheet";
@@ -152,15 +156,19 @@ export type WorkerRuntimeDependencies = {
   startAccountMailWorker?: typeof startAccountMailWorker;
   /** Times each background cycle; monotonic by default. */
   clock?: Clock;
+  /** `logger` receives the pool's dropped idle connections (#868). */
   createPool: (
     connectionString: string,
-    applicationName?: string
+    applicationName?: string,
+    logger?: DiscoveryLogger
   ) => RuntimePool;
   runMigrations: (pool: RuntimePool) => Promise<void>;
   createRepositories: (pool: RuntimePool) => Repositories;
+  /** `logger` receives pg-boss's `error` and `warning` events (#868). */
   createQueue: (
     connectionString: string,
-    applicationName?: string
+    applicationName?: string,
+    logger?: DiscoveryLogger
   ) => DiscoveryQueue;
   createGateway: (
     config: WorkerConfig,
@@ -466,13 +474,37 @@ export function workerPoolConfig(
   };
 }
 
-const defaultDependencies: WorkerRuntimeDependencies = {
-  createPool: (connectionString, applicationName) =>
-    new Pool(workerPoolConfig(connectionString, applicationName)),
+/** The worker's pg-boss, with its `error` and `warning` logged (#868). */
+export function workerQueueOptions(
+  connectionString: string,
+  applicationName: string | undefined,
+  logger: DiscoveryLogger | undefined
+): CreateDiscoveryQueueOptions {
+  return {
+    connectionString,
+    applicationName,
+    ...discoveryQueueEventLoggers(
+      logger,
+      applicationName ?? DATABASE_APPLICATION_NAMES.workerQueue
+    )
+  };
+}
+
+export const defaultWorkerRuntimeDependencies: WorkerRuntimeDependencies = {
+  createPool: (connectionString, applicationName, logger) =>
+    createDatabasePool(
+      workerPoolConfig(connectionString, applicationName),
+      databasePoolErrorLogger(
+        logger,
+        applicationName ?? DATABASE_APPLICATION_NAMES.worker
+      )
+    ),
   runMigrations: (pool) => runMigrations(pool as Pool),
   createRepositories: (pool) => createPostgresRepositories(pool as Pool),
-  createQueue: (connectionString, applicationName) =>
-    createDiscoveryQueue({ connectionString, applicationName }),
+  createQueue: (connectionString, applicationName, logger) =>
+    createDiscoveryQueue(
+      workerQueueOptions(connectionString, applicationName, logger)
+    ),
   createGateway: createRaiderIoGateway,
   createEvidenceGateway,
   createFingerprintIntegration,
@@ -1452,12 +1484,13 @@ async function characterGroupsRecompute(
 
 export async function createWorkerRuntime(
   config: WorkerConfig,
-  dependencies: WorkerRuntimeDependencies = defaultDependencies,
+  dependencies: WorkerRuntimeDependencies = defaultWorkerRuntimeDependencies,
   logger?: DiscoveryLogger
 ): Promise<WorkerRuntime> {
   const pool = dependencies.createPool(
     config.databaseUrl,
-    DATABASE_APPLICATION_NAMES.worker
+    DATABASE_APPLICATION_NAMES.worker,
+    logger
   );
   const clock = dependencies.clock ?? monotonicClock;
   let queue: DiscoveryQueue | undefined;
@@ -1480,7 +1513,8 @@ export async function createWorkerRuntime(
     const repositories = dependencies.createRepositories(pool);
     const initializedQueue = dependencies.createQueue(
       config.databaseUrl,
-      DATABASE_APPLICATION_NAMES.workerQueue
+      DATABASE_APPLICATION_NAMES.workerQueue,
+      logger
     );
     queue = initializedQueue;
     const context: WorkerContext = {

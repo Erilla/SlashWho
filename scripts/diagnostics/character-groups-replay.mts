@@ -3,7 +3,7 @@
 // read-only (#738).
 // Run: corepack pnpm ops:replay-groups   (with DATABASE_URL set; see the runbook)
 // Exits 1 on any failure. Never prints a suppressed character's key.
-import { Pool } from "pg";
+import { createScriptPool } from "../lib/database.mts";
 import { loadCharacterGroupsAudit, scriptPoolConfig } from "@slashwho/database";
 import {
   applicationConfigSchema,
@@ -44,7 +44,9 @@ export function replayPoolConfig(connectionString: string): {
 
 export async function main(): Promise<void> {
   const config = replayConfig();
-  const pool = new Pool(replayPoolConfig(requiredEnvironment("DATABASE_URL")));
+  const pool = createScriptPool(
+    replayPoolConfig(requiredEnvironment("DATABASE_URL"))
+  );
   try {
     const audit = await loadCharacterGroupsAudit(pool);
     const report = replayCharacterGroups(audit, config);

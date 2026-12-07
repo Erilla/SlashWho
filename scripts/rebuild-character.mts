@@ -1,14 +1,12 @@
+import { createScriptPool, createScriptQueue } from "./lib/database.mts";
 import {
-  createDiscoveryQueue,
   createPostgresRepositories,
-  scriptPoolConfig,
-  scriptQueueOptions
+  scriptPoolConfig
 } from "@slashwho/database";
 import { refreshCharacter } from "@slashwho/application";
 import { parseRaiderIoCharacterUrl } from "@slashwho/domain";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Pool } from "pg";
 
 /**
  * Forgets every terminal mark for one character, so its Warcraft Logs history
@@ -55,8 +53,8 @@ async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("database_url_required");
   const key = parseRaiderIoCharacterUrl(operation.characterUrl);
-  const pool = new Pool(scriptPoolConfig(databaseUrl));
-  const queue = createDiscoveryQueue(scriptQueueOptions(databaseUrl));
+  const pool = createScriptPool(scriptPoolConfig(databaseUrl));
+  const queue = createScriptQueue(databaseUrl);
   try {
     await queue.start();
     const repositories = createPostgresRepositories(pool);

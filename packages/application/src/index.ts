@@ -209,3 +209,7 @@ export { notifyGroupMerges, notifyGroupRejoins } from "./group-merge-alert";
 
 export { errorFields, type ErrorFields } from "./error-fields";
 export { logFailure, type StructuredLogger } from "./log-levels";
+export {
+  databasePoolErrorLogger,
+  discoveryQueueEventLoggers
+} from "./database-error-logging";
