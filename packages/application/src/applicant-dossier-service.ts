@@ -1027,6 +1027,13 @@ async function gatherCuttingEdgeEvidence(
     logger?: Pick<StructuredLogger, "warn"> | undefined;
   }
 ): Promise<CuttingEdgeEvidenceResult> {
+  // Failures by limitation code, logged once for the read after the batch
+  // settles: a Blizzard outage would otherwise write one identical line per
+  // character, up to the character ceiling. `not_found` is left out: a 404
+  // is Blizzard's answer for a profile that is gone or hidden, not a failure,
+  // and the cache does not keep failures, so it would warn on every read.
+  const failures = new Map<string, { count: number; error: unknown }>();
+
   // Never throws: an abort is returned as an outcome so a concurrent batch
   // can be settled in full before it is rethrown. A bare rethrow would leave
   // this subject's siblings in flight and their rejections unhandled.
@@ -1055,12 +1062,11 @@ async function gatherCuttingEdgeEvidence(
     } catch (error) {
       if (isAbort(error, options.signal)) return { kind: "abort", error };
       const code = blizzardLimitationCode(error);
-      // The reader sees a limitation; the log says it was Blizzard, and why.
-      logFailure(
-        options.logger,
-        { event: "blizzard_achievements_failed", reason: code },
-        error
-      );
+      if (code !== "not_found") {
+        const failure = failures.get(code);
+        if (failure) failure.count += 1;
+        else failures.set(code, { count: 1, error });
+      }
       return {
         kind: "limitation",
         limitation: limitation(
@@ -1107,6 +1113,15 @@ async function gatherCuttingEdgeEvidence(
       fingerprintAccountEstablished = true;
     }
   }
+
+  // The reader sees each limitation; the log says it was Blizzard, why, and
+  // for how many characters, with the first such error's class.
+  for (const [reason, { count, error }] of failures)
+    logFailure(
+      options.logger,
+      { event: "blizzard_achievements_failed", reason, count },
+      error
+    );
 
   const cuttingEdges: DossierCuttingEdgeEvidence[] = [];
   const limitations: DossierLimitation[] = [];

@@ -5593,14 +5593,41 @@ describe("swallowed read-path failures (#861)", () => {
     const result = await asRequest(() => dossiers.read(root));
 
     expect(shown(result)).toBe(shown(expected));
-    expect(logger.warn).toHaveBeenCalledWith({
+    // One line for the read, not one per character: an outage would
+    // otherwise write a line for every character up to the ceiling.
+    const characters = vi.mocked(blizzard.getCompletedAchievements).mock.calls
+      .length;
+    expect(characters).toBeGreaterThan(1);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
       event: "blizzard_achievements_failed",
       reason: "unavailable",
+      count: characters,
       correlationId: "corr-861",
       errorName: "UpstreamError",
       errorCode: null
     });
     expectNoLeak(logger);
+  });
+
+  it("does not warn for a Blizzard 404, which is an answer, not a failure", async () => {
+    // Break caught: the achievements cache keeps no failures, so a profile
+    // Blizzard no longer shows would warn on every read of its dossier.
+    const logger = recordingLogger();
+    const { dossiers, blizzard } = fixture({ logger });
+    vi.mocked(blizzard.getCompletedAchievements).mockRejectedValue(
+      Object.assign(new Error("blizzard_not_found"), {
+        name: "UpstreamError",
+        kind: "not_found"
+      })
+    );
+
+    const result = await asRequest(() => dossiers.read(root));
+
+    if (result.kind !== "ready") throw new Error("dossier_not_ready");
+    expect(result.dossier.limitations).toContainEqual(
+      expect.objectContaining({ source: "blizzard" })
+    );
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it("logs a failed Raider.IO character check and still answers not_ready", async () => {
