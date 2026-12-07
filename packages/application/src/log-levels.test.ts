@@ -28,6 +28,35 @@ describe("logFailure", () => {
     });
   });
 
+  it("keeps the request's correlationId on a failure logged from a deferred step", async () => {
+    // Break caught: a failure logged from a callback the request scheduled
+    // (a detached sweep, a pool or timer callback) could lose its request.
+    const logger = recordingLogger();
+    let detached: Promise<void> = Promise.resolve();
+    await attributeThrottlesTo({ correlationId: "corr-861" }, async () => {
+      detached = new Promise<void>((resolve) =>
+        setTimeout(() => {
+          logFailure(logger, { event: "timer_failed" }, new Error("boom"));
+          setImmediate(() => {
+            logFailure(logger, { event: "immediate_failed" }, new Error("x"));
+            resolve();
+          });
+        }, 0)
+      );
+    });
+    await detached;
+    expect(logger.warn.mock.calls.map(([record]) => record)).toEqual([
+      expect.objectContaining({
+        event: "timer_failed",
+        correlationId: "corr-861"
+      }),
+      expect.objectContaining({
+        event: "immediate_failed",
+        correlationId: "corr-861"
+      })
+    ]);
+  });
+
   it("adds no correlationId outside a request or inside a worker run", async () => {
     const logger = recordingLogger();
     logFailure(logger, { event: "x_failed" }, new Error("boom"));

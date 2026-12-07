@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -417,57 +417,192 @@ it("allowlists every measurement field a web request can emit", () => {
   expect([...emitted].filter((field) => !allowedFields.has(field))).toEqual([]);
 });
 
-// The literal top-level keys of each object a web-path record is built from:
+// The literal keys of each object a web-path record is built from:
 // `logger.info({...})`, `.warn`, `.error` and `logFailure(logger, {...},
-// error)`. Nested braces one level deep
-// are followed, so a conditional spread's `{ reason: ... }` is seen. A
-// shorthand property (`{ correlationId }`) is not, nor a name built at run
-// time; those have their own exported-constant tests above and below.
-const recordCall =
-  /(?:logger\??\.(?:info|warn|error)\(|logFailure\(\s*[\w.?]+,\s*)\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}/g;
+// error)`. A key counts when it opens the record or follows one of its
+// commas, or does the same inside an object a top-level conditional spread
+// adds (`...(ok ? { reason: code } : {})`). Values are never read as keys, at
+// any nesting depth: not a ternary's middle, not a nested payload. A
+// shorthand property (`{ correlationId }`) is not seen, nor a name built at
+// run time; those have their own exported-constant tests above and below.
+//
+// A call whose record is not an object literal cannot be read, so it fails
+// the scan rather than passing unchecked, unless its file is exempt below.
+const loggerCall = /\blogger\??\.(?:info|warn|error)\(|\blogFailure\(/g;
 
-function recordFields(source: string): Set<string> {
+// Files whose records are built elsewhere and logged by name: `http.ts` logs
+// its `http_request` line (fields pinned by the tests above),
+// `credential-headers.ts` and `throttle-attribution.ts` log
+// `upstreamThrottleRecord`, and `log-levels.ts` is `logFailure` itself.
+const unreadableRecordFiles = new Set([
+  "http.ts",
+  "credential-headers.ts",
+  "throttle-attribution.ts",
+  "log-levels.ts"
+]);
+
+type ScannedRecords = { fields: Set<string>; unreadable: number };
+
+/** The index just past the string, template or comment starting at `at`. */
+function skipLiteral(source: string, at: number): number {
+  const open = source[at];
+  if (open === "/" && source[at + 1] === "/")
+    return source.indexOf("\n", at) === -1
+      ? source.length
+      : source.indexOf("\n", at);
+  if (open === "/" && source[at + 1] === "*")
+    return source.indexOf("*/", at + 2) + 2;
+  if (open === '"' || open === "'" || open === "`") {
+    let index = at + 1;
+    while (index < source.length && source[index] !== open)
+      index += source[index] === "\\" ? 2 : 1;
+    return index + 1;
+  }
+  return at;
+}
+
+/** Keys of the object literal whose `{` is at `start`, or null if unbalanced. */
+function objectKeys(source: string, start: number): Set<string> | null {
+  const keys = new Set<string>();
+  // Each open bracket, and whether keys directly inside it are record keys.
+  const stack: { bracket: string; keyed: boolean; spread: boolean }[] = [];
+  let expectKey = false;
+  let index = start;
+  while (index < source.length) {
+    const skipped = skipLiteral(source, index);
+    if (skipped !== index) {
+      expectKey = false;
+      index = skipped;
+      continue;
+    }
+    const char = source[index]!;
+    const top = stack.at(-1);
+    if (char === "{" || char === "(" || char === "[") {
+      const spread =
+        char === "(" && /\.\.\.\s*$/.test(source.slice(start, index));
+      const keyed =
+        stack.length === 0 ||
+        (char === "{" &&
+          stack.length >= 2 &&
+          stack
+            .slice(1)
+            .every((frame) => frame.spread || frame.bracket === "{") &&
+          stack.slice(1).some((frame) => frame.spread));
+      stack.push({ bracket: char, keyed: char === "{" && keyed, spread });
+      expectKey = char === "{" && keyed;
+      index += 1;
+      continue;
+    }
+    if (char === "}" || char === ")" || char === "]") {
+      stack.pop();
+      if (stack.length === 0) return keys;
+      expectKey = false;
+      index += 1;
+      continue;
+    }
+    if (char === ",") {
+      expectKey = top?.keyed === true;
+      index += 1;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      index += 1;
+      continue;
+    }
+    if (expectKey) {
+      const key = /^([A-Za-z_$][\w$]*)\s*:(?!:)/.exec(source.slice(index));
+      if (key) keys.add(key[1]!);
+    }
+    expectKey = false;
+    index += 1;
+  }
+  return null;
+}
+
+function scanRecords(source: string): ScannedRecords {
   const fields = new Set<string>();
-  for (const [, body] of source.matchAll(recordCall))
-    for (const [, name] of body!
-      // A string literal's own text is not a key.
-      .replaceAll(/"[^"]*"|`[^`]*`/g, '""')
-      .matchAll(/(?:^|[{,\s])([A-Za-z]+)\s*:(?!:)/g))
-      fields.add(name!);
-  return fields;
+  let unreadable = 0;
+  for (const match of source.matchAll(loggerCall)) {
+    let index = match.index + match[0].length;
+    if (match[0].startsWith("logFailure")) {
+      // Past the logger argument to the record.
+      const comma = source.indexOf(",", index);
+      index = comma === -1 ? source.length : comma + 1;
+    }
+    while (/\s/.test(source[index] ?? "")) index += 1;
+    const keys = source[index] === "{" ? objectKeys(source, index) : null;
+    if (keys) for (const key of keys) fields.add(key);
+    else unreadable += 1;
+  }
+  return { fields, unreadable };
 }
 
 it("allowlists every field a web-path record is written with (#864)", () => {
   // Break caught: a new field on a web record -- a failure's `stage`, a
   // merge's `mergedGroups` -- was dropped before serialization with no error.
   // The logger now reports such a drop, but only once it has happened in
-  // production; this fails the build instead.
+  // production; this fails the build instead. It covers every non-test file
+  // under packages/application and apps/web/src except `workerOnlySources`,
+  // so a new worker-only file in packages/application must be added there.
   const roots = ["../../../../packages/application/src", "../../src"].map(
     (relative) => fileURLToPath(new URL(relative, import.meta.url))
   );
   const written = new Set<string>();
-  for (const file of roots.flatMap(measurementSources))
-    for (const field of recordFields(readFileSync(file, "utf8")))
-      written.add(field);
+  const unreadable: string[] = [];
+  for (const file of roots.flatMap(measurementSources)) {
+    const scanned = scanRecords(readFileSync(file, "utf8"));
+    for (const field of scanned.fields) written.add(field);
+    if (scanned.unreadable > 0 && !unreadableRecordFiles.has(basename(file)))
+      unreadable.push(basename(file));
+  }
 
   // Guard against a vacuous pass: a broken path or pattern would find nothing.
   expect(written).toContain("event");
   expect(written).toContain("stage");
+  // A record the scan cannot read would otherwise pass unchecked.
+  expect(unreadable).toEqual([]);
   expect([...written].filter((field) => !allowedFields.has(field))).toEqual([]);
 });
 
 it("reads a record's keys, not its values or nested payloads", () => {
-  expect(
-    recordFields(`
+  const scanned = scanRecords(`
       options.logger?.info({
-        event: "x: y",
+        event: "x: y, stage: z",
         stage: "web",
         ...(cond ? { reason: error.kind } : {}),
+        outcome: ok ? code : undefined,
+        sizes: groups.map((g) => {
+          if (g) {
+            return { nested: { deeper: 1 } };
+          }
+        }),
         count: items.reduce((a, b) => a + b, 0)
       });
-      logFailure(options.logger, { event: "z_failed" }, error);
-    `)
-  ).toEqual(new Set(["event", "stage", "reason", "count"]));
+      // logger.info is mentioned in a comment, which is not a call
+      logFailure(options.logger, { event: "z_failed", detail: "it's, x: y" }, error);
+    `);
+  expect(scanned).toEqual({
+    fields: new Set([
+      "event",
+      "stage",
+      "reason",
+      "outcome",
+      "sizes",
+      "count",
+      "detail"
+    ]),
+    unreadable: 0
+  });
+});
+
+it("counts a record it cannot read instead of passing it", () => {
+  expect(
+    scanRecords(`
+      logger.info(line);
+      logFailure(options.logger, record, error);
+      logger.warn({ event: "x" ;
+    `).unreadable
+  ).toBe(3);
 });
 
 it("allowlists every provider cache failure count (#861)", () => {
