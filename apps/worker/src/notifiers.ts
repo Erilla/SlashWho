@@ -37,8 +37,7 @@ export function createDiscoveryRunNotifier(
       const content = `🔍 Discovery run started — **${run.name}** (${run.region}/${run.realm}) · attempt ${run.attempt} · run \`${run.runId}\``;
       announcements.enqueue(config.discoveryWebhookUrl, {
         body: { content },
-        failureRecord: { event: "discovery_announcement_delivery_failed" },
-        deliveredRecord: { event: "discovery_announcement_delivered" }
+        failureRecord: { event: "discovery_announcement_delivery_failed" }
       });
     }
   };
@@ -61,8 +60,7 @@ export function createEvidenceRunNotifier(
     if (!config.discoveryWebhookUrl) return;
     announcements.enqueue(config.discoveryWebhookUrl, {
       body: { content },
-      failureRecord: { event: "evidence_announcement_delivery_failed" },
-      deliveredRecord: { event: "evidence_announcement_delivered" }
+      failureRecord: { event: "evidence_announcement_delivery_failed" }
     });
   }
 

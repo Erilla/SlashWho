@@ -1521,6 +1521,85 @@ describe("worker runtime", () => {
     expect(close).toHaveBeenCalledWith(ANNOUNCEMENT_DRAIN_TIMEOUT_MS);
   });
 
+  it("still delivers what a run announces while the job queue drains (#875)", async () => {
+    // Break caught: closing the announcement queue before, or alongside, the
+    // job queue's drain drops every outcome a run finishing during shutdown
+    // announces; not awaiting the close lets the pool end mid-delivery.
+    const fakes = runtimeFakes();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const events: string[] = [];
+    const delivered: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        delivered.push(
+          (JSON.parse(String(init.body)) as { content: string }).content
+        );
+        return new Response(null, { status: 204 });
+      })
+    );
+    let notifier: EvidenceRunNotifier | undefined;
+    const createQueue = fakes.dependencies.createQueue;
+    Object.assign(fakes.dependencies, {
+      createEvidenceRunNotifier,
+      createEvidenceHandler(options: ApplicantEvidenceJobHandlerOptions) {
+        notifier = options.evidenceRunNotifier;
+        return fakes.evidenceHandler;
+      },
+      createQueue: (...args: Parameters<typeof createQueue>) => {
+        const queue = createQueue(...args);
+        return {
+          ...queue,
+          async stop(options: Parameters<typeof queue.stop>[0]) {
+            events.push("job queue draining");
+            // A run settling inside the drain announces its outcome.
+            await notifier?.finished({
+              runId: "run-1",
+              region: "eu",
+              realm: "silvermoon",
+              name: "rinn",
+              attempt: 1,
+              outcome: "complete",
+              limitationCode: null,
+              parseLimitationCode: null,
+              pointsSpent: null
+            });
+            await queue.stop(options);
+            events.push("job queue drained");
+          }
+        };
+      }
+    });
+
+    try {
+      const runtime = await createWorkerRuntime(
+        {
+          ...config,
+          discoveryWebhookUrl:
+            "https://discord.com/api/webhooks/000000000000000000/token"
+        },
+        fakes.dependencies,
+        logger
+      );
+      await runtime.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(events).toEqual(["job queue draining", "job queue drained"]);
+    expect(delivered).toEqual([expect.stringContaining("rinn")]);
+    expect(logger.warn).not.toHaveBeenCalledWith(
+      expect.objectContaining({ event: "webhook_announcements_dropped" })
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "webhook_announcements_summary",
+        delivered: 1
+      })
+    );
+  });
+
   it("passes an injected fingerprint integration to the discovery handler", async () => {
     // Break caught: Task 6 composition could construct Blizzard dependencies
     // that the runtime silently drops before handler orchestration.

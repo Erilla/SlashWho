@@ -9,8 +9,7 @@ const url = "https://discord.com/api/webhooks/000000000000000000/secret";
 function announcement(content: string) {
   return {
     body: { content },
-    failureRecord: { event: "test_announcement_delivery_failed" },
-    deliveredRecord: { event: "test_announcement_delivered" }
+    failureRecord: { event: "test_announcement_delivery_failed" }
   };
 }
 
@@ -112,13 +111,125 @@ describe("announcement queue", () => {
       reason: "queue_full",
       dropped: 2
     });
-    expect(logger.info).toHaveBeenCalledTimes(3);
-    expect(logger.info).toHaveBeenCalledWith({
-      event: "test_announcement_delivered",
-      durationMs: expect.any(Number),
-      queueWaitMs: expect.any(Number)
-    });
+    // A delivery is counted, never logged on its own.
+    expect(logger.info).not.toHaveBeenCalled();
     await announcements.close(1_000);
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "webhook_announcements_summary",
+        delivered: 3,
+        failed: 0,
+        dropped: 2
+      })
+    );
+  });
+
+  it("caps a webhook's Retry-After pause (#875)", async () => {
+    // Break caught: an hour-long Retry-After would park the lane for an hour
+    // while everything behind it filled the queue and was dropped.
+    vi.useFakeTimers();
+    const upstream = controlledFetch();
+    const announcements = createAnnouncementQueue({
+      fetch: upstream.fetch,
+      maxRetryAfterMs: 1_000
+    });
+
+    announcements.enqueue(url, announcement("a"));
+    upstream.answer(
+      new Response(null, { status: 429, headers: { "Retry-After": "30" } })
+    );
+    await settle();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(upstream.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(upstream.calls.map((call) => call.content)).toEqual(["a", "a"]);
+
+    upstream.answer();
+    await settle();
+    await announcements.close(1_000);
+  });
+
+  it("summarises each hour in one line, and again on close (#875)", async () => {
+    // Break caught: a line per delivered announcement shrank what one capped
+    // log fetch covers; the counts belong in one line an hour.
+    vi.useFakeTimers();
+    const logger = recordingLogger();
+    let call = 0;
+    const fetch = vi.fn(async () => {
+      call += 1;
+      return new Response(null, { status: call === 2 ? 500 : 204 });
+    });
+    const clock = { now: 0 };
+    const announcements = createAnnouncementQueue({
+      fetch,
+      logger,
+      monotonic: () => clock.now,
+      summaryIntervalMs: 60 * 60_000
+    });
+
+    for (const content of ["a", "b", "c"]) {
+      announcements.enqueue(url, announcement(content));
+    }
+    await settle();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(logger.info).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(logger.info).toHaveBeenCalledOnce();
+    expect(logger.info).toHaveBeenCalledWith({
+      event: "webhook_announcements_summary",
+      delivered: 2,
+      failed: 1,
+      dropped: 0,
+      maxDurationMs: 0,
+      maxQueueWaitMs: 0
+    });
+
+    // A quiet hour logs nothing.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(logger.info).toHaveBeenCalledOnce();
+
+    announcements.enqueue(url, announcement("d"));
+    await settle();
+    vi.useRealTimers();
+    await announcements.close(1_000);
+    expect(logger.info).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: "webhook_announcements_summary",
+        delivered: 1,
+        failed: 0
+      })
+    );
+  });
+
+  it("counts and reports a lane that throws, without escaping (#875)", async () => {
+    // Break caught: the backstop dropped the in-flight announcement silently.
+    const logger = {
+      info: vi.fn(),
+      warn: vi.fn(() => {
+        throw new Error("logger down");
+      }),
+      error: vi.fn()
+    };
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    const announcements = createAnnouncementQueue({ fetch, logger });
+
+    announcements.enqueue(url, announcement("a"));
+    await expect(announcements.close(1_000)).resolves.toBeUndefined();
+
+    // The failure line threw, so the backstop tried to report it too.
+    expect(logger.warn).toHaveBeenLastCalledWith({
+      event: "webhook_announcement_queue_failed",
+      errorName: "Error",
+      errorCode: null
+    });
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "webhook_announcements_summary",
+        delivered: 0,
+        failed: 1
+      })
+    );
   });
 
   it("waits out a webhook's Retry-After, then tries the 429 once more (#875)", async () => {

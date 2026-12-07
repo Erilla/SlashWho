@@ -1,4 +1,4 @@
-import type { DiscoveryLogger } from "@slashwho/application";
+import { logFailure, type DiscoveryLogger } from "@slashwho/application";
 
 import { postWebhook } from "./webhook";
 
@@ -16,13 +16,17 @@ export const MAX_ANNOUNCEMENT_RETRY_AFTER_MS = 60_000;
  * draining window, and an announcement is never worth a lost run outcome.
  */
 export const ANNOUNCEMENT_DRAIN_TIMEOUT_MS = 2_000;
+/**
+ * How often the queue logs its `webhook_announcements_summary`. One line an
+ * hour however busy the worker is: a line per delivery would shrink what a
+ * single capped log fetch covers (#875).
+ */
+export const ANNOUNCEMENT_SUMMARY_INTERVAL_MS = 60 * 60_000;
 
 export type Announcement = Readonly<{
   body: unknown;
   /** Logged at warn on a failed delivery; see `postWebhook`. */
   failureRecord: Readonly<Record<string, unknown>>;
-  /** Logged at info on a delivered one, with its `durationMs`. */
-  deliveredRecord: Readonly<Record<string, unknown>>;
 }>;
 
 /**
@@ -33,7 +37,8 @@ export type AnnouncementQueue = {
   enqueue(url: string, announcement: Announcement): void;
   /**
    * Stops taking announcements, waits up to `timeoutMs` for the queued ones,
-   * then abandons the rest and logs how many were dropped. Never rejects.
+   * then abandons the rest, logs how many were dropped and the last summary.
+   * Never rejects.
    */
   close(timeoutMs?: number): Promise<void>;
 };
@@ -44,6 +49,7 @@ export type AnnouncementQueueOptions = {
   timeoutMs?: number;
   capacity?: number;
   maxRetryAfterMs?: number;
+  summaryIntervalMs?: number;
   monotonic?: () => number;
 };
 
@@ -56,16 +62,35 @@ type Lane = {
   droppedFull: number;
 };
 
+/** What the queue did since its last summary line. */
+type Tally = {
+  delivered: number;
+  failed: number;
+  dropped: number;
+  maxDurationMs: number;
+  maxQueueWaitMs: number;
+};
+
+const emptyTally = (): Tally => ({
+  delivered: 0,
+  failed: 0,
+  dropped: 0,
+  maxDurationMs: 0,
+  maxQueueWaitMs: 0
+});
+
 /**
  * One lane per webhook URL, each sending one announcement at a time. A
  * webhook's `Retry-After` pauses its own lane only, and a 429'd announcement
  * is tried once more after the pause, then given up. A full lane drops the
  * new announcement rather than block or grow: nothing here may delay a job.
  *
- * Drops are counted, not logged one by one -- a retry storm would otherwise
- * swap 429 lines for drop lines -- and the count is logged once the lane next
- * empties, or at shutdown. No line ever names the URL: a webhook's secret is
- * in its path.
+ * Each failed delivery is logged at warn by `postWebhook`. Successes are only
+ * counted, into an hourly `webhook_announcements_summary` with the slowest
+ * delivery and the longest wait. Drops are counted too -- a retry storm
+ * would otherwise swap 429 lines for drop lines -- and logged once the lane
+ * next empties, or at shutdown. No line ever names the URL: a webhook's
+ * secret is in its path.
  */
 export function createAnnouncementQueue(
   options: AnnouncementQueueOptions = {}
@@ -77,6 +102,24 @@ export function createAnnouncementQueue(
   const lanes = new Map<string, Lane>();
   const abort = new AbortController();
   let closed = false;
+  let tally = emptyTally();
+
+  // Never keeps the process alive: the interval only reports.
+  const summaryTimer = setInterval(
+    logSummary,
+    options.summaryIntervalMs ?? ANNOUNCEMENT_SUMMARY_INTERVAL_MS
+  );
+  summaryTimer.unref?.();
+
+  function logSummary() {
+    const current = tally;
+    tally = emptyTally();
+    if (current.delivered + current.failed + current.dropped === 0) return;
+    options.logger?.info({
+      event: "webhook_announcements_summary",
+      ...current
+    });
+  }
 
   function logDropped(reason: "queue_full" | "shutdown", dropped: number) {
     if (dropped === 0) return;
@@ -113,12 +156,16 @@ export function createAnnouncementQueue(
         ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
         signal: abort.signal,
         monotonic,
-        failureRecord: { ...item.failureRecord, queueWaitMs },
-        deliveredRecord: { ...item.deliveredRecord, queueWaitMs }
+        failureRecord: { ...item.failureRecord, queueWaitMs }
       });
+      if (delivery.ok) tally.delivered += 1;
+      else tally.failed += 1;
+      tally.maxDurationMs = Math.max(tally.maxDurationMs, delivery.durationMs);
+      tally.maxQueueWaitMs = Math.max(tally.maxQueueWaitMs, queueWaitMs);
       if (delivery.ok || delivery.retryAfterMs === undefined) continue;
-      // Discord's per-webhook bucket: wait as long as it asked before this
-      // lane sends anything else, and give a 429 one more go after it.
+      // Discord's per-webhook bucket: wait as long as it asked, within
+      // reason, before this lane sends anything else, and give a 429 one
+      // more go after it.
       if (delivery.status === 429 && !item.retried) {
         lane.items.unshift({ ...item, retried: true });
       }
@@ -134,7 +181,19 @@ export function createAnnouncementQueue(
     lane.pumping = pump(url, lane)
       // `postWebhook` never throws without `throwOnFailure`; this is the
       // backstop that keeps a bug here from becoming an unhandled rejection.
-      .catch(() => undefined)
+      // The delivery it interrupted counts as failed.
+      .catch((error: unknown) => {
+        tally.failed += 1;
+        try {
+          logFailure(
+            options.logger,
+            { event: "webhook_announcement_queue_failed" },
+            error
+          );
+        } catch {
+          // A throwing logger must not escape a background lane.
+        }
+      })
       .finally(() => {
         lane.pumping = undefined;
         // An enqueue that landed between the loop's last check and here.
@@ -145,6 +204,7 @@ export function createAnnouncementQueue(
   return {
     enqueue(url, announcement) {
       if (closed) {
+        tally.dropped += 1;
         logDropped("shutdown", 1);
         return;
       }
@@ -155,6 +215,7 @@ export function createAnnouncementQueue(
       }
       if (lane.items.length >= capacity) {
         lane.droppedFull += 1;
+        tally.dropped += 1;
         return;
       }
       lane.items.push({
@@ -197,8 +258,11 @@ export function createAnnouncementQueue(
         lane.droppedFull = 0;
         lane.items = [];
       }
+      tally.dropped += abandoned;
       logDropped("queue_full", full);
       logDropped("shutdown", abandoned);
+      clearInterval(summaryTimer);
+      logSummary();
     }
   };
 }
