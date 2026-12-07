@@ -28,6 +28,8 @@ it("reports database readiness without exposing configuration", async () => {
 it("logs a failed readiness check by class only and still answers 503 (#861)", async () => {
   // Break caught: `.catch(() => false)` turned a thrown check into a 503
   // and left no record of why.
+  ready = async () => true;
+  await GET();
   warn.mockClear();
   ready = async () => {
     throw Object.assign(
@@ -47,4 +49,8 @@ it("logs a failed readiness check by class only and still answers 503 (#861)", a
     errorCode: null
   });
   expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Fakename|postgres:/);
+
+  // Once per change of state, not per probe (#865).
+  expect((await GET()).status).toBe(503);
+  expect(warn).toHaveBeenCalledOnce();
 });

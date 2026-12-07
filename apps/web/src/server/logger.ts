@@ -30,6 +30,12 @@ const allowlist = new Set([
   // its closed type (#868).
   "applicationName",
   "warningType",
+  // web_container_ready: the build's migration run and pg-boss start inside
+  // its `durationMs`; web_started: the process's age when Next registered
+  // its instrumentation (#865). Integers only.
+  "migrationsMs",
+  "queueStartMs",
+  "uptimeMs",
   // Performance totals. Integers and booleans only -- never identity.
   "raiderIoMs",
   "raiderIoCalls",
