@@ -6,6 +6,7 @@ import {
   type FingerprintAlertNotifier
 } from "@slashwho/application";
 
+import type { AnnouncementQueue } from "./announcement-queue";
 import type { NewApplicant } from "./applicant-watcher";
 import type { WorkerConfig } from "./config";
 import { postWebhook } from "./webhook";
@@ -21,25 +22,24 @@ export type NotifierOptions = {
 /**
  * Announces each discovery run to a chat webhook. Discord rejects any body
  * without `content`, `embeds` or `file`, so the run is rendered as a message
- * rather than posted as the raw record. Delivery is best effort: the channel is
- * a convenience for whoever is watching, never a dependency of the run.
+ * rather than posted as the raw record. Delivery is best effort and happens
+ * on `announcements`, in the background: the channel is a convenience for
+ * whoever is watching, never a dependency of the run, so the run never waits
+ * for it (#875).
  */
 export function createDiscoveryRunNotifier(
   config: WorkerConfig,
-  options: NotifierOptions = {}
+  announcements: AnnouncementQueue
 ): DiscoveryRunNotifier {
   return {
-    async started(run) {
+    started(run) {
       if (!config.discoveryWebhookUrl) return;
       const content = `🔍 Discovery run started — **${run.name}** (${run.region}/${run.realm}) · attempt ${run.attempt} · run \`${run.runId}\``;
-      await postWebhook(
-        config.discoveryWebhookUrl,
-        { content },
-        {
-          ...options,
-          failureRecord: { event: "discovery_announcement_delivery_failed" }
-        }
-      );
+      announcements.enqueue(config.discoveryWebhookUrl, {
+        body: { content },
+        failureRecord: { event: "discovery_announcement_delivery_failed" },
+        deliveredRecord: { event: "discovery_announcement_delivered" }
+      });
     }
   };
 }
@@ -50,33 +50,29 @@ export function createDiscoveryRunNotifier(
  * allowance, so `limitationCode`, `parseLimitationCode` and the points spent
  * are what the message exists to carry.
  *
- * Delivery is best effort throughout, exactly as it is for a discovery run:
- * the channel is a convenience for whoever is watching, never a dependency of
- * the run.
+ * Delivery is best effort and in the background throughout, exactly as it is
+ * for a discovery run: the run never waits for the channel (#875).
  */
 export function createEvidenceRunNotifier(
   config: WorkerConfig,
-  options: NotifierOptions = {}
+  announcements: AnnouncementQueue
 ): EvidenceRunNotifier {
-  async function post(content: string): Promise<void> {
+  function post(content: string): void {
     if (!config.discoveryWebhookUrl) return;
-    await postWebhook(
-      config.discoveryWebhookUrl,
-      { content },
-      {
-        ...options,
-        failureRecord: { event: "evidence_announcement_delivery_failed" }
-      }
-    );
+    announcements.enqueue(config.discoveryWebhookUrl, {
+      body: { content },
+      failureRecord: { event: "evidence_announcement_delivery_failed" },
+      deliveredRecord: { event: "evidence_announcement_delivered" }
+    });
   }
 
   return {
-    async started(run) {
-      await post(
+    started(run) {
+      post(
         `🧾 Evidence run started — **${run.name}** (${run.region}/${run.realm}) · attempt ${run.attempt} · run \`${run.runId}\``
       );
     },
-    async finished(run) {
+    finished(run) {
       // Only what is actually known: a run with no limitation and no readable
       // allowance announces its outcome and nothing more.
       const limitations = [run.limitationCode, run.parseLimitationCode].filter(
@@ -87,7 +83,7 @@ export function createEvidenceRunNotifier(
         ...(run.pointsSpent === null ? [] : [`${run.pointsSpent} points`])
       ];
       const icon = run.outcome === "complete" ? "✅" : "⚠️";
-      await post(
+      post(
         [
           `${icon} Evidence run ${run.outcome} — **${run.name}** (${run.region}/${run.realm})`,
           ...details,
@@ -155,6 +151,10 @@ export function createFingerprintAlertNotifier(
         ...options,
         failureRecord: {
           event: "maintainer_alert_delivery_failed",
+          alertEvent: alert.event
+        },
+        deliveredRecord: {
+          event: "maintainer_alert_delivered",
           alertEvent: alert.event
         }
       });

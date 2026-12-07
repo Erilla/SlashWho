@@ -143,6 +143,9 @@ const allowlist = new Set([
   "stage",
   // Webhook delivery failures name the alert, never the webhook.
   "alertEvent",
+  // webhook_announcements_dropped: announcements a full queue or a shutdown
+  // gave up (#875). A count only.
+  "dropped",
   // Measurement totals outside the provider-prefixed families below.
   "limiterWaitMs",
   "retryAfterMaxMs",
