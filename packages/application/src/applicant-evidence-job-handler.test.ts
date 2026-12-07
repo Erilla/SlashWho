@@ -3976,7 +3976,7 @@ describe("applicant evidence job handler", () => {
       });
 
       await handler.execute("run-1", {
-        attempt: 2,
+        attempt: 1,
         maxAttempts: 3,
         signal: new AbortController().signal
       });
@@ -3987,8 +3987,82 @@ describe("applicant evidence job handler", () => {
           region: "eu",
           realm: "silvermoon",
           name: "rinn",
-          attempt: 2
+          attempt: 1
         }
+      ]);
+    });
+
+    it("announces only a run's first attempt starting (#875)", async () => {
+      // Break caught: every retry re-announced its start, so a burst of
+      // points-budget retries became a burst of Discord posts and 429s.
+      const notifier = recordingNotifier();
+      const handler = handlerFor({
+        ...announcingOptions(),
+        evidenceRunNotifier: notifier.notifier
+      });
+
+      await handler.execute("run-1", {
+        attempt: 2,
+        maxAttempts: 3,
+        signal: new AbortController().signal
+      });
+
+      expect(notifier.started).toEqual([]);
+      // The retry that settles the run still announces how it ended.
+      expect(notifier.finished).toHaveLength(1);
+      expect(notifier.finished[0]).toMatchObject({
+        attempt: 2,
+        outcome: "complete"
+      });
+    });
+
+    it("does not announce the outcome of an attempt that will be retried (#875)", async () => {
+      // Break caught: a points-budget refusal announced "points_budget_low"
+      // on every attempt, though only the last one ends the run.
+      const lowGate = {
+        getRateLimit: async () => ({
+          kind: "rate_limit" as const,
+          limitPerHour: 18_000,
+          pointsSpentThisHour: 17_990,
+          pointsResetInSeconds: 949
+        })
+      };
+      const notifier = recordingNotifier();
+      const handler = handlerFor({
+        ...announcingOptions(),
+        warcraftLogs: {
+          ...announcingOptions().warcraftLogs,
+          ...lowGate
+        },
+        pointsReserve: 1_500,
+        evidenceRunNotifier: notifier.notifier
+      });
+
+      await expect(
+        handler.execute("run-6", {
+          attempt: 1,
+          maxAttempts: 3,
+          signal: new AbortController().signal
+        })
+      ).rejects.toMatchObject({ code: "points_budget_low" });
+      expect(notifier.started).toHaveLength(1);
+      expect(notifier.finished).toEqual([]);
+
+      await expect(
+        handler.execute("run-6", {
+          attempt: 3,
+          maxAttempts: 3,
+          signal: new AbortController().signal
+        })
+      ).rejects.toMatchObject({ code: "points_budget_low" });
+      // The last attempt is terminal, so its outcome is announced.
+      expect(notifier.started).toHaveLength(1);
+      expect(notifier.finished).toEqual([
+        expect.objectContaining({
+          runId: "run-6",
+          attempt: 3,
+          outcome: "points_budget_low"
+        })
       ]);
     });
 
