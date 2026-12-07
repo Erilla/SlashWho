@@ -15,6 +15,12 @@ export {
   type PoolObservers
 } from "./pool-exhaustion";
 export {
+  attachPoolErrorListener,
+  createDatabasePool,
+  type DatabaseErrorHandler,
+  type QueueWarningType
+} from "./connection-errors";
+export {
   DATABASE_APPLICATION_NAMES,
   scriptPoolConfig,
   scriptQueueOptions,

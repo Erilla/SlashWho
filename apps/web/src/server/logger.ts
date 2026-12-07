@@ -25,6 +25,11 @@ const allowlist = new Set([
   // construction: any field not named here is dropped before serialization.
   "errorName",
   "errorCode",
+  // db_pool_error, queue_error and queue_warning: which pool or pg-boss
+  // (its configured application_name, a static label) and, for a warning,
+  // its closed type (#868).
+  "applicationName",
+  "warningType",
   // Performance totals. Integers and booleans only -- never identity.
   "raiderIoMs",
   "raiderIoCalls",

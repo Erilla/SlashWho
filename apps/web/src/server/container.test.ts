@@ -60,10 +60,63 @@ it("bounds the web pool by the connection budget and its checkout wait", () => {
 it("names the web's pg-boss apart from its pool (#897)", () => {
   // Break caught: a queue with no application_name shows up blank in
   // pg_stat_activity, beside the pool's slashwho-web.
-  expect(webQueueOptions("postgres://db")).toEqual({
+  expect(webQueueOptions("postgres://db")).toMatchObject({
     connectionString: "postgres://db",
     applicationName: "slashwho-web-queue"
   });
+});
+
+it("logs the web pool's dropped idle connection instead of throwing (#868)", async () => {
+  // Break caught: a web pool with no `error` listener turns a Postgres
+  // restart into an uncaught exception, logged only as web_uncaught_exception
+  // with nothing naming the database.
+  vi.mocked(webLogger.warn).mockClear();
+  const pool = createWebPool("postgres://db");
+  try {
+    expect(() =>
+      pool.emit(
+        "error",
+        Object.assign(
+          new Error("terminated: postgres://web:hunter2@db.internal/slashwho"),
+          { code: "57P01" }
+        )
+      )
+    ).not.toThrow();
+  } finally {
+    await pool.end();
+  }
+  expect(webLogger.warn).toHaveBeenCalledExactlyOnceWith({
+    event: "db_pool_error",
+    applicationName: "slashwho-web",
+    errorName: "Error",
+    errorCode: "57P01"
+  });
+});
+
+it("logs the web pg-boss's errors and warnings (#868)", () => {
+  // Break caught: the web's queue built without observers would drop
+  // pg-boss's `error` and `warning` silently.
+  vi.mocked(webLogger.warn).mockClear();
+  const options = webQueueOptions("postgres://db");
+  options.onError?.(new Error("terminated: postgres://web:hunter2@db"));
+  options.onWarning?.("queue_backlog");
+  expect(vi.mocked(webLogger.warn).mock.calls).toEqual([
+    [
+      {
+        event: "queue_error",
+        applicationName: "slashwho-web-queue",
+        errorName: "Error",
+        errorCode: null
+      }
+    ],
+    [
+      {
+        event: "queue_warning",
+        applicationName: "slashwho-web-queue",
+        warningType: "queue_backlog"
+      }
+    ]
+  ]);
 });
 
 it("builds the default pool as the web pool that reports timed-out checkouts", async () => {
@@ -148,6 +201,7 @@ it("charges a queued checkout's wait to the request that queued, not the one tha
   const pool = createExhaustionAwarePool(
     { max: 1, Client: ContextBoundClient as never },
     {
+      onError: () => undefined,
       onExhausted: recordDatabasePoolExhaustion,
       onCheckout: recordDatabasePoolCheckout
     }

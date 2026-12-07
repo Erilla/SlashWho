@@ -1,6 +1,11 @@
 import { AsyncResource } from "node:async_hooks";
 import { Pool, type PoolClient, type PoolConfig } from "pg";
 
+import {
+  attachPoolErrorListener,
+  type DatabaseErrorHandler
+} from "./connection-errors";
+
 /**
  * What pg-pool rejects a checkout with when `connectionTimeoutMillis` passes
  * while the request is still queued for a client: every client is in use and
@@ -63,6 +68,12 @@ export type PoolCheckout = Readonly<{
 }>;
 
 export type PoolObservers = Readonly<{
+  /**
+   * Called when an idle client's connection drops (#868). Required, so no
+   * pool is built without a listener: an unheard pool `error` is an uncaught
+   * exception.
+   */
+  onError: DatabaseErrorHandler;
   /** Called once for each checkout that timed out with every client in use. */
   onExhausted?: () => void;
   /** Called once for every checkout, when it settles, whether or not it got a client. */
@@ -88,7 +99,7 @@ type ConnectCallback = (
  */
 export function createExhaustionAwarePool(
   config: PoolConfig,
-  observers: PoolObservers = {}
+  observers: PoolObservers
 ): Pool {
   const onExhausted = observers.onExhausted ?? (() => undefined);
   const onCheckout = observers.onCheckout;
@@ -160,5 +171,8 @@ export function createExhaustionAwarePool(
       );
     }
   }
-  return new ExhaustionAwarePool(config);
+  return attachPoolErrorListener(
+    new ExhaustionAwarePool(config),
+    observers.onError
+  );
 }

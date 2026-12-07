@@ -732,4 +732,41 @@ describe("worker logger", () => {
     });
     expect(parsed[3]).not.toHaveProperty("droppedFields");
   });
+
+  it("keeps the database error records' fields (#868)", () => {
+    // Break caught: applicationName or warningType missing from the
+    // allowlist leaves db_pool_error unable to say which pool lost its
+    // connection.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => void lines.push(line)
+    } as never);
+    logger.warn({
+      event: "db_pool_error",
+      applicationName: "slashwho-worker",
+      errorName: "Error",
+      errorCode: "57P01"
+    });
+    logger.warn({
+      event: "queue_warning",
+      applicationName: "slashwho-worker-queue",
+      warningType: "slow_query"
+    });
+    const records = lines.map(
+      (line) => JSON.parse(line) as Record<string, unknown>
+    );
+    expect(records[0]).toMatchObject({
+      event: "db_pool_error",
+      applicationName: "slashwho-worker",
+      errorName: "Error",
+      errorCode: "57P01"
+    });
+    expect(records[1]).toMatchObject({
+      event: "queue_warning",
+      applicationName: "slashwho-worker-queue",
+      warningType: "slow_query"
+    });
+    for (const record of records)
+      expect(record).not.toHaveProperty("droppedFields");
+  });
 });

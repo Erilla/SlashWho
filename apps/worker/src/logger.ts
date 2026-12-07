@@ -26,6 +26,11 @@ const allowlist = new Set([
   "port",
   "exitCode",
   "uptimeMs",
+  // db_pool_error, queue_error and queue_warning: which pool or pg-boss
+  // (its configured application_name, a static label) and, for a warning,
+  // its closed type (#868).
+  "applicationName",
+  "warningType",
   // database_connect_retry: the wait before the next attempt (#874).
   "delayMs",
   // worker_startup: each startup phase's time and the attempts it took to

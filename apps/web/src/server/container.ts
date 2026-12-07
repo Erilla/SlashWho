@@ -3,6 +3,8 @@ import {
   createApplicantDossierService,
   createBotDossierService,
   createSearchService,
+  databasePoolErrorLogger,
+  discoveryQueueEventLoggers,
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   throttleReporter,
@@ -79,13 +81,20 @@ export function webPoolConfig(connectionString: string): PoolConfig {
   };
 }
 
-/** The web's pg-boss, named apart from its pool for `pg_stat_activity`. */
+/**
+ * The web's pg-boss, named apart from its pool for `pg_stat_activity`, with
+ * its `error` and `warning` events logged (#868).
+ */
 export function webQueueOptions(
   connectionString: string
 ): CreateDiscoveryQueueOptions {
   return {
     connectionString,
-    applicationName: DATABASE_APPLICATION_NAMES.webQueue
+    applicationName: DATABASE_APPLICATION_NAMES.webQueue,
+    ...discoveryQueueEventLoggers(
+      webLogger,
+      DATABASE_APPLICATION_NAMES.webQueue
+    )
   };
 }
 
@@ -183,10 +192,12 @@ export type WebContainerDependencies = Readonly<{
  * on a timeout a tolerant step swallowed. Every checkout's wait for a client
  * is charged to its request too, as `dbPoolWait*` (#879). Both go through the
  * process-wide attribution slot, so a pool built by either Next layer's copy
- * of this module reaches the request that is running.
+ * of this module reaches the request that is running. A dropped idle
+ * connection is logged as `db_pool_error` rather than thrown (#868).
  */
 export function createWebPool(connectionString: string): Pool {
   return createExhaustionAwarePool(webPoolConfig(connectionString), {
+    onError: databasePoolErrorLogger(webLogger, DATABASE_APPLICATION_NAMES.web),
     onExhausted: recordDatabasePoolExhaustion,
     onCheckout: recordDatabasePoolCheckout
   });

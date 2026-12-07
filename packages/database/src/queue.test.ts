@@ -21,25 +21,31 @@ const queueFakes = vi.hoisted(() => {
     getDb: vi.fn(() => db),
     db,
     workers,
-    constructed: [] as unknown[]
+    constructed: [] as unknown[],
+    instances: [] as Array<import("node:events").EventEmitter>
   };
 });
 
-vi.mock("pg-boss", () => ({
-  PgBoss: class {
-    constructor(options: unknown) {
-      queueFakes.constructed.push(options);
+vi.mock("pg-boss", async () => {
+  const { EventEmitter } = await import("node:events");
+  return {
+    PgBoss: class extends EventEmitter {
+      constructor(options: unknown) {
+        super();
+        queueFakes.constructed.push(options);
+        queueFakes.instances.push(this);
+      }
+      start = queueFakes.start;
+      stop = queueFakes.stop;
+      createQueue = queueFakes.createQueue;
+      updateQueue = queueFakes.updateQueue;
+      schedule = queueFakes.schedule;
+      send = queueFakes.send;
+      work = queueFakes.work;
+      getDb = queueFakes.getDb;
     }
-    start = queueFakes.start;
-    stop = queueFakes.stop;
-    createQueue = queueFakes.createQueue;
-    updateQueue = queueFakes.updateQueue;
-    schedule = queueFakes.schedule;
-    send = queueFakes.send;
-    work = queueFakes.work;
-    getDb = queueFakes.getDb;
-  }
-}));
+  };
+});
 
 import {
   applicantSheetTickQueueName,
@@ -696,5 +702,85 @@ describe("discovery queue pool size (#819)", () => {
         application_name: "slashwho-worker"
       }
     ]);
+  });
+});
+
+describe("pg-boss events (#868)", () => {
+  function latestBoss() {
+    const boss = queueFakes.instances.at(-1);
+    if (!boss) throw new Error("no pg-boss constructed");
+    return boss;
+  }
+
+  it("reports pg-boss errors and warnings without throwing", () => {
+    // Break caught: pg-boss re-emits its pool's dropped idle connection as
+    // `error`; with no listener that is an uncaught exception that exits the
+    // worker mid-job.
+    const onError = vi.fn();
+    const onWarning = vi.fn();
+    createDiscoveryQueue({
+      connectionString: "postgres://worker:secret@database/slashwho",
+      onError,
+      onWarning
+    });
+    const boss = latestBoss();
+    const dropped = Object.assign(
+      new Error("Connection terminated: postgres://worker:secret@database"),
+      { code: "57P01" }
+    );
+
+    expect(() => boss.emit("error", dropped)).not.toThrow();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(dropped);
+    expect(() =>
+      boss.emit("warning", {
+        message:
+          "Warning: slow query. Your queues and/or database server should be reviewed",
+        data: { sql: "SELECT secret", values: ["Ryii"] }
+      })
+    ).not.toThrow();
+    expect(onWarning).toHaveBeenCalledExactlyOnceWith("slow_query");
+  });
+
+  it("listens even when nothing asked to be told", () => {
+    // Break caught: a queue built without observers, as the tests and any
+    // future caller may, would still throw on a pg-boss `error`.
+    createDiscoveryQueue({ connectionString: "postgres://db/slashwho" });
+    expect(() =>
+      latestBoss().emit("error", new Error("dropped"))
+    ).not.toThrow();
+  });
+
+  it("hands a spread pg-boss error over as an Error with its code", () => {
+    // Break caught: pg-boss spreads a worker's fetch failure into a plain
+    // object, which would be logged as errorName "object" with no SQLSTATE.
+    const onError = vi.fn();
+    createDiscoveryQueue({ connectionString: "postgres://db/x", onError });
+    latestBoss().emit("error", {
+      code: "57P01",
+      message: "terminating connection",
+      queue: "discover-character"
+    });
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({
+      name: "PgBossError",
+      code: "57P01",
+      message: "pg_boss_error"
+    });
+  });
+
+  it("contains an observer that throws", () => {
+    // Break caught: a failing logger would re-raise the exception the
+    // listener is there to stop.
+    createDiscoveryQueue({
+      connectionString: "postgres://db/x",
+      onError: () => {
+        throw new Error("logger_failed");
+      },
+      onWarning: () => {
+        throw new Error("logger_failed");
+      }
+    });
+    const boss = latestBoss();
+    expect(() => boss.emit("error", new Error("dropped"))).not.toThrow();
+    expect(() => boss.emit("warning", { message: "x" })).not.toThrow();
   });
 });
