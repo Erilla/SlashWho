@@ -1006,3 +1006,181 @@ it("rate limits the web's shared Blizzard client, not each dossier read", async 
     globalThis.fetch = originalFetch;
   }
 });
+
+function startupConfig(): Parameters<typeof createWebContainer>[0] {
+  return {
+    databaseUrl: "postgresql://Fakename:secret@db/slashwho",
+    operatorAuth: {
+      origin: "https://slashwho.example",
+      sessionHashSecret: "s".repeat(32)
+    },
+    application: {
+      BOT_API_KEY: "b".repeat(32),
+      RATE_LIMIT_HASH_SECRET: "r".repeat(32),
+      ANONYMOUS_SEARCHES_PER_HOUR: 10,
+      BOT_SEARCHES_PER_HOUR: 60,
+      PUBLIC_READS_PER_MINUTE: 300,
+      TIER_SEARCHES_PER_HOUR: 6,
+      FRESHNESS_HOURS: 24,
+      FINGERPRINT_SWEEP_CADENCE_HOURS: 168,
+      DOSSIER_CHARACTER_CEILING: 50,
+      DOSSIER_PROVIDER_CONCURRENCY: 4,
+      NEGATIVE_CACHE_TTL_MS: 300_000
+    },
+    dossier: {
+      raiderIoBaseUrl: "https://raider.io",
+      raiderIoTimeoutMs: 10_000,
+      blizzardClientId: "blizzard-client-id",
+      blizzardClientSecret: "blizzard-client-secret",
+      evidenceJobCredentialEncryptionKey: Buffer.alloc(32, "a")
+    }
+  };
+}
+
+/**
+ * Dependencies whose migration and queue start each advance a fake clock, so
+ * the startup record's timings are exact.
+ */
+function timedStartupDependencies(
+  clock: { ms: number },
+  steps: {
+    migrate?: () => void;
+    queueStart?: () => void;
+    query?: () => void;
+  } = {}
+) {
+  const end = vi.fn(async () => {});
+  const dependencies = {
+    now: () => clock.ms,
+    createPool() {
+      return {
+        async query() {
+          steps.query?.();
+          return {};
+        },
+        end
+      };
+    },
+    async runMigrations() {
+      clock.ms += 1_200;
+      steps.migrate?.();
+    },
+    createRepositories() {
+      return {
+        accountAuth: {},
+        evidence: {},
+        runs: {}
+      } as unknown as Repositories;
+    },
+    createQueue() {
+      return {
+        async start() {
+          clock.ms += 300;
+          steps.queueStart?.();
+        },
+        async stop() {}
+      } as unknown as DiscoveryQueue;
+    },
+    createSearchService() {
+      clock.ms += 50;
+      return {} as never;
+    },
+    createRaiderIoGateway() {
+      return {} as never;
+    },
+    createBlizzardGateway() {
+      return {} as never;
+    },
+    createApplicantDossierService() {
+      return {} as never;
+    }
+  } satisfies Parameters<typeof createWebContainer>[1];
+  return { end, dependencies };
+}
+
+it("records one web_container_ready with the build, migration and queue start times (#865)", async () => {
+  // Break caught: forty container starts on test left no record of what a
+  // cold start cost or where the time went.
+  vi.mocked(webLogger.info).mockClear();
+  const clock = { ms: 10_000 };
+  const { dependencies } = timedStartupDependencies(clock);
+
+  await createWebContainer(startupConfig(), dependencies);
+
+  expect(webLogger.info).toHaveBeenCalledExactlyOnceWith({
+    event: "web_container_ready",
+    durationMs: 1_550,
+    migrationsMs: 1_200,
+    queueStartMs: 300
+  });
+});
+
+it("records web_container_failed with the failed stage and the error's class only (#865)", async () => {
+  // Break caught: a container build that threw left the deploy's failed
+  // health check with no structured reason.
+  const cases = [
+    {
+      stage: "migrations",
+      durationMs: 1_200,
+      errorName: "Error",
+      errorCode: "57P03",
+      steps: {
+        migrate: () => {
+          throw Object.assign(
+            new Error("connect ECONNREFUSED postgresql://Fakename:secret@db"),
+            { code: "57P03" }
+          );
+        }
+      }
+    },
+    {
+      stage: "queue_start",
+      durationMs: 1_500,
+      errorName: "TypeError",
+      errorCode: null,
+      steps: {
+        queueStart: () => {
+          throw new TypeError("postgresql://Fakename:secret@db refused");
+        }
+      }
+    }
+  ];
+  for (const { steps, ...expected } of cases) {
+    vi.mocked(webLogger.warn).mockClear();
+    vi.mocked(webLogger.info).mockClear();
+    const { dependencies, end } = timedStartupDependencies({ ms: 0 }, steps);
+
+    await expect(
+      createWebContainer(startupConfig(), dependencies)
+    ).rejects.toThrow();
+
+    expect(webLogger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "web_container_failed",
+      ...expected
+    });
+    expect(webLogger.info).not.toHaveBeenCalled();
+    expect(end).toHaveBeenCalledOnce();
+    expect(JSON.stringify(vi.mocked(webLogger.warn).mock.calls)).not.toMatch(
+      /Fakename|postgresql:/
+    );
+  }
+});
+
+it("lets a failed readiness query reach the caller instead of swallowing it (#865)", async () => {
+  // Break caught: `ready()` turned the database's error into `false`, so the
+  // probe that failed could never say why.
+  let fail = false;
+  const { dependencies } = timedStartupDependencies(
+    { ms: 0 },
+    {
+      query: () => {
+        if (fail) throw Object.assign(new Error("down"), { code: "57P01" });
+      }
+    }
+  );
+  const container = await createWebContainer(startupConfig(), dependencies);
+
+  await expect(container.ready()).resolves.toBe(true);
+  fail = true;
+  await expect(container.ready()).rejects.toMatchObject({ code: "57P01" });
+});

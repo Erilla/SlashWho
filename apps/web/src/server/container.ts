@@ -5,6 +5,7 @@ import {
   createSearchService,
   databasePoolErrorLogger,
   discoveryQueueEventLoggers,
+  logFailure,
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   throttleReporter,
@@ -122,6 +123,8 @@ export type WebContainer = Readonly<{
 }>;
 
 export type WebContainerDependencies = Readonly<{
+  /** Monotonic milliseconds for the startup record; defaults to `performance.now`. */
+  now?(): number;
   createPool(connectionString: string): WebPool;
   runMigrations(pool: WebPool): Promise<void>;
   createRepositories(pool: WebPool): Repositories;
@@ -215,14 +218,35 @@ export const defaultWebContainerDependencies: WebContainerDependencies = {
   createApplicantDossierService
 };
 
+/** The step a container build was on when it failed, for `web_container_failed`. */
+type ContainerBuildStage = "migrations" | "wiring" | "queue_start";
+
+/**
+ * Builds the web's container: pool, migrations, pg-boss and every service.
+ * Each build leaves one record (#865): `web_container_ready` with the whole
+ * build's `durationMs` and the `migrationsMs` and `queueStartMs` inside it,
+ * or `web_container_failed` with the `stage` it was on and the error's class.
+ *
+ * The migration run stays even though `railway.web.toml`'s preDeployCommand
+ * has already migrated: it is what migrates a local or e2e web started on its
+ * own, and on a deployed web it is a journal check under the advisory lock.
+ * `migrationsMs` measures what that check costs a cold start.
+ */
 export async function createWebContainer(
   config: WebConfig,
   dependencies: WebContainerDependencies = defaultWebContainerDependencies
 ): Promise<WebContainer> {
+  const now = dependencies.now ?? (() => performance.now());
+  const startedAt = now();
+  const elapsedSince = (from: number) => Math.round(now() - from);
+  let stage: ContainerBuildStage = "migrations";
   const pool = dependencies.createPool(config.databaseUrl);
   let queue: DiscoveryQueue | undefined;
   try {
+    const migrationsStartedAt = now();
     await dependencies.runMigrations(pool);
+    const migrationsElapsed = elapsedSince(migrationsStartedAt);
+    stage = "wiring";
     const repositories = dependencies.createRepositories(pool);
     const accountAuth = createAccountAuth({
       repository: repositories.accountAuth,
@@ -251,7 +275,11 @@ export async function createWebContainer(
     });
     const initializedQueue = dependencies.createQueue(config.databaseUrl);
     queue = initializedQueue;
+    stage = "queue_start";
+    const queueStartedAt = now();
     await initializedQueue.start();
+    const queueStartElapsed = elapsedSince(queueStartedAt);
+    stage = "wiring";
     const raiderio = dependencies.createRaiderIoGateway({
       fetch: globalThis.fetch,
       baseUrl: config.dossier.raiderIoBaseUrl,
@@ -305,6 +333,12 @@ export async function createWebContainer(
           onTimeout: timeoutCounter("warcraftlogs")
         })
     });
+    webLogger.info({
+      event: "web_container_ready",
+      durationMs: elapsedSince(startedAt),
+      migrationsMs: migrationsElapsed,
+      queueStartMs: queueStartElapsed
+    });
     return {
       searches,
       dossiers,
@@ -318,13 +352,11 @@ export async function createWebContainer(
       registrationHashSecret: config.application.RATE_LIMIT_HASH_SECRET,
       accountOrigin: config.operatorAuth.origin,
       characterIds,
+      // A failed query rejects rather than answering `false`, so `/ready`
+      // can say why it failed (#865).
       async ready() {
-        try {
-          await pool.query("SELECT 1");
-          return true;
-        } catch {
-          return false;
-        }
+        await pool.query("SELECT 1");
+        return true;
       },
       async close() {
         await Promise.allSettled([
@@ -334,6 +366,17 @@ export async function createWebContainer(
       }
     };
   } catch (error) {
+    // Class and code only: a connection error's message can carry the
+    // database URL.
+    logFailure(
+      webLogger,
+      {
+        event: "web_container_failed",
+        stage,
+        durationMs: elapsedSince(startedAt)
+      },
+      error
+    );
     await Promise.allSettled([
       ...(queue ? [queue.stop({ graceful: false, timeoutMs: 5_000 })] : []),
       pool.end()

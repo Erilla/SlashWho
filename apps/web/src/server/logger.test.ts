@@ -32,6 +32,10 @@ const baseFields = new Set([
   "errorCode",
   "applicationName",
   "warningType",
+  // Web start-up timings (#865), not per-request measurements.
+  "migrationsMs",
+  "queueStartMs",
+  "uptimeMs",
   "reason"
 ]);
 
@@ -421,7 +425,7 @@ it("allowlists every measurement field a web request can emit", () => {
 
 // The literal keys of each object a web-path record is built from:
 // `logger.info({...})`, `.warn`, `.error` and `logFailure(logger, {...},
-// error)`. A key counts when it opens the record or follows one of its
+// error)`, through `logger` or `webLogger` (#865). A key counts when it opens the record or follows one of its
 // commas, or does the same inside an object a top-level conditional spread
 // adds (`...(ok ? { reason: code } : {})`). Values are never read as keys, at
 // any nesting depth: not a ternary's middle, not a nested payload. A
@@ -430,7 +434,8 @@ it("allowlists every measurement field a web request can emit", () => {
 //
 // A call whose record is not an object literal cannot be read, so it fails
 // the scan rather than passing unchecked, unless its file is exempt below.
-const loggerCall = /\blogger\??\.(?:info|warn|error)\(|\blogFailure\(/g;
+const loggerCall =
+  /\b(?:logger|webLogger)\??\.(?:info|warn|error)\(|\blogFailure\(/g;
 
 // Files whose records are built elsewhere and logged by name: `http.ts` logs
 // its `http_request` line (fields pinned by the tests above),
