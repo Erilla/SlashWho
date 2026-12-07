@@ -740,7 +740,7 @@ describe("worker logger", () => {
     const lines: string[] = [];
     const logger = createWorkerLogger({
       write: (line: string) => void lines.push(line)
-    } as never);
+    });
     logger.warn({
       event: "db_pool_error",
       applicationName: "slashwho-worker",

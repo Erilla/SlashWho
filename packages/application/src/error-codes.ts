@@ -179,6 +179,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "operator_login_limit_out_of_range",
   "operator_login_retry_missing",
   "pending_dispatch_limit_out_of_range",
+  "pg_boss_error",
   "points_budget_low",
   "raiderio_forbidden",
   "raiderio_logged_encounter_row_invalid",
