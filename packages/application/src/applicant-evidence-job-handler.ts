@@ -1435,17 +1435,22 @@ export function createApplicantEvidenceJobHandler(
             : undefined;
         state.tierSearchRaidId = tierSearchRaidId;
         record.tierSearchRaidId = tierSearchRaidId ?? null;
-        await bestEffort(
-          () =>
-            options.evidenceRunNotifier?.started({
-              runId: job.runId,
-              region: run.key.region,
-              realm: run.key.realm,
-              name: run.key.name,
-              attempt: activeContext.attempt
-            }),
-          announcementFailed(state, "started")
-        );
+        // Only the first attempt announces its start (#875): a retry is the
+        // same run, and a burst of points-budget retries re-announcing itself
+        // was a burst of Discord 429s. The outcome is still announced below.
+        if (activeContext.attempt <= 1) {
+          await bestEffort(
+            () =>
+              options.evidenceRunNotifier?.started({
+                runId: job.runId,
+                region: run.key.region,
+                realm: run.key.realm,
+                name: run.key.name,
+                attempt: activeContext.attempt
+              }),
+            announcementFailed(state, "started")
+          );
+        }
 
         if (await republishStaged(state, run)) return;
 
@@ -2751,7 +2756,14 @@ export function createApplicantEvidenceJobHandler(
           else options.logger.info(line);
         }
         const announced = state.announced;
-        if (announced) {
+        // Only a terminal outcome is announced (#875). An attempt that will be
+        // retried -- a points-budget refusal, a cancelled deploy, a transient
+        // failure -- is not how the run ended. The last attempt is terminal
+        // whatever its decision says: there is no retry left to schedule.
+        const willRetry =
+          record.retryDecision === "retry" &&
+          activeContext.attempt < activeContext.maxAttempts;
+        if (announced && !willRetry) {
           // Read from `record`, so the announcement and the log can never
           // disagree about how the run ended.
           await bestEffort(

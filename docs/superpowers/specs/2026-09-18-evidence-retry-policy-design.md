@@ -229,6 +229,13 @@ The chat announcement's `finished` call carries the same two fields alongside
 the `pointsSpent` it already sends. What #292 is really about is money spent on
 failure, and this puts it where someone is already watching.
 
+Since #875, `finished` is announced only for a terminal attempt: one whose
+decision is `stop`, or the last attempt, which has no retry left whatever its
+decision says. An attempt that spends points and is then retried no longer
+announces that spend, and the terminal message carries only the last
+attempt's `pointsSpentByRun`. Each attempt's spend is still on its cost row and
+its `evidence_job` record, so nothing is lost; it is just not posted to chat.
+
 ## Testing
 
 Written in this order, each red first.

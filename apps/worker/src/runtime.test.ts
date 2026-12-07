@@ -30,6 +30,12 @@ import type { WarcraftLogsGateway } from "@slashwho/warcraftlogs";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ANNOUNCEMENT_DRAIN_TIMEOUT_MS,
+  createAnnouncementQueue,
+  type AnnouncementQueue,
+  type AnnouncementQueueOptions
+} from "./announcement-queue";
+import {
   closeStaleApplicantApplications,
   linkApplicantApplications,
   settleApplicantApplications
@@ -711,6 +717,18 @@ function maintenanceHarness(
 }
 
 describe("worker runtime", () => {
+  // Run announcements go out in the background (#875): a test sends them by
+  // closing every queue it built, which waits for the deliveries.
+  const queues: AnnouncementQueue[] = [];
+  function announcementsFor(options: AnnouncementQueueOptions) {
+    const queue = createAnnouncementQueue(options);
+    queues.push(queue);
+    return queue;
+  }
+  async function sent() {
+    await Promise.all(queues.splice(0).map((queue) => queue.close(5_000)));
+  }
+
   it("composes the worker-only Blizzard gateway and fingerprint limits", () => {
     // Break caught: worker configuration could be loaded but never reach the
     // fingerprint handler, leaving the private sweep feature dormant.
@@ -827,7 +845,7 @@ describe("worker runtime", () => {
         discoveryWebhookUrl:
           "https://discord.com/api/webhooks/000000000000000000/token"
       },
-      { fetch }
+      announcementsFor({ fetch })
     );
 
     await notifier.started({
@@ -837,6 +855,7 @@ describe("worker runtime", () => {
       name: "Sentinel",
       attempt: 2
     });
+    await sent();
 
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = fetch.mock.calls[0]! as unknown as [
@@ -858,7 +877,7 @@ describe("worker runtime", () => {
     const fetch = vi.fn(async () => new Response(null, { status: 204 }));
     const notifier = createDiscoveryRunNotifier(
       { ...config, discoveryWebhookUrl: undefined },
-      { fetch }
+      announcementsFor({ fetch })
     );
 
     await notifier.started({
@@ -868,6 +887,7 @@ describe("worker runtime", () => {
       name: "Sentinel",
       attempt: 1
     });
+    await sent();
 
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -883,10 +903,10 @@ describe("worker runtime", () => {
         discoveryWebhookUrl:
           "https://discord.com/api/webhooks/000000000000000000/token"
       },
-      { logger, fetch }
+      announcementsFor({ logger, fetch })
     );
 
-    await expect(
+    expect(() =>
       notifier.started({
         runId: "a1b2c3d4-0000-4000-8000-000000000001",
         region: "eu",
@@ -894,11 +914,14 @@ describe("worker runtime", () => {
         name: "Sentinel",
         attempt: 1
       })
-    ).resolves.toBeUndefined();
+    ).not.toThrow();
+    await sent();
     expect(logger.warn).toHaveBeenCalledWith({
       event: "discovery_announcement_delivery_failed",
       failure: "http_status",
-      status: 429
+      status: 429,
+      durationMs: expect.any(Number),
+      queueWaitMs: expect.any(Number)
     });
   });
 
@@ -913,7 +936,7 @@ describe("worker runtime", () => {
         discoveryWebhookUrl:
           "https://discord.com/api/webhooks/000000000000000000/token"
       },
-      { fetch }
+      announcementsFor({ fetch })
     );
 
     await notifier.started({
@@ -923,6 +946,7 @@ describe("worker runtime", () => {
       name: "Sentinel",
       attempt: 2
     });
+    await sent();
 
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = fetch.mock.calls[0]! as unknown as [
@@ -949,7 +973,7 @@ describe("worker runtime", () => {
         discoveryWebhookUrl:
           "https://discord.com/api/webhooks/000000000000000000/token"
       },
-      { fetch }
+      announcementsFor({ fetch })
     );
 
     await notifier.finished({
@@ -963,6 +987,7 @@ describe("worker runtime", () => {
       parseLimitationCode: "schema_changed",
       pointsSpent: 4_200
     });
+    await sent();
 
     const [, init] = fetch.mock.calls[0]! as unknown as [string, RequestInit];
     const body = JSON.parse(String(init.body)) as { content?: string };
@@ -983,7 +1008,7 @@ describe("worker runtime", () => {
         discoveryWebhookUrl:
           "https://discord.com/api/webhooks/000000000000000000/token"
       },
-      { fetch }
+      announcementsFor({ fetch })
     );
 
     await notifier.finished({
@@ -997,6 +1022,7 @@ describe("worker runtime", () => {
       parseLimitationCode: null,
       pointsSpent: null
     });
+    await sent();
 
     const [, init] = fetch.mock.calls[0]! as unknown as [string, RequestInit];
     const body = JSON.parse(String(init.body)) as { content?: string };
@@ -1011,7 +1037,7 @@ describe("worker runtime", () => {
     const fetch = vi.fn(async () => new Response(null, { status: 204 }));
     const notifier = createEvidenceRunNotifier(
       { ...config, discoveryWebhookUrl: undefined },
-      { fetch }
+      announcementsFor({ fetch })
     );
 
     await notifier.started({
@@ -1021,6 +1047,7 @@ describe("worker runtime", () => {
       name: "rinn",
       attempt: 1
     });
+    await sent();
     await notifier.finished({
       runId: "a1b2c3d4-0000-4000-8000-000000000001",
       region: "eu",
@@ -1032,6 +1059,7 @@ describe("worker runtime", () => {
       parseLimitationCode: null,
       pointsSpent: null
     });
+    await sent();
 
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -1048,10 +1076,10 @@ describe("worker runtime", () => {
         discoveryWebhookUrl:
           "https://discord.com/api/webhooks/000000000000000000/token"
       },
-      { logger, fetch }
+      announcementsFor({ logger, fetch })
     );
 
-    await expect(
+    expect(() =>
       notifier.finished({
         runId: "a1b2c3d4-0000-4000-8000-000000000001",
         region: "eu",
@@ -1063,11 +1091,14 @@ describe("worker runtime", () => {
         parseLimitationCode: null,
         pointsSpent: null
       })
-    ).resolves.toBeUndefined();
+    ).not.toThrow();
+    await sent();
     expect(logger.warn).toHaveBeenCalledWith({
       event: "evidence_announcement_delivery_failed",
       failure: "http_status",
-      status: 429
+      status: 429,
+      durationMs: expect.any(Number),
+      queueWaitMs: expect.any(Number)
     });
   });
 
@@ -1084,10 +1115,10 @@ describe("worker runtime", () => {
         discoveryWebhookUrl:
           "https://discord.com/api/webhooks/000000000000000000/token"
       },
-      { logger, fetch }
+      announcementsFor({ logger, fetch })
     );
 
-    await expect(
+    expect(() =>
       notifier.started({
         runId: "a1b2c3d4-0000-4000-8000-000000000001",
         region: "eu",
@@ -1095,12 +1126,15 @@ describe("worker runtime", () => {
         name: "rinn",
         attempt: 1
       })
-    ).resolves.toBeUndefined();
+    ).not.toThrow();
+    await sent();
     expect(logger.warn).toHaveBeenCalledWith({
       event: "evidence_announcement_delivery_failed",
       failure: "network_or_timeout",
       errorName: "Error",
-      errorCode: null
+      errorCode: null,
+      durationMs: expect.any(Number),
+      queueWaitMs: expect.any(Number)
     });
   });
 
@@ -1299,7 +1333,8 @@ describe("worker runtime", () => {
       event: "maintainer_alert_delivery_failed",
       alertEvent: "fingerprint_reservation_pressure",
       failure: "http_status",
-      status: 503
+      status: 503,
+      durationMs: expect.any(Number)
     });
   });
 
@@ -1344,7 +1379,8 @@ describe("worker runtime", () => {
       alertEvent: "fingerprint_admission_blocked",
       failure: "network_or_timeout",
       errorName: "TimeoutError",
-      errorCode: null
+      errorCode: null,
+      durationMs: expect.any(Number)
     });
   });
 
@@ -1450,6 +1486,118 @@ describe("worker runtime", () => {
 
     expect(evidenceOptions?.evidenceRunNotifier).toBe(notifier);
     await runtime.stop();
+  });
+
+  it("shares one announcement queue between run notifiers and drains it on stop (#875)", async () => {
+    // Break caught: Discord's Retry-After is per webhook and both notifiers
+    // post to the same one, so separate queues would each ignore the other's
+    // rate limit; and a queue never closed loses the last outcomes silently.
+    const fakes = runtimeFakes();
+    const received: AnnouncementQueue[] = [];
+    Object.assign(fakes.dependencies, {
+      createDiscoveryRunNotifier: (
+        _config: WorkerConfig,
+        announcements: AnnouncementQueue
+      ) => {
+        received.push(announcements);
+        return { started: () => {} };
+      },
+      createEvidenceRunNotifier: (
+        _config: WorkerConfig,
+        announcements: AnnouncementQueue
+      ) => {
+        received.push(announcements);
+        return { started: () => {}, finished: () => {} };
+      }
+    });
+
+    const runtime = await createWorkerRuntime(config, fakes.dependencies);
+    expect(received).toHaveLength(2);
+    expect(received[0]).toBe(received[1]);
+    const close = vi.spyOn(received[0]!, "close");
+
+    await runtime.stop();
+
+    expect(close).toHaveBeenCalledWith(ANNOUNCEMENT_DRAIN_TIMEOUT_MS);
+  });
+
+  it("still delivers what a run announces while the job queue drains (#875)", async () => {
+    // Break caught: closing the announcement queue before, or alongside, the
+    // job queue's drain drops every outcome a run finishing during shutdown
+    // announces; not awaiting the close lets the pool end mid-delivery.
+    const fakes = runtimeFakes();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const events: string[] = [];
+    const delivered: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        delivered.push(
+          (JSON.parse(String(init.body)) as { content: string }).content
+        );
+        return new Response(null, { status: 204 });
+      })
+    );
+    let notifier: EvidenceRunNotifier | undefined;
+    const createQueue = fakes.dependencies.createQueue;
+    Object.assign(fakes.dependencies, {
+      createEvidenceRunNotifier,
+      createEvidenceHandler(options: ApplicantEvidenceJobHandlerOptions) {
+        notifier = options.evidenceRunNotifier;
+        return fakes.evidenceHandler;
+      },
+      createQueue: (...args: Parameters<typeof createQueue>) => {
+        const queue = createQueue(...args);
+        return {
+          ...queue,
+          async stop(options: Parameters<typeof queue.stop>[0]) {
+            events.push("job queue draining");
+            // A run settling inside the drain announces its outcome.
+            await notifier?.finished({
+              runId: "run-1",
+              region: "eu",
+              realm: "silvermoon",
+              name: "rinn",
+              attempt: 1,
+              outcome: "complete",
+              limitationCode: null,
+              parseLimitationCode: null,
+              pointsSpent: null
+            });
+            await queue.stop(options);
+            events.push("job queue drained");
+          }
+        };
+      }
+    });
+
+    try {
+      const runtime = await createWorkerRuntime(
+        {
+          ...config,
+          discoveryWebhookUrl:
+            "https://discord.com/api/webhooks/000000000000000000/token"
+        },
+        fakes.dependencies,
+        logger
+      );
+      await runtime.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(events).toEqual(["job queue draining", "job queue drained"]);
+    expect(delivered).toEqual([expect.stringContaining("rinn")]);
+    expect(logger.warn).not.toHaveBeenCalledWith(
+      expect.objectContaining({ event: "webhook_announcements_dropped" })
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "webhook_announcements_summary",
+        delivered: 1
+      })
+    );
   });
 
   it("passes an injected fingerprint integration to the discovery handler", async () => {

@@ -77,6 +77,11 @@ import {
   createEvidenceRunNotifier,
   createFingerprintAlertNotifier
 } from "./notifiers";
+import {
+  ANNOUNCEMENT_DRAIN_TIMEOUT_MS,
+  createAnnouncementQueue,
+  type AnnouncementQueue
+} from "./announcement-queue";
 
 // Ciphertext for an abandoned evidence run's WCL credentials should not
 // outlive the run by more than this window. Normal completion (`publish` or
@@ -180,13 +185,14 @@ export type WorkerRuntimeDependencies = {
     config: WorkerConfig,
     logger?: DiscoveryLogger
   ) => FingerprintAlertNotifier;
+  /** Run announcements go out on `announcements`, never on the job (#875). */
   createDiscoveryRunNotifier?: (
     config: WorkerConfig,
-    logger?: DiscoveryLogger
+    announcements: AnnouncementQueue
   ) => DiscoveryRunNotifier;
   createEvidenceRunNotifier?: (
     config: WorkerConfig,
-    logger?: DiscoveryLogger
+    announcements: AnnouncementQueue
   ) => EvidenceRunNotifier;
   createHandler: (options: DiscoveryJobHandlerOptions) => DiscoveryJobHandler;
   createEvidenceHandler: typeof createApplicantEvidenceJobHandler;
@@ -472,10 +478,8 @@ const defaultDependencies: WorkerRuntimeDependencies = {
   createFingerprintIntegration,
   createFingerprintAlertNotifier: (config, logger) =>
     createFingerprintAlertNotifier(config, { logger }),
-  createDiscoveryRunNotifier: (config, logger) =>
-    createDiscoveryRunNotifier(config, { logger }),
-  createEvidenceRunNotifier: (config, logger) =>
-    createEvidenceRunNotifier(config, { logger }),
+  createDiscoveryRunNotifier,
+  createEvidenceRunNotifier,
   createHandler: createDiscoveryJobHandler,
   createEvidenceHandler: createApplicantEvidenceJobHandler,
   sleep: (milliseconds) =>
@@ -545,6 +549,8 @@ type WorkerHandlers = Readonly<{
   >;
   fingerprintAlertNotifier: FingerprintAlertNotifier | undefined;
   closeFingerprintParser: (() => Promise<void>) | undefined;
+  /** Closed after the job queue drains, so the last outcomes still go out. */
+  announcements: AnnouncementQueue;
 }>;
 
 /**
@@ -564,9 +570,12 @@ function buildHandlers(
   );
   const fingerprintAlertNotifier =
     dependencies.createFingerprintAlertNotifier?.(config, logger);
+  // One queue for both run notifiers: they share a webhook, and Discord's
+  // Retry-After is per webhook.
+  const announcements = createAnnouncementQueue({ logger });
   const discoveryRunNotifier = dependencies.createDiscoveryRunNotifier?.(
     config,
-    logger
+    announcements
   );
   const { closeFingerprintParser, ...fingerprintOptions } =
     fingerprintIntegration ?? {};
@@ -635,7 +644,7 @@ function buildHandlers(
   if (!evidence) throw new Error("character_evidence_repository_unavailable");
   const evidenceRunNotifier = dependencies.createEvidenceRunNotifier?.(
     config,
-    logger
+    announcements
   );
   const evidenceGateway = dependencies.createEvidenceGateway(config, logger);
   const evidenceHandler = dependencies.createEvidenceHandler({
@@ -684,7 +693,8 @@ function buildHandlers(
     gateway,
     evidenceGateway,
     fingerprintAlertNotifier,
-    closeFingerprintParser
+    closeFingerprintParser,
+    announcements
   };
 }
 
@@ -1607,6 +1617,12 @@ export async function createWorkerRuntime(
             ]);
             const failed = drained.find(
               (result) => result.status === "rejected"
+            );
+            // The jobs have stopped, so nothing more is announced: send what
+            // they queued, briefly. A drain that failed or ran out of time has
+            // no budget left to spend, so its leftovers are only counted.
+            await handlers.announcements.close(
+              failed ? 0 : ANNOUNCEMENT_DRAIN_TIMEOUT_MS
             );
             if (failed?.status === "rejected") throw failed.reason;
           } catch (error) {
