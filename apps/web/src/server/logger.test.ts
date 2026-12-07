@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
+  CACHE_FAILURE_FIELDS,
   DB_POOL_EXHAUSTED_FIELD,
   DB_POOL_WAIT_FIELDS,
   throttleFields,
@@ -25,6 +26,8 @@ const baseFields = new Set([
   "count",
   "stage",
   "rejoins",
+  "mergedGroups",
+  "groupSizes",
   "errorName",
   "errorCode",
   "reason"
@@ -53,7 +56,6 @@ const expectedPerformanceFields = [
   "raiderIoRankingsFailureSchema",
   "raiderIoRankingsFailureThrottled",
   "raiderIoRankingsFailurePrivate",
-  "raiderIoRankingLogicalKeys",
   "raiderIoRankingPhysicalCalls",
   "raiderIoCharacterMs",
   "raiderIoCharacterCalls",
@@ -98,6 +100,8 @@ const expectedPerformanceFields = [
   "cacheMisses",
   "cacheShared",
   "cacheFailures",
+  "blizzardAchievementsCacheFailures",
+  "raiderIoRankingsCacheFailures",
   "cacheCapacity",
   "dbPoolExhausted",
   "dbPoolWaitMs",
@@ -200,7 +204,10 @@ it("logs only operational fields and redacts request and upstream secrets", asyn
   expect(captured).toContain('"status":202');
   expect(captured).toContain('"errorName":"UpstreamReadError"');
   expect(captured).toContain('"reason":"all_domains_fresh_terminal"');
-  expect(captured).not.toContain("errorMessage");
+  // Dropped fields are named (#864), never carried.
+  const record = JSON.parse(captured) as Record<string, unknown>;
+  expect(record).not.toHaveProperty("errorMessage");
+  expect(record.droppedFields).toContain("errorMessage");
   expect(captured).not.toContain(marker);
 });
 
@@ -260,15 +267,39 @@ it("keeps every allowlisted performance field, with its exact value, through ser
   }
 });
 
-it("still drops a field that is not allowlisted", () => {
+it("still drops a field that is not allowlisted, naming it without its value (#864)", () => {
+  // Break caught: a field missing from the allowlist vanished without trace,
+  // as the search-path timings did in #499. The drop is now reported, by
+  // name only: the value never reaches the line.
   const lines: string[] = [];
   const logger = createWebLogger({
     write: (line: string) => lines.push(line)
   });
 
-  logger.info({ event: "http_request", characterName: "tester" });
+  logger.info({
+    event: "http_request",
+    characterName: "tester",
+    battleTag: "Fakename#1234",
+    upstreamUrl: "https://raider.io/api/v1/characters/profile?name=Fakename"
+  });
 
-  expect(JSON.parse(lines[0]!)).not.toHaveProperty("characterName");
+  const serialized = JSON.parse(lines[0]!) as Record<string, unknown>;
+  expect(serialized).not.toHaveProperty("characterName");
+  expect(serialized.droppedFields).toEqual([
+    "battleTag",
+    "characterName",
+    "upstreamUrl"
+  ]);
+  expect(lines[0]).not.toMatch(/tester|Fakename|https:/);
+});
+
+it("reports nothing dropped when every field is allowlisted", () => {
+  const lines: string[] = [];
+  createWebLogger({ write: (line: string) => lines.push(line) }).info({
+    event: "http_request",
+    status: 200
+  });
+  expect(JSON.parse(lines[0]!)).not.toHaveProperty("droppedFields");
 });
 
 it("allows the slowest-call name, which is a static method identifier", () => {
@@ -384,6 +415,67 @@ it("allowlists every measurement field a web request can emit", () => {
   expect(emitted).toContain("dbMs");
   expect(emitted).toContain("limiterWaitMs");
   expect([...emitted].filter((field) => !allowedFields.has(field))).toEqual([]);
+});
+
+// The literal top-level keys of each object a web-path record is built from:
+// `logger.info({...})`, `.warn`, `.error` and `logFailure(logger, {...},
+// error)`. Nested braces one level deep
+// are followed, so a conditional spread's `{ reason: ... }` is seen. A
+// shorthand property (`{ correlationId }`) is not, nor a name built at run
+// time; those have their own exported-constant tests above and below.
+const recordCall =
+  /(?:logger\??\.(?:info|warn|error)\(|logFailure\(\s*[\w.?]+,\s*)\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}/g;
+
+function recordFields(source: string): Set<string> {
+  const fields = new Set<string>();
+  for (const [, body] of source.matchAll(recordCall))
+    for (const [, name] of body!
+      // A string literal's own text is not a key.
+      .replaceAll(/"[^"]*"|`[^`]*`/g, '""')
+      .matchAll(/(?:^|[{,\s])([A-Za-z]+)\s*:(?!:)/g))
+      fields.add(name!);
+  return fields;
+}
+
+it("allowlists every field a web-path record is written with (#864)", () => {
+  // Break caught: a new field on a web record -- a failure's `stage`, a
+  // merge's `mergedGroups` -- was dropped before serialization with no error.
+  // The logger now reports such a drop, but only once it has happened in
+  // production; this fails the build instead.
+  const roots = ["../../../../packages/application/src", "../../src"].map(
+    (relative) => fileURLToPath(new URL(relative, import.meta.url))
+  );
+  const written = new Set<string>();
+  for (const file of roots.flatMap(measurementSources))
+    for (const field of recordFields(readFileSync(file, "utf8")))
+      written.add(field);
+
+  // Guard against a vacuous pass: a broken path or pattern would find nothing.
+  expect(written).toContain("event");
+  expect(written).toContain("stage");
+  expect([...written].filter((field) => !allowedFields.has(field))).toEqual([]);
+});
+
+it("reads a record's keys, not its values or nested payloads", () => {
+  expect(
+    recordFields(`
+      options.logger?.info({
+        event: "x: y",
+        stage: "web",
+        ...(cond ? { reason: error.kind } : {}),
+        count: items.reduce((a, b) => a + b, 0)
+      });
+      logFailure(options.logger, { event: "z_failed" }, error);
+    `)
+  ).toEqual(new Set(["event", "stage", "reason", "count"]));
+});
+
+it("allowlists every provider cache failure count (#861)", () => {
+  // Built from a map, so the source scans cannot see them.
+  expect(CACHE_FAILURE_FIELDS.length).toBeGreaterThan(0);
+  expect(
+    CACHE_FAILURE_FIELDS.filter((field) => !allowedFields.has(field))
+  ).toEqual([]);
 });
 
 it("allowlists every throttle field a web request can be charged", () => {
