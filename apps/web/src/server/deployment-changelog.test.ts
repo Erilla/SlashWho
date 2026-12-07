@@ -381,3 +381,63 @@ describe("createChangelogCache", () => {
     expect(await cached()).toBe(available);
   });
 });
+
+describe("changelog failures (#861)", () => {
+  const options = {
+    repository: "acme/repo",
+    environments: ["production"],
+    maxEntries: 5,
+    maxDeploymentsPerEnvironment: 5
+  };
+
+  it("logs a GitHub error with its status class and still answers unavailable", async () => {
+    const logger = { warn: vi.fn() };
+    const changelog = await loadDeploymentChangelog({
+      ...options,
+      fetch: vi.fn(async () => jsonResponse({ message: "Fakename#1234" }, 503)),
+      logger
+    });
+
+    expect(changelog).toMatchObject({
+      kind: "unavailable",
+      reason: "Deployment changelog metadata is unavailable right now."
+    });
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "deployment_changelog_failed",
+      reason: "http_5xx",
+      errorName: "Error",
+      errorCode: null
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(
+      /Fakename|https:|acme/
+    );
+  });
+
+  it("logs a network failure by its class, never its message", async () => {
+    const logger = { warn: vi.fn() };
+    await loadDeploymentChangelog({
+      ...options,
+      fetch: vi.fn(async () => {
+        throw new TypeError(
+          "fetch failed https://api.github.com/repos/acme/repo Fakename#1234"
+        );
+      }),
+      logger
+    });
+
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "deployment_changelog_failed",
+      errorName: "TypeError",
+      errorCode: null
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(
+      /Fakename|https:|acme/
+    );
+  });
+
+  it("does not log an unconfigured repository, which is not a failure", async () => {
+    const logger = { warn: vi.fn() };
+    await loadDeploymentChangelog({ environment: {}, logger });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+});

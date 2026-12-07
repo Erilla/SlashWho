@@ -99,7 +99,10 @@ export {
   createApplicantDossierService,
   evidenceRunProgressView
 } from "./applicant-dossier-service";
-export { BLIZZARD_WEB_REQUEST_LIMITS } from "./dossier-gateways";
+export {
+  BLIZZARD_WEB_REQUEST_LIMITS,
+  CACHE_FAILURE_FIELDS
+} from "./dossier-gateways";
 export type {
   ApplicantDossierService,
   CreateDossierCommand,

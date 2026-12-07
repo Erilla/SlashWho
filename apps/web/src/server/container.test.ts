@@ -420,6 +420,7 @@ it("exposes a dossier service built from server-only gateway dependencies", asyn
   };
   const raiderio = { getCharacter: vi.fn() };
   let searchRaiderIo: unknown;
+  let searchLogger: unknown;
   let dossierRaiderIo: unknown;
 
   const container = await createWebContainer(
@@ -463,6 +464,7 @@ it("exposes a dossier service built from server-only gateway dependencies", asyn
       },
       createSearchService(options) {
         searchRaiderIo = options.raiderio;
+        searchLogger = options.logger;
         return {} as never;
       },
       createRaiderIoGateway() {
@@ -481,6 +483,8 @@ it("exposes a dossier service built from server-only gateway dependencies", asyn
   expect(container.dossiers).toBe(dossiers);
   expect(searchRaiderIo).toBe(raiderio);
   expect(dossierRaiderIo).toBe(raiderio);
+  // A search's swallowed failures are logged through the web logger (#861).
+  expect(searchLogger).toBe(webLogger);
 });
 
 it("clears a rejected startup promise so the next request can recover", async () => {

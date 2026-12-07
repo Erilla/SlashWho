@@ -6,6 +6,8 @@ import {
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
 import { reportWebRejoins } from "./group-merge-alert";
+import { isUpstreamFailure } from "@slashwho/upstream-http";
+
 import { logFailure, type StructuredLogger } from "./log-levels";
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
@@ -1022,8 +1024,16 @@ async function gatherCuttingEdgeEvidence(
     signal?: AbortSignal;
     /** Use the stored achievements only; never call Blizzard. */
     storedOnly?: boolean;
+    logger?: Pick<StructuredLogger, "warn"> | undefined;
   }
 ): Promise<CuttingEdgeEvidenceResult> {
+  // Failures by limitation code, logged once for the read after the batch
+  // settles: a Blizzard outage would otherwise write one identical line per
+  // character, up to the character ceiling. `not_found` is left out: a 404
+  // is Blizzard's answer for a profile that is gone or hidden, not a failure,
+  // and the cache does not keep failures, so it would warn on every read.
+  const failures = new Map<string, { count: number; error: unknown }>();
+
   // Never throws: an abort is returned as an outcome so a concurrent batch
   // can be settled in full before it is rethrown. A bare rethrow would leave
   // this subject's siblings in flight and their rejections unhandled.
@@ -1051,12 +1061,18 @@ async function gatherCuttingEdgeEvidence(
       };
     } catch (error) {
       if (isAbort(error, options.signal)) return { kind: "abort", error };
+      const code = blizzardLimitationCode(error);
+      if (code !== "not_found") {
+        const failure = failures.get(code);
+        if (failure) failure.count += 1;
+        else failures.set(code, { count: 1, error });
+      }
       return {
         kind: "limitation",
         limitation: limitation(
           "blizzard",
           character.key,
-          blizzardLimitationCode(error),
+          code,
           new Date(),
           retryAfterAt(error)
         )
@@ -1097,6 +1113,15 @@ async function gatherCuttingEdgeEvidence(
       fingerprintAccountEstablished = true;
     }
   }
+
+  // The reader sees each limitation; the log says it was Blizzard, why, and
+  // for how many characters, with the first such error's class.
+  for (const [reason, { count, error }] of failures)
+    logFailure(
+      options.logger,
+      { event: "blizzard_achievements_failed", reason, count },
+      error
+    );
 
   const cuttingEdges: DossierCuttingEdgeEvidence[] = [];
   const limitations: DossierLimitation[] = [];
@@ -1221,6 +1246,8 @@ async function assembleDossier(options: {
   wclCredentialRef?:
     { accountId: string; credentialVersion: number } | undefined;
   encryptionKey: Buffer;
+  /** Where a failure the assembly carries on from is logged (#861). */
+  logger?: Pick<StructuredLogger, "warn"> | undefined;
   /** The read's scope, which times the assembly as `assemble` (#687). */
   scope?: MeasurementScope | undefined;
   /**
@@ -1298,6 +1325,7 @@ async function assembleDossier(options: {
       stored: evidence.map((item) => item.cuttingEdges),
       concurrency: options.concurrency,
       signal: options.signal,
+      logger: options.logger,
       ...(options.storedOnly ? { storedOnly: true } : {})
     }),
     options.storedOnly
@@ -1384,7 +1412,17 @@ async function assembleDossier(options: {
             .then((keys) =>
               keys ? new Set(keys.map(canonicalCharacterId)) : undefined
             )
-            .catch(() => undefined)
+            .catch((error: unknown) => {
+              logFailure(
+                options.logger,
+                {
+                  event: "tier_search_state_read_failed",
+                  stage: "with_completed_evidence"
+                },
+                error
+              );
+              return undefined;
+            })
         );
     const latestTierSearches = options.storedOnly
       ? []
@@ -1399,7 +1437,17 @@ async function assembleDossier(options: {
                 new Date(searchedAt.getTime() - TIER_SEARCH_SPACING_MS)
               )
             )
-            .catch(() => [])
+            .catch((error: unknown) => {
+              logFailure(
+                options.logger,
+                {
+                  event: "tier_search_state_read_failed",
+                  stage: "latest_tier_searches"
+                },
+                error
+              );
+              return [];
+            })
         );
     const tierSearches: ReadonlyMap<string, DossierTierSearch> =
       options.storedOnly
@@ -1621,10 +1669,14 @@ export function createApplicantDossierService(options: {
         queue: options.queue,
         ...(scope ? { scope } : {})
       });
-    } catch {
+    } catch (error) {
       // The alias edit stored a durable recollection request. The resume
       // sweep will enqueue it if the immediate dispatch could not finish.
-      options.logger?.info({ event: "historic_alias_enqueue_deferred" });
+      logFailure(
+        options.logger,
+        { event: "historic_alias_enqueue_deferred" },
+        error
+      );
     }
   }
   // A reader's refresh and an operator's rebuild are the same request, except
@@ -1669,6 +1721,7 @@ export function createApplicantDossierService(options: {
       wclCredentials: overrides?.wclCredentials,
       wclCredentialRef: overrides?.wclCredentialRef,
       encryptionKey: options.evidenceJobCredentialEncryptionKey,
+      logger: options.logger,
       scope
     };
   }
@@ -2364,8 +2417,16 @@ export function createApplicantDossierService(options: {
           requestSignal.throwIfAborted();
           if (character.isTournamentProfile === true)
             return { kind: "not_ready" };
-        } catch {
+        } catch (error) {
           signal?.throwIfAborted();
+          logFailure(
+            options.logger,
+            {
+              event: "raider_io_character_failed",
+              ...(isUpstreamFailure(error) ? { reason: error.kind } : {})
+            },
+            error
+          );
           return { kind: "not_ready" };
         }
       }

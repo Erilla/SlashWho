@@ -81,6 +81,17 @@ export function bindThrottleScope(scope: MeasurementScope): void {
 }
 
 /**
+ * The enclosing web request's correlation id, or undefined outside one (a
+ * worker run's unit carries a `runId` instead). Read by `logFailure`, so a
+ * failure a read path swallows can be joined to its `http_request` line
+ * without threading the id through every service call (#861).
+ */
+export function currentCorrelationId(): string | undefined {
+  const unit = slots.getStore()?.unit;
+  return unit && "correlationId" in unit ? unit.correlationId : undefined;
+}
+
+/**
  * Counts a throttle on the enclosing unit's scope and returns that unit, or
  * null when the call ran outside any attributed unit of work.
  */

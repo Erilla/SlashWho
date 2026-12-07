@@ -1,4 +1,5 @@
 import { errorFields } from "./error-fields";
+import { currentCorrelationId } from "./throttle-attribution";
 
 type LogRecord = Record<string, unknown>;
 
@@ -30,12 +31,20 @@ export type StructuredLogger = {
 /**
  * Writes a failure the process carried on from, at `warn`, with the error's
  * `errorFields`. Fields the record already sets come first, so the cause
- * always describes `error`.
+ * always describes `error`. Inside a web request the record also carries the
+ * request's `correlationId`, so it joins to that request's `http_request`
+ * line (#861); a worker run's records are left as they were.
  */
 export function logFailure(
   logger: Pick<StructuredLogger, "warn"> | undefined,
   record: LogRecord,
   error: unknown
 ): void {
-  logger?.warn({ ...record, ...errorFields(error) });
+  if (!logger) return;
+  const correlationId = currentCorrelationId();
+  logger.warn({
+    ...(correlationId === undefined ? {} : { correlationId }),
+    ...record,
+    ...errorFields(error)
+  });
 }

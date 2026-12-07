@@ -122,6 +122,7 @@ export type WebContainerDependencies = Readonly<{
     queue: Pick<DiscoveryQueue, "enqueue">;
     raiderio: Pick<RaiderIoGateway, "getCharacter">;
     config: ApplicationConfig;
+    logger?: Pick<StructuredLogger, "warn">;
   }): SearchService;
   createRaiderIoGateway(options: {
     fetch: typeof globalThis.fetch;
@@ -251,7 +252,8 @@ export async function createWebContainer(
       repositories,
       queue: initializedQueue,
       raiderio,
-      config: config.application
+      config: config.application,
+      logger: webLogger
     });
     const dossiers = dependencies.createApplicantDossierService({
       repositories,

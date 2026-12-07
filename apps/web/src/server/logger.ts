@@ -17,6 +17,10 @@ const allowlist = new Set([
   // counts only (#903).
   "stage",
   "rejoins",
+  // character_groups_merged: how many groups a web edit merged, and their
+  // sizes. Integers only, never a member.
+  "mergedGroups",
+  "groupSizes",
   // Bounded error name and closed code. Messages, bodies, URLs and payloads stay out by
   // construction: any field not named here is dropped before serialization.
   "errorName",
@@ -36,7 +40,6 @@ const allowlist = new Set([
   "raiderIoRankingsFailureSchema",
   "raiderIoRankingsFailureThrottled",
   "raiderIoRankingsFailurePrivate",
-  "raiderIoRankingLogicalKeys",
   "raiderIoRankingPhysicalCalls",
   "raiderIoCharacterMs",
   "raiderIoCharacterCalls",
@@ -95,6 +98,10 @@ const allowlist = new Set([
   "cacheMisses",
   "cacheShared",
   "cacheFailures",
+  // The provider cache each failure came from (#861). Counts; pinned to
+  // `CACHE_FAILURE_FIELDS` by the logger test.
+  "blizzardAchievementsCacheFailures",
+  "raiderIoRankingsCacheFailures",
   "cacheCapacity",
   // Database checkouts that timed out with every client in use (#819). A
   // count; pinned to `DB_POOL_EXHAUSTED_FIELD` by the logger test.
@@ -130,8 +137,11 @@ export const allowedFields: ReadonlySet<string> = allowlist;
 
 export function createWebLogger(destination?: DestinationStream): Logger {
   // No redaction paths: every one named a field outside the allowlist, which
-  // is already dropped before a path could apply.
-  return createAllowlistLogger(allowlist, destination);
+  // is already dropped before a path could apply. A dropped field is named in
+  // `droppedFields`, as the worker's are, so a field missing from the list
+  // shows up instead of vanishing (#864). Names only: every web record is
+  // built from fixed keys, and the value never leaves the formatter.
+  return createAllowlistLogger(allowlist, destination, { reportDropped: true });
 }
 
 export const webLogger =

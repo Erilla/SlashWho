@@ -1,3 +1,7 @@
+import { logFailure, type StructuredLogger } from "@slashwho/application";
+
+import { webLogger } from "./logger";
+
 type ChangeLogEnvironment = Readonly<{
   id: number;
   createdAt: Date;
@@ -37,6 +41,8 @@ type ChangelogLoadOptions = Readonly<{
   fetch?: typeof globalThis.fetch;
   githubToken?: string | undefined;
   maxDeploymentsPerEnvironment?: number;
+  /** Where a failed GitHub read is logged (#861). */
+  logger?: Pick<StructuredLogger, "warn"> | undefined;
 }>;
 
 type GithubDeployment = Readonly<{
@@ -432,12 +438,29 @@ export async function loadDeploymentChangelog(
           "Set SLASHWHO_CHANGELOG_REPOSITORY or GITHUB_REPOSITORY to enable changelog entries."
       };
     }
+    // The page still says only "unavailable"; the log says why, by the
+    // error's class and the response's status class. Never the message: a
+    // fetch error's can carry the request URL.
+    logFailure(
+      options.logger,
+      { event: "deployment_changelog_failed", ...githubStatusClass(error) },
+      error
+    );
     return {
       kind: "unavailable",
       generatedAt: new Date(startedAt),
       reason: "Deployment changelog metadata is unavailable right now."
     };
   }
+}
+
+/** `http_4xx` or `http_5xx` from `fetchJson`'s own message, else nothing. */
+function githubStatusClass(error: unknown): { reason?: string } {
+  const match =
+    error instanceof Error
+      ? /^fetch_failed:([45])\d\d$/.exec(error.message)
+      : null;
+  return match ? { reason: `http_${match[1]}xx` } : {};
 }
 
 type ChangelogCacheOptions = Readonly<{
@@ -480,6 +503,6 @@ export function createChangelogCache(
 }
 
 export const loadCachedDeploymentChangelog = createChangelogCache(
-  () => loadDeploymentChangelog(),
+  () => loadDeploymentChangelog({ logger: webLogger }),
   { ttlMs: 5 * 60_000, unavailableTtlMs: 30_000 }
 );

@@ -27,6 +27,7 @@ import { createApplicantDossierService } from "./applicant-dossier-service";
 import { limitationRecovery } from "./dossier-limitations";
 import { retryDelayMsFor } from "./limitation-retry-policy";
 import { createMeasurementScope } from "./measurement";
+import { attributeThrottlesTo } from "./throttle-attribution";
 import { createSearchService } from "./search-service";
 import { groupReadFromMocks } from "./test-support/group-read-from-mocks";
 
@@ -5499,4 +5500,210 @@ it("keeps a suppressed member out of the bot's stored reads even when the group 
       ? []
       : summary.subjects.map((subject) => subject.key.name)
   ).toEqual([root.name]);
+});
+
+describe("swallowed read-path failures (#861)", () => {
+  // A message carrying what a log must never hold: a BattleTag and a URL.
+  const leaky = () =>
+    Object.assign(
+      new Error("Fakename#1234 https://raider.io/api/v1/characters?x=1"),
+      { name: "UpstreamError", kind: "transient" }
+    );
+  const asRequest = <T>(work: () => Promise<T>) =>
+    attributeThrottlesTo({ correlationId: "corr-861" }, work);
+  function recordingLogger() {
+    return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  }
+  // Times aside: what the reader is shown, unchanged by the logging.
+  const shown = (value: unknown) =>
+    JSON.stringify(value).replace(/"\d{4}-[^"]*Z"/g, '"T"');
+  function expectNoLeak(logger: ReturnType<typeof recordingLogger>) {
+    const written = JSON.stringify([
+      logger.info.mock.calls,
+      logger.warn.mock.calls,
+      logger.error.mock.calls
+    ]);
+    expect(written).not.toContain("Fakename");
+    expect(written).not.toContain("raider.io");
+    expect(written).not.toContain("https:");
+  }
+
+  it("logs each failed tier-search state read and keeps the fallback", async () => {
+    // Break caught: a failed read silently changed the tier-search state
+    // shown on the page, with nothing in the logs to say why.
+    const createdAt = new Date(Date.now() - 60 * 60 * 1_000);
+    const plain = await fixture().dossiers.read(root);
+    if (plain.kind !== "ready") throw new Error("dossier_not_ready");
+    const raidId = plain.dossier.raids[0]!.raidId;
+    const logger = recordingLogger();
+    const quiet = fixture({
+      tierSearches: [{ key: root, raidId, status: "complete", createdAt }]
+    });
+    const { dossiers, repositories } = fixture({
+      logger,
+      tierSearches: [{ key: root, raidId, status: "complete", createdAt }]
+    });
+    Object.assign(quiet.repositories.evidence, {
+      withCompletedEvidence: vi.fn(async () => {
+        throw leaky();
+      })
+    });
+    Object.assign(repositories.evidence, {
+      withCompletedEvidence: vi.fn(async () => {
+        throw leaky();
+      })
+    });
+    const expected = await quiet.dossiers.read(root);
+
+    const result = await asRequest(() => dossiers.read(root));
+
+    expect(shown(result)).toBe(shown(expected));
+    expect(logger.warn).toHaveBeenCalledWith({
+      event: "tier_search_state_read_failed",
+      stage: "with_completed_evidence",
+      correlationId: "corr-861",
+      errorName: "UpstreamError",
+      errorCode: null
+    });
+
+    vi.mocked(repositories.evidence.latestTierSearches).mockRejectedValue(
+      leaky()
+    );
+    await asRequest(() => dossiers.read(root));
+    expect(logger.warn).toHaveBeenCalledWith({
+      event: "tier_search_state_read_failed",
+      stage: "latest_tier_searches",
+      correlationId: "corr-861",
+      errorName: "UpstreamError",
+      errorCode: null
+    });
+    expectNoLeak(logger);
+  });
+
+  it("logs a Blizzard achievements failure and still returns its limitation", async () => {
+    const logger = recordingLogger();
+    const quiet = fixture();
+    const { dossiers, blizzard } = fixture({ logger });
+    vi.mocked(quiet.blizzard.getCompletedAchievements).mockRejectedValue(
+      leaky()
+    );
+    vi.mocked(blizzard.getCompletedAchievements).mockRejectedValue(leaky());
+    const expected = await quiet.dossiers.read(root);
+
+    const result = await asRequest(() => dossiers.read(root));
+
+    expect(shown(result)).toBe(shown(expected));
+    // One line for the read, not one per character: an outage would
+    // otherwise write a line for every character up to the ceiling.
+    const characters = vi.mocked(blizzard.getCompletedAchievements).mock.calls
+      .length;
+    expect(characters).toBeGreaterThan(1);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "blizzard_achievements_failed",
+      reason: "unavailable",
+      count: characters,
+      correlationId: "corr-861",
+      errorName: "UpstreamError",
+      errorCode: null
+    });
+    expectNoLeak(logger);
+  });
+
+  it("does not warn for a Blizzard 404, which is an answer, not a failure", async () => {
+    // Break caught: the achievements cache keeps no failures, so a profile
+    // Blizzard no longer shows would warn on every read of its dossier.
+    const logger = recordingLogger();
+    const { dossiers, blizzard } = fixture({ logger });
+    vi.mocked(blizzard.getCompletedAchievements).mockRejectedValue(
+      Object.assign(new Error("blizzard_not_found"), {
+        name: "UpstreamError",
+        kind: "not_found"
+      })
+    );
+
+    const result = await asRequest(() => dossiers.read(root));
+
+    if (result.kind !== "ready") throw new Error("dossier_not_ready");
+    expect(result.dossier.limitations).toContainEqual(
+      expect.objectContaining({ source: "blizzard" })
+    );
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("logs a failed Raider.IO character check and still answers not_ready", async () => {
+    const logger = recordingLogger();
+    const { dossiers, raiderio } = fixture({
+      logger,
+      storedEvidence: false,
+      activeDiscoveryRun: true
+    });
+    vi.mocked(raiderio.getCharacter).mockRejectedValue(leaky());
+
+    await expect(asRequest(() => dossiers.readInitial(root))).resolves.toEqual({
+      kind: "not_ready"
+    });
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "raider_io_character_failed",
+      reason: "transient",
+      correlationId: "corr-861",
+      errorName: "UpstreamError",
+      errorCode: null
+    });
+    expectNoLeak(logger);
+  });
+
+  it("logs a deferred historic-alias dispatch at warn with its cause", async () => {
+    const logger = recordingLogger();
+    const { dossiers, repositories } = fixture({ logger });
+    vi.mocked(repositories.evidence.reserve).mockRejectedValue(leaky());
+    const alias = { region: "eu", realm: "neptulon", name: "erilla" } as const;
+
+    await expect(
+      asRequest(() => dossiers.addHistoricAlias(root, alt, alias))
+    ).resolves.toBe("added");
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+      event: "historic_alias_enqueue_deferred",
+      correlationId: "corr-861",
+      errorName: "UpstreamError",
+      errorCode: null
+    });
+    expect(logger.info).not.toHaveBeenCalled();
+    expectNoLeak(logger);
+  });
+
+  it("joins the recent-search and sweep failures to their request", async () => {
+    const logger = recordingLogger();
+    const { dossiers, repositories, search } = fixture({ logger });
+    Object.assign(repositories.recentSearches!, {
+      record: vi.fn(async () => {
+        throw leaky();
+      })
+    });
+    Object.assign(search, {
+      scheduleConnectedCharacterSweep: vi.fn(async () => {
+        throw leaky();
+      })
+    });
+
+    await asRequest(async () => {
+      await dossiers.start({
+        characterUrl: "https://raider.io/characters/eu/silvermoon/ryii",
+        headers
+      });
+      await dossiers.read(root);
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+
+    for (const event of [
+      "dossier_search_record_failed",
+      "fingerprint_sweep_schedule_failed"
+    ])
+      expect(logger.warn).toHaveBeenCalledWith({
+        event,
+        correlationId: "corr-861",
+        errorName: "UpstreamError",
+        errorCode: null
+      });
+    expectNoLeak(logger);
+  });
 });
