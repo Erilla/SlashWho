@@ -619,13 +619,16 @@ function buildHandlers(
     ...(discoveryRunNotifier ? { discoveryRunNotifier } : {}),
     enqueueFingerprintAdmission: (runId) =>
       queue.enqueueFingerprintAdmission(runId),
-    enqueueLinkedEvidence: async (key, root) => {
+    enqueueLinkedEvidence: async (key, root, correlationId) => {
       const at = new Date();
       if (await repositories.suppressions.isActive(key, at)) return;
       const reservation = await repositories.evidence.reserve({
         key,
         root,
         origin: "discovery",
+        // The web request that queued this discovery, from its job data:
+        // the worker has no request slot of its own (#866).
+        correlationId,
         at,
         freshnessCutoff: new Date(
           at.getTime() - config.evidenceFreshnessHours * 60 * 60_000
@@ -646,16 +649,18 @@ function buildHandlers(
       const queueJobId = await queue.enqueueCharacterEvidence(run.id, {
         priority: evidenceRunPriority(run.origin ?? "discovery"),
         enqueuedAt: at.toISOString(),
+        ...(correlationId == null ? {} : { correlationId }),
         // Repair another caller's run with its original collection policy.
         mode: run.lightRefresh ? "light" : "full"
       });
       await repositories.evidence.markEnqueued(run.id, queueJobId);
     },
-    enqueueFullEvidence: async (key, root) => {
+    enqueueFullEvidence: async (key, root, correlationId) => {
       const at = new Date();
       await enqueueFingerprintAdmissionEvidence({
         key,
         root,
+        correlationId,
         at,
         freshnessMs: config.evidenceFreshnessHours * 60 * 60_000,
         evidence: repositories.evidence,

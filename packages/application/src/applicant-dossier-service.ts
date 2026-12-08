@@ -9,6 +9,7 @@ import { reportWebRejoins } from "./group-merge-alert";
 import { isUpstreamFailure } from "@slashwho/upstream-http";
 
 import { logFailure, type StructuredLogger } from "./log-levels";
+import { currentCorrelationId } from "./throttle-attribution";
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
   CharacterGroupMerge,
@@ -513,12 +514,16 @@ async function scheduleCharacterEvidence(
   options: GatherEvidenceOptions
 ): Promise<ScheduledEvidence> {
   const store = options.repositories.evidence;
+  // The request reading the dossier, so the run it queues can be joined to
+  // its `http_request` line (#866). Undefined outside a request.
+  const correlationId = currentCorrelationId();
   const request = {
     key: character.key,
     origin: options.origin,
     root: options.root,
     freshnessCutoff: options.freshnessCutoff,
     at: new Date(),
+    correlationId,
     credentials:
       options.wclCredentialRef ??
       (options.wclCredentials
@@ -581,6 +586,7 @@ async function scheduleCharacterEvidence(
       {
         priority: evidenceRunPriority(reservation.run.origin ?? options.origin),
         enqueuedAt: new Date().toISOString(),
+        correlationId,
         ...(light ? { mode: "light" as const } : {})
       }
     );
@@ -602,6 +608,7 @@ async function scheduleCharacterEvidence(
       const jobId = await options.queue.enqueueCharacterEvidence(active.id, {
         priority,
         enqueuedAt: new Date().toISOString(),
+        correlationId,
         mode: active.lightRefresh ? "light" : "full"
       });
       await store.markEnqueued(active.id, jobId);

@@ -9,6 +9,7 @@ import type { CharacterKey } from "@slashwho/domain";
 import { fullEvidencePhasePlan } from "./evidence-phase-ledger";
 import { measuredRepositories } from "./measured-repositories";
 import type { MeasurementScope } from "./measurement";
+import { currentCorrelationId } from "./throttle-attribution";
 import { TIER_SEARCH_SPACING_MS, tierSearchWindow } from "./tier-search";
 
 export type SearchCharacterTierResult =
@@ -69,8 +70,11 @@ export async function searchCharacterTier(options: {
         options.scope
       ).evidence
     : options.repositories.evidence;
+  // The search request, so its run joins to its `http_request` line (#866).
+  const correlationId = currentCorrelationId();
   const reservation = await evidence.reserveTierSearch({
     key: options.key,
+    correlationId,
     root: options.root,
     raidId: options.raidId,
     at: options.at,
@@ -84,6 +88,7 @@ export async function searchCharacterTier(options: {
         reservation.run.id,
         {
           enqueuedAt: options.at.toISOString(),
+          correlationId,
           mode: "full",
           priority: evidenceRunPriority(reservation.run.origin ?? "tier_search")
         }
@@ -105,6 +110,7 @@ export async function searchCharacterTier(options: {
           reservation.run.id,
           {
             enqueuedAt: options.at.toISOString(),
+            correlationId,
             mode: reservation.run.lightRefresh ? "light" : "full",
             priority: Math.max(
               evidenceRunPriority(reservation.run.origin),

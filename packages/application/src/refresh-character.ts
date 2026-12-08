@@ -9,6 +9,7 @@ import type { CharacterKey } from "@slashwho/domain";
 import { measuredRepositories } from "./measured-repositories";
 import { fullEvidencePhasePlan } from "./evidence-phase-ledger";
 import type { MeasurementScope } from "./measurement";
+import { currentCorrelationId } from "./throttle-attribution";
 import { refreshMode, type RefreshMode } from "./refresh-mode";
 import {
   killTiersAreSettled,
@@ -167,9 +168,12 @@ export async function refreshCharacter(options: {
     };
   }
 
+  // The refresh request, so its run joins to its `http_request` line (#866).
+  const correlationId = currentCorrelationId();
   const reservation = await evidence.reserve({
     key: options.key,
     origin: options.origin,
+    correlationId,
     root: options.root,
     freshnessCutoff: options.at,
     at: options.at,
@@ -183,6 +187,7 @@ export async function refreshCharacter(options: {
       {
         priority: evidenceRunPriority(reservation.run.origin ?? options.origin),
         enqueuedAt: options.at.toISOString(),
+        correlationId,
         // The queue knows `full` and `light` only. A rebuild is an ordinary
         // full run over cleared marks -- what it adds is what it no longer
         // skips, not extra work in this run.

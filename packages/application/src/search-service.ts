@@ -33,6 +33,7 @@ import {
   type CallerIdentity
 } from "./auth";
 import type { ApplicationConfig } from "./config";
+import { currentCorrelationId } from "./throttle-attribution";
 import { logFailure, type StructuredLogger } from "./log-levels";
 import { measuredRepositories } from "./measured-repositories";
 import type { MeasurementScope } from "./measurement";
@@ -418,6 +419,9 @@ export function createSearchService(options: {
         });
       }
 
+      // An id the caller passes wins; the slot holds the same request's id
+      // for callers that do not pass one (#866).
+      const correlationId = input.correlationId ?? currentCorrelationId();
       const reservation = await repositories.searchReservations.reserve({
         key,
         callerClass: caller.callerClass,
@@ -425,6 +429,7 @@ export function createSearchService(options: {
         limit: searchPolicy.limit,
         expiresAt: searchPolicy.expiresAt,
         at: searchPolicy.at,
+        correlationId,
         freshnessCutoff: new Date(
           searchPolicy.at.getTime() -
             options.config.FRESHNESS_HOURS * 60 * 60 * 1_000
@@ -485,7 +490,7 @@ export function createSearchService(options: {
         queueJobId = await options.queue.enqueue({
           runId: reservation.run.id,
           key,
-          correlationId: input.correlationId,
+          correlationId,
           enqueuedAt: now().toISOString()
         });
       } catch (error) {
@@ -640,6 +645,8 @@ export function createSearchService(options: {
         )
       )
         return;
+      // The dossier visit that found the sweep due, if it ran in a request.
+      const correlationId = currentCorrelationId();
       const reservation = await repositories.searchReservations.reserve({
         key,
         callerClass: "anonymous",
@@ -652,12 +659,14 @@ export function createSearchService(options: {
         sweepDue: {
           cadenceCutoff,
           maxFailures: MAX_CONTINUATION_NON_PROGRESS_CYCLES
-        }
+        },
+        correlationId
       });
       if (reservation.kind !== "reserved") return;
       const queueJobId = await options.queue.enqueue({
         runId: reservation.run.id,
         key: reservation.run.rootKey,
+        correlationId,
         enqueuedAt: at.toISOString()
       });
       await repositories.searchReservations.markEnqueued(
