@@ -259,49 +259,114 @@ async function readWorkerHealthProbe(
   return { lastSuccessfulRunAgeMs, queueDepth };
 }
 
-export type QueueDepth = { depth: number; oldestWaitMs: number | null };
+export type QueueDepth = {
+  /** Everything not yet active: `ready + deferred`. */
+  depth: number;
+  /** From the oldest waiting job's enqueue, deferred jobs included. */
+  oldestWaitMs: number | null;
+  /** Waiting and runnable now: `start_after` has passed. */
+  ready: number;
+  /** Waiting for a future `start_after`, such as a points-budget retry. */
+  deferred: number;
+  /** Running now. */
+  active: number;
+  /** From the oldest ready job's `start_after`, when it became runnable. */
+  oldestReadyWaitMs: number | null;
+};
+
+const idleQueueDepth: QueueDepth = {
+  depth: 0,
+  oldestWaitMs: null,
+  ready: 0,
+  deferred: 0,
+  active: 0,
+  oldestReadyWaitMs: null
+};
 
 // Counts only, never a payload or singleton key: a job's data carries a
 // character key, and this record exists to be kept and read over time.
-// "Waiting" matches the probe's depth (anything not yet active), and the age
-// runs from enqueue, so a retried job keeps its original age.
+// `depth` and `oldestWaitMs` keep their #509 meaning (anything not yet
+// active, aged from enqueue) so existing dashboards still read. The split
+// (#876) separates runnable backlog from deliberate deferral, such as a
+// points refusal's future `start_after`, and says whether a slot is busy.
+// It reads pgboss.job rather than pgboss.queue's counters, which only a
+// supervising instance refreshes on its monitor interval.
 export async function readQueueDepths(
   pool: RuntimePool
 ): Promise<Record<string, QueueDepth>> {
   const result = await pool.query(
     `SELECT
        name,
-       COUNT(*) AS depth,
-       GREATEST(
-         0,
-         EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(created_on))) * 1000
-       ) AS oldest_wait_ms
+       COUNT(*) FILTER (WHERE state < 'active') AS depth,
+       EXTRACT(EPOCH FROM (
+         CURRENT_TIMESTAMP - MIN(created_on) FILTER (WHERE state < 'active')
+       )) * 1000 AS oldest_wait_ms,
+       COUNT(*) FILTER (
+         WHERE state < 'active' AND start_after <= CURRENT_TIMESTAMP
+       ) AS ready,
+       COUNT(*) FILTER (
+         WHERE state < 'active' AND start_after > CURRENT_TIMESTAMP
+       ) AS deferred,
+       COUNT(*) FILTER (WHERE state = 'active') AS active,
+       EXTRACT(EPOCH FROM (
+         CURRENT_TIMESTAMP - MIN(start_after) FILTER (
+           WHERE state < 'active' AND start_after <= CURRENT_TIMESTAMP
+         )
+       )) * 1000 AS oldest_ready_wait_ms
      FROM pgboss.job
      WHERE name = ANY($1::text[])
-       AND state < 'active'
+       AND state <= 'active'
      GROUP BY name`,
     [workerQueueNames]
   );
   const queues: Record<string, QueueDepth> = Object.fromEntries(
-    workerQueueNames.map((name) => [name, { depth: 0, oldestWaitMs: null }])
+    workerQueueNames.map((name) => [name, { ...idleQueueDepth }])
   );
   for (const row of result.rows) {
     const name = row?.name;
-    const depth = Number(row?.depth);
-    const oldestWaitMs = Math.round(Number(row?.oldest_wait_ms));
+    const counts = {
+      depth: Number(row?.depth),
+      ready: Number(row?.ready),
+      deferred: Number(row?.deferred),
+      active: Number(row?.active)
+    };
+    const oldestWaitMs = optionalAge(row?.oldest_wait_ms);
+    const oldestReadyWaitMs = optionalAge(row?.oldest_ready_wait_ms);
     if (
       typeof name !== "string" ||
       !(name in queues) ||
-      !Number.isInteger(depth) ||
-      depth < 0 ||
-      !Number.isFinite(oldestWaitMs) ||
-      oldestWaitMs < 0
+      Object.values(counts).some(
+        (count) => !Number.isInteger(count) || count < 0
+      ) ||
+      counts.depth !== counts.ready + counts.deferred ||
+      oldestWaitMs === undefined ||
+      oldestReadyWaitMs === undefined ||
+      (oldestWaitMs === null) !== (counts.depth === 0) ||
+      (oldestReadyWaitMs === null) !== (counts.ready === 0)
     ) {
       throw new Error("worker_queue_depth_invalid");
     }
-    queues[name] = { depth, oldestWaitMs };
+    queues[name] = {
+      depth: counts.depth,
+      oldestWaitMs,
+      ready: counts.ready,
+      deferred: counts.deferred,
+      active: counts.active,
+      oldestReadyWaitMs
+    };
   }
   return queues;
+}
+
+/**
+ * A rounded age, null when the aggregate had no rows and undefined when it
+ * is not a number. Clamped here rather than with SQL GREATEST, which would
+ * turn an absent age into 0; a small negative is clock skew, not an error.
+ */
+function optionalAge(value: unknown): number | null | undefined {
+  if (value === null || value === undefined) return null;
+  const age = Number(value);
+  return Number.isFinite(age) ? Math.max(0, Math.round(age)) : undefined;
 }
 
 /**
