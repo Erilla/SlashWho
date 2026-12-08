@@ -2273,7 +2273,11 @@ describe("worker runtime", () => {
         {
           name: "collect-character-evidence",
           depth: "3",
-          oldest_wait_ms: "90500.4"
+          oldest_wait_ms: "90500.4",
+          ready: "1",
+          deferred: "2",
+          active: "1",
+          oldest_ready_wait_ms: "12000.6"
         }
       ]
     });
@@ -2286,6 +2290,14 @@ describe("worker runtime", () => {
 
     await fakes.evidenceResumeHandler?.();
 
+    const idleQueue = {
+      depth: 0,
+      oldestWaitMs: null,
+      ready: 0,
+      deferred: 0,
+      active: 0,
+      oldestReadyWaitMs: null
+    };
     expect(fakes.queueDepthQueries).toEqual([
       [
         [
@@ -2298,9 +2310,16 @@ describe("worker runtime", () => {
     expect(logger.info).toHaveBeenCalledWith({
       event: "queue_depth",
       queues: {
-        "discover-character": { depth: 0, oldestWaitMs: null },
-        "fingerprint-admission": { depth: 0, oldestWaitMs: null },
-        "collect-character-evidence": { depth: 3, oldestWaitMs: 90500 }
+        "discover-character": idleQueue,
+        "fingerprint-admission": idleQueue,
+        "collect-character-evidence": {
+          depth: 3,
+          oldestWaitMs: 90500,
+          ready: 1,
+          deferred: 2,
+          active: 1,
+          oldestReadyWaitMs: 12001
+        }
       }
     });
     await runtime.stop();
