@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createMeasurementScope } from "./measurement";
 import { refreshCharacter } from "./refresh-character";
+import { attributeThrottlesTo } from "./throttle-attribution";
 
 const key = { region: "eu" as const, realm: "silvermoon", name: "ryii" };
 const at = new Date("2026-09-16T12:00:00.000Z");
@@ -514,5 +515,34 @@ describe("refreshCharacter", () => {
     expect(h.reserve).toHaveBeenCalledWith(
       expect.objectContaining({ origin: "rebuild" })
     );
+  });
+});
+
+describe("refreshCharacter correlation id (#866)", () => {
+  const requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+  it("records the request's id on the run it reserves and the job it queues", async () => {
+    const h = harness(null);
+
+    await attributeThrottlesTo({ correlationId: requestId }, h.run);
+
+    expect(h.reserve).toHaveBeenCalledWith(
+      expect.objectContaining({ correlationId: requestId })
+    );
+    expect(h.enqueueCharacterEvidence).toHaveBeenCalledWith(
+      "run-1",
+      expect.objectContaining({ correlationId: requestId })
+    );
+  });
+
+  it("passes no id outside a request", async () => {
+    const h = harness(null);
+
+    await attributeThrottlesTo({ runId: "run-0" }, h.run);
+
+    expect(h.reserve.mock.calls[0]![0].correlationId).toBeUndefined();
+    expect(
+      h.enqueueCharacterEvidence.mock.calls[0]![1].correlationId
+    ).toBeUndefined();
   });
 });

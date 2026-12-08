@@ -1028,8 +1028,8 @@ describe("discovery job handler", () => {
       await handler.execute(run.id, delivery());
 
       expect(enqueueLinkedEvidence.mock.calls).toEqual([
-        [secondKey, rootKey],
-        [thirdKey, rootKey]
+        [secondKey, rootKey, null],
+        [thirdKey, rootKey, null]
       ]);
       if (mode !== "deferred") {
         await expect(
@@ -1062,7 +1062,7 @@ describe("discovery job handler", () => {
     });
     expect(publish).not.toHaveBeenCalled();
     await handler.execute(run.id, { ...delivery(), attempt: 2 });
-    expect(enqueueLinkedEvidence).toHaveBeenCalledWith(thirdKey, rootKey);
+    expect(enqueueLinkedEvidence).toHaveBeenCalledWith(thirdKey, rootKey, null);
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
@@ -1085,7 +1085,9 @@ describe("discovery job handler", () => {
       run.id,
       delivery()
     );
-    expect(enqueueLinkedEvidence.mock.calls).toEqual([[secondKey, rootKey]]);
+    expect(enqueueLinkedEvidence.mock.calls).toEqual([
+      [secondKey, rootKey, null]
+    ]);
   });
 
   it.each(["claimed", "profile_guess"] as const)(
@@ -1219,7 +1221,25 @@ describe("discovery job handler", () => {
 
     expect(enqueueFullEvidence).toHaveBeenCalledTimes(1);
     // The match's run names the root whose discovery admitted it.
-    expect(enqueueFullEvidence).toHaveBeenCalledWith(match, rootKey);
+    expect(enqueueFullEvidence).toHaveBeenCalledWith(match, rootKey, null);
+  });
+
+  it("hands the job's correlation id to the evidence it queues (#866)", async () => {
+    // The worker has no request slot: a web-started discovery's id reaches
+    // the evidence runs it queues only through the job data.
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const enqueueLinkedEvidence = vi.fn(async () => {});
+    const requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    await handlerFor(repositories, new MutableGateway(), {
+      enqueueLinkedEvidence
+    }).execute(run.id, { ...delivery(), correlationId: requestId });
+
+    expect(enqueueLinkedEvidence.mock.calls).toEqual([
+      [secondKey, rootKey, requestId],
+      [thirdKey, rootKey, requestId]
+    ]);
   });
 
   it("queues full evidence before publishing a newly admitted fingerprint match", async () => {

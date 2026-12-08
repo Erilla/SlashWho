@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { fullEvidencePhasePlan } from "./evidence-phase-ledger";
 import { searchCharacterTier } from "./search-character-tier";
+import { attributeThrottlesTo } from "./throttle-attribution";
 import { TIER_SEARCH_SPACING_MS } from "./tier-search";
 
 const key = { region: "eu" as const, realm: "silvermoon", name: "ryun" };
@@ -147,4 +148,40 @@ it("repairs a joined undispatched light run without changing its collection poli
     expect.objectContaining({ priority: 20, mode: "light" })
   );
   expect(test.markEnqueued).toHaveBeenCalledWith("repair", "job-1");
+});
+
+describe("tier search correlation id (#866)", () => {
+  const requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+  it("records the request's id on the search it reserves and queues", async () => {
+    const test = harness({ kind: "reserved", run: tierRun() });
+
+    await attributeThrottlesTo({ correlationId: requestId }, () =>
+      test.search()
+    );
+
+    expect(test.reserveTierSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ correlationId: requestId })
+    );
+    expect(test.enqueueCharacterEvidence).toHaveBeenCalledWith(
+      "run-1",
+      expect.objectContaining({ correlationId: requestId })
+    );
+  });
+
+  it("carries the request's id on the job that repairs a joined run", async () => {
+    const test = harness({
+      kind: "active",
+      run: tierRun({ id: "repair", origin: "refresh", queueJobId: null })
+    });
+
+    await attributeThrottlesTo({ correlationId: requestId }, () =>
+      test.search()
+    );
+
+    expect(test.enqueueCharacterEvidence).toHaveBeenCalledWith(
+      "repair",
+      expect.objectContaining({ correlationId: requestId })
+    );
+  });
 });

@@ -1,5 +1,6 @@
 import { isFresh, isSweepDue, type CharacterKey } from "@slashwho/domain";
 import type { Pool } from "pg";
+import { runCorrelationId } from "./correlation-id";
 import { type RunRow, mapRun } from "./mappers";
 import type { Repositories, DiscoveryRun } from "./repositories";
 import { one, withTransaction } from "./sql";
@@ -200,14 +201,16 @@ export function createDiscoveryRunRepositories(
 
           const runResult = await client.query<RunRow>(
             `INSERT INTO discovery_runs
-              (root_region, root_realm_slug, root_normalized_name, caller_class)
-             VALUES ($1, $2, $3, $4)
+              (root_region, root_realm_slug, root_normalized_name, caller_class,
+               correlation_id)
+             VALUES ($1, $2, $3, $4, $5)
              RETURNING *`,
             [
               input.key.region,
               input.key.realm,
               input.key.name,
-              input.callerClass
+              input.callerClass,
+              runCorrelationId(input.correlationId)
             ]
           );
           const run = mapRun(one(runResult));

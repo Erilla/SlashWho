@@ -220,13 +220,20 @@ export type DiscoveryJobHandlerOptions = {
   /** Starts missing/stale evidence for Raider.IO links before fingerprint admission or publication. */
   enqueueLinkedEvidence?: (
     key: CharacterKey,
-    root: CharacterKey
+    root: CharacterKey,
+    /**
+     * The discovery job's request correlation id, recorded on the evidence
+     * run it creates (#866). Null for a job no web request queued.
+     */
+    correlationId?: string | null
   ) => Promise<unknown>;
   /** Queues full WCL collection before a newly admitted fingerprint match is published. */
   enqueueFullEvidence?: (
     key: CharacterKey,
     /** The root of the discovery run that admitted the match. */
-    root: CharacterKey
+    root: CharacterKey,
+    /** See `enqueueLinkedEvidence`. */
+    correlationId?: string | null
   ) => Promise<unknown>;
   requestCap: number;
   now?: () => Date;
@@ -837,7 +844,11 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
               canonicalCharacterId(character.key) !==
               canonicalCharacterId(run.rootKey)
             ) {
-              await options.enqueueLinkedEvidence?.(character.key, run.rootKey);
+              await options.enqueueLinkedEvidence?.(
+                character.key,
+                run.rootKey,
+                context.correlationId ?? null
+              );
             }
           }
           let fingerprintFailure:
@@ -1104,7 +1115,8 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                   for (const character of newlyAdmittedFingerprintMatches) {
                     await options.enqueueFullEvidence?.(
                       character.key,
-                      run.rootKey
+                      run.rootKey,
+                      context.correlationId ?? null
                     );
                   }
 

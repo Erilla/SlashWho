@@ -1,6 +1,7 @@
 import type { CharacterKey } from "@slashwho/domain";
 import type { Pool, PoolClient } from "pg";
 import { createRosterProfileResolutionRepository } from "../roster-profile-resolutions";
+import { runCorrelationId } from "../correlation-id";
 import { lockCharacterEvidence } from "../locks";
 import {
   type EvidenceRunRow,
@@ -142,7 +143,8 @@ export function createEvidenceRepositories(
       root,
       credentials,
       phasePlan,
-      lightRefresh
+      lightRefresh,
+      correlationId
     } = input;
 
     if (Number.isNaN(freshnessCutoff.valueOf()) || Number.isNaN(at.valueOf())) {
@@ -282,10 +284,11 @@ export function createEvidenceRepositories(
               (region, realm_slug, normalized_name, mode, tier_search_raid_id,
                wcl_client_id_encrypted, wcl_client_secret_encrypted, account_credential_owner_id, account_credential_version,
                light_refresh, origin,
-               root_region, root_realm_slug, root_normalized_name)
+               root_region, root_realm_slug, root_normalized_name,
+               correlation_id)
              VALUES ($1, $2, $3,
                      CASE WHEN $4::text IS NULL THEN 'full' ELSE 'tier_search' END,
-                     $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                     $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
              RETURNING ${evidenceRunColumns()}`,
         [
           key.region,
@@ -311,7 +314,8 @@ export function createEvidenceRepositories(
           origin,
           root?.region ?? null,
           root?.realm ?? null,
-          root?.name ?? null
+          root?.name ?? null,
+          runCorrelationId(correlationId)
         ]
       );
       const reservedRun = mapEvidenceRun(one(inserted));
@@ -540,7 +544,8 @@ export function createEvidenceRepositories(
         at,
         searchedSince,
         phasePlan,
-        credentials
+        credentials,
+        correlationId
       }) {
         if (
           Number.isNaN(at.valueOf()) ||
@@ -600,8 +605,8 @@ export function createEvidenceRepositories(
           const inserted = await client.query<EvidenceRunRow>(
             `INSERT INTO character_evidence_runs
                (region, realm_slug, normalized_name, mode, tier_search_raid_id, created_at, account_credential_owner_id, account_credential_version, origin,
-                root_region, root_realm_slug, root_normalized_name)
-             VALUES ($1, $2, $3, 'tier_search', $4, $5, $6, $7, 'tier_search', $8, $9, $10)
+                root_region, root_realm_slug, root_normalized_name, correlation_id)
+             VALUES ($1, $2, $3, 'tier_search', $4, $5, $6, $7, 'tier_search', $8, $9, $10, $11)
              RETURNING ${columns}`,
             [
               key.region,
@@ -613,7 +618,8 @@ export function createEvidenceRepositories(
               credentials?.credentialVersion ?? null,
               root?.region ?? null,
               root?.realm ?? null,
-              root?.name ?? null
+              root?.name ?? null,
+              runCorrelationId(correlationId)
             ]
           );
           const run = mapEvidenceRun(one(inserted));

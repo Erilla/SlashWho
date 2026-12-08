@@ -10,6 +10,8 @@ import {
 export async function enqueueFingerprintAdmissionEvidence(input: {
   key: CharacterKey;
   root: CharacterKey;
+  /** The discovery job's request correlation id, if a request queued it (#866). */
+  correlationId?: string | null | undefined;
   at: Date;
   freshnessMs: number;
   evidence: Pick<EvidenceRepository, "reserve" | "markEnqueued">;
@@ -19,11 +21,14 @@ export async function enqueueFingerprintAdmissionEvidence(input: {
   >;
 }): Promise<void> {
   const { key, root, at, freshnessMs, evidence, queue } = input;
+  const correlationId = input.correlationId ?? null;
+  const jobCorrelation = correlationId === null ? {} : { correlationId };
   const reserve = (freshnessCutoff: Date) =>
     evidence.reserve({
       key,
       origin: "fingerprint_admission",
       root,
+      correlationId,
       freshnessCutoff,
       at,
       phasePlan: fullEvidencePhasePlan()
@@ -57,6 +62,7 @@ export async function enqueueFingerprintAdmissionEvidence(input: {
           evidenceRunPriority("fingerprint_admission")
         ),
         enqueuedAt: at.toISOString(),
+        ...jobCorrelation,
         mode: active.lightRefresh ? "light" : "full"
       });
       await evidence.markEnqueued(active.id, jobId);
@@ -66,6 +72,7 @@ export async function enqueueFingerprintAdmissionEvidence(input: {
 
   const queueJobId = await queue.enqueueCharacterEvidence(reservation.run.id, {
     enqueuedAt: at.toISOString(),
+    ...jobCorrelation,
     mode: "full",
     priority: evidenceRunPriority(
       reservation.run.origin ?? "fingerprint_admission"

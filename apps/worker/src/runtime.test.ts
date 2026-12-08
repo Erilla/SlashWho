@@ -1766,6 +1766,56 @@ describe("worker runtime", () => {
     await runtime.stop();
   });
 
+  it("records a web-started discovery's correlation id on the evidence runs it queues (#866)", async () => {
+    const fakes = runtimeFakes();
+    let handlerOptions: DiscoveryJobHandlerOptions | undefined;
+    fakes.dependencies.createHandler = (options) => {
+      handlerOptions = options;
+      return fakes.handler;
+    };
+    fakes.evidenceReserve
+      .mockResolvedValueOnce({ kind: "reserved", run: { id: "linked-run" } })
+      .mockResolvedValueOnce({ kind: "reserved", run: { id: "full-run" } })
+      .mockResolvedValueOnce({ kind: "reserved", run: { id: "plain-run" } });
+    const runtime = await createWorkerRuntime(config, fakes.dependencies);
+    try {
+      const root = { region: "eu", realm: "draenor", name: "ryii" } as const;
+      const requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
+      await handlerOptions!.enqueueLinkedEvidence!(
+        { ...root, name: "skywarlock" },
+        root,
+        requestId
+      );
+      await handlerOptions!.enqueueFullEvidence!(
+        { ...root, name: "mistakinus" },
+        root,
+        requestId
+      );
+      // A discovery no request queued (a scheduled sweep) records none.
+      await handlerOptions!.enqueueFullEvidence!(
+        { ...root, name: "plain" },
+        root,
+        null
+      );
+
+      expect(
+        fakes.evidenceReserve.mock.calls.map(([input]) => input.correlationId)
+      ).toEqual([requestId, requestId, null]);
+      expect(
+        fakes.evidenceEnqueues.map(({ runId, meta }) => ({
+          runId,
+          correlationId: (meta as { correlationId?: string }).correlationId
+        }))
+      ).toEqual([
+        { runId: "linked-run", correlationId: requestId },
+        { runId: "full-run", correlationId: requestId },
+        { runId: "plain-run", correlationId: undefined }
+      ]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
   it("wires Raider.IO linked evidence with the ordinary freshness cutoff and discovery origin", async () => {
     const fakes = runtimeFakes();
     let handlerOptions: DiscoveryJobHandlerOptions | undefined;

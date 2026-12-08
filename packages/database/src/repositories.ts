@@ -1226,6 +1226,12 @@ export interface EvidenceRepository {
           }
         | null
         | undefined;
+      /**
+       * The web request that asked for this run (#866), recorded like
+       * `origin`: on a run this call creates, never on one it joins. Null or
+       * absent outside a request; a value that is not a uuid is written as null.
+       */
+      correlationId?: string | null | undefined;
     },
     measureReadStep?: EvidenceReadStepMeasurement
   ): Promise<EvidenceReservationResult>;
@@ -1266,6 +1272,8 @@ export interface EvidenceRepository {
     searchedSince: Date;
     phasePlan?: readonly string[];
     credentials?: { accountId: string; credentialVersion: number } | undefined;
+    /** See `reserve`. */
+    correlationId?: string | null | undefined;
   }): Promise<TierSearchReservationResult>;
   find(id: string): Promise<CharacterEvidenceRun | null>;
   claim(id: string, attempt: number): Promise<CharacterEvidenceRun | null>;
@@ -1759,6 +1767,11 @@ export interface SearchReservationRepository {
     freshnessCutoff: Date;
     ignoreFreshness?: boolean;
     sweepDue?: { cadenceCutoff: Date; maxFailures: number };
+    /**
+     * The web request that asked for this run (#866), written only on a run
+     * this call creates. A value that is not a uuid is written as null.
+     */
+    correlationId?: string | null | undefined;
   }): Promise<SearchReservationResult>;
   checkAllowance?(input: {
     callerBucketHash: string;
