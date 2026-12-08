@@ -69,7 +69,7 @@ describe("run correlation id", () => {
       correlation_id: string | null;
     }>(
       `SELECT origin, correlation_id FROM character_evidence_runs
-        ORDER BY created_at, id`
+        ORDER BY origin, id`
     );
     return result.rows;
   }
@@ -116,8 +116,8 @@ describe("run correlation id", () => {
       });
 
       await expect(evidenceCorrelation()).resolves.toEqual([
-        { origin: "resume_sweep", correlation_id: null },
-        { origin: "refresh", correlation_id: null }
+        { origin: "refresh", correlation_id: null },
+        { origin: "resume_sweep", correlation_id: null }
       ]);
     });
 
@@ -209,7 +209,12 @@ describe("run correlation id", () => {
       dossiers = createApplicantDossierService({
         repositories,
         config,
-        search,
+        // A read fires the cadence-gated fingerprint sweep without awaiting
+        // it; left running, it deadlocks the next test's TRUNCATE.
+        search: {
+          create: (...args) => search.create(...args),
+          scheduleConnectedCharacterSweep: async () => undefined
+        },
         queue: {
           async enqueueCharacterEvidence(runId, meta) {
             jobs.push({
