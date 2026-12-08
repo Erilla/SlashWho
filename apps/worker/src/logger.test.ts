@@ -179,6 +179,36 @@ describe("worker logger", () => {
     expect(serialized).not.toContain(marker);
   });
 
+  it("keeps every queue_depth count, nested under queues, whole (#876)", () => {
+    // Break caught: the allowlist filters top-level names only, so the split
+    // counts survive because `queues` is kept whole; a change that started
+    // filtering nested names would drop them without a droppedFields entry.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => lines.push(line)
+    });
+    const evidence = {
+      depth: 3,
+      oldestWaitMs: 90500,
+      ready: 1,
+      deferred: 2,
+      active: 1,
+      oldestReadyWaitMs: 12001
+    };
+
+    logger.info({
+      event: "queue_depth",
+      queues: { "collect-character-evidence": evidence }
+    });
+
+    expect(JSON.parse(lines[0]!)).toEqual({
+      level: 30,
+      time: expect.any(Number),
+      event: "queue_depth",
+      queues: { "collect-character-evidence": evidence }
+    });
+  });
+
   it("censors a credential nested inside a field the allowlist keeps", () => {
     // Break caught: `queues` is kept whole, so a secret that reached it would
     // print unless the backstop still ran over kept fields.

@@ -356,9 +356,88 @@ describe("durable discovery queue", () => {
     expect(queues[queueName]?.oldestWaitMs).toBeLessThan(120_000);
     expect(queues[characterEvidenceQueueName]).toEqual({
       depth: 0,
-      oldestWaitMs: null
+      oldestWaitMs: null,
+      ready: 0,
+      deferred: 0,
+      active: 0,
+      oldestReadyWaitMs: null
     });
     expect(JSON.stringify(queues)).not.toContain(key.name);
+  });
+
+  it("splits the waiting depth into ready, deferred and active jobs (#876)", async () => {
+    // Break caught: a job deferred by a points refusal (start_after in the
+    // future) counted as runnable backlog, its wait ran from enqueue, and
+    // nothing said whether the single evidence slot was busy.
+    const boss = new PgBoss(connectionString);
+    cleanup.push(() => boss.stop({ graceful: false, timeout: 1_000 }));
+    await boss.start();
+    await boss.createQueue(characterEvidenceQueueName);
+    const ids: Record<string, string> = {};
+    for (const job of ["ready", "deferred", "active"]) {
+      const id = await boss.send(
+        characterEvidenceQueueName,
+        { runId: job, key },
+        { singletonKey: `singleton-${job}` }
+      );
+      ids[job] = id!;
+    }
+    // Enqueued two hours ago, runnable for 45 s: the ready wait counts from
+    // start_after, not from enqueue.
+    await applicationPool.query(
+      `UPDATE pgboss.job
+       SET created_on = now() - interval '2 hours',
+           start_after = now() - interval '45 seconds'
+       WHERE id = $1`,
+      [ids.ready]
+    );
+    // Older still, but retried an hour ahead the way a points refusal defers
+    // it: waiting, yet neither ready nor the oldest ready wait.
+    await applicationPool.query(
+      `UPDATE pgboss.job
+       SET state = 'retry',
+           created_on = now() - interval '3 hours',
+           start_after = now() + interval '1 hour'
+       WHERE id = $1`,
+      [ids.deferred]
+    );
+    await applicationPool.query(
+      "UPDATE pgboss.job SET state = 'active', started_on = now() WHERE id = $1",
+      [ids.active]
+    );
+
+    const queues = await readQueueDepths(applicationPool);
+    const evidence = queues[characterEvidenceQueueName]!;
+
+    expect(evidence).toMatchObject({
+      depth: 2,
+      ready: 1,
+      deferred: 1,
+      active: 1
+    });
+    expect(evidence.oldestWaitMs).toBeGreaterThanOrEqual(3 * 3_600_000);
+    expect(evidence.oldestReadyWaitMs).toBeGreaterThanOrEqual(45_000);
+    expect(evidence.oldestReadyWaitMs).toBeLessThan(120_000);
+
+    // Only the active job left: the slot is busy, nothing waits, and both
+    // ages are absent rather than 0 (SQL GREATEST would have made them 0).
+    await applicationPool.query(
+      "DELETE FROM pgboss.job WHERE id = ANY($1::uuid[])",
+      [[ids.ready, ids.deferred]]
+    );
+    expect(
+      (await readQueueDepths(applicationPool))[characterEvidenceQueueName]
+    ).toEqual({
+      depth: 0,
+      oldestWaitMs: null,
+      ready: 0,
+      deferred: 0,
+      active: 1,
+      oldestReadyWaitMs: null
+    });
+    const serialized = JSON.stringify(queues);
+    expect(serialized).not.toContain(key.name);
+    expect(serialized).not.toContain("singleton-");
   });
 
   it("delivers one job once across two concurrent worker processes", async () => {
