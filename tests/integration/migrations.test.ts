@@ -194,7 +194,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-46).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-47).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -241,7 +241,8 @@ describe("database migrations", () => {
       { idx: 74, tag: "0075_bot_dossier_connections" },
       { idx: 75, tag: "0076_evidence_run_points_reset" },
       { idx: 76, tag: "0077_character_groups_phase_3" },
-      { idx: 77, tag: "0078_applicant_parser_recovery" }
+      { idx: 77, tag: "0078_applicant_parser_recovery" },
+      { idx: 78, tag: "0079_run_correlation_id" }
     ]);
   });
 

@@ -116,7 +116,10 @@ export const discoveryRuns = pgTable(
     snapshotId: uuid("snapshot_id").references((): AnyPgColumn => snapshots.id),
     // Guild reads the latest discovery lost to an upstream failure after its
     // one retry. Operational only; logs rotate, so the row keeps it.
-    guildReadsDropped: integer("guild_reads_dropped").default(0).notNull()
+    guildReadsDropped: integer("guild_reads_dropped").default(0).notNull(),
+    // The web request that reserved this run (#866): its `x-request-id`, a
+    // random id with no identity in it. Null outside a request.
+    correlationId: uuid("correlation_id")
   },
   (table) => [
     uniqueIndex("discovery_runs_one_active_root_idx")
@@ -1183,6 +1186,9 @@ export const characterEvidenceRuns = pgTable(
     rootRegion: text("root_region"),
     rootRealmSlug: text("root_realm_slug"),
     rootNormalizedName: text("root_normalized_name"),
+    // The web request that reserved this run (#866), recorded like `origin`
+    // on the run a call creates. A worker-scheduled run has none.
+    correlationId: uuid("correlation_id"),
     /** The Journal raid id a `tier_search` run searches; null otherwise. */
     tierSearchRaidId: text("tier_search_raid_id"),
     // What the published snapshot vouches for. `full` is an ordinary
