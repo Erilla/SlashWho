@@ -59,9 +59,15 @@ const dossiers = {
     lastReadScope = scope;
     return read;
   },
-  async readInitial(_key: unknown, _signal: unknown, overrides: unknown) {
+  async readInitial(
+    _key: unknown,
+    _signal: unknown,
+    overrides: unknown,
+    scope: MeasurementScope
+  ) {
     readInitialCalls += 1;
     void overrides;
+    lastReadScope = scope;
     return readInitial;
   },
   async readEvidenceRunProgress(ids: string[]) {
@@ -317,6 +323,54 @@ describe("GET /api/dossiers/:region/:realm/:name", () => {
       respondCalls: 2,
       respondMs: expect.any(Number)
     });
+  });
+
+  it("labels each read with the kind the server chose (#863)", async () => {
+    // Break caught: an initial read and a one-character full read logged the
+    // same fields with `count` 1, so their latencies could not be separated.
+    for (const [query, readKind] of [
+      ["?scope=initial", "initial"],
+      ["", "full"],
+      ["?scope=expanded", "full"]
+    ] as const) {
+      await GET(
+        new Request(
+          `https://slashwho.example/api/dossiers/eu/silvermoon/ryii${query}`,
+          { headers: { "x-real-ip": "203.0.113.8" } }
+        ),
+        characterContext
+      );
+      expect(lastReadScope?.totals()).toMatchObject({ readKind });
+    }
+  });
+
+  it("labels a read with its trigger only when the header names a known one (#863)", async () => {
+    // The header is the client's word, so anything but an exact member of the
+    // closed set is dropped rather than logged raw.
+    const triggerOf = async (value: string | undefined) => {
+      const headers: Record<string, string> = { "x-real-ip": "203.0.113.8" };
+      if (value !== undefined) headers["x-dossier-read"] = value;
+      const response = await GET(
+        new Request(
+          "https://slashwho.example/api/dossiers/eu/silvermoon/ryii",
+          {
+            headers
+          }
+        ),
+        characterContext
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      return lastReadScope?.totals().readTrigger;
+    };
+
+    expect(await triggerOf("poll")).toBe("poll");
+    expect(await triggerOf("tier-search")).toBe("tier-search");
+    expect(await triggerOf(undefined)).toBeUndefined();
+    expect(await triggerOf("Poll")).toBeUndefined();
+    expect(await triggerOf("poll, refresh")).toBeUndefined();
+    expect(await triggerOf("eu/silvermoon/ryii")).toBeUndefined();
+    expect(await triggerOf("poll".repeat(2_000))).toBeUndefined();
   });
 
   it("rejects rate-limited reads before gathering third-party dossier evidence", async () => {

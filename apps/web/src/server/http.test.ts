@@ -534,6 +534,60 @@ describe("withHttpRequest", () => {
     expect(await response.json()).toEqual({ items: [1, 2, 3] });
   });
 
+  it("records the response body's UTF-8 byte length, never in Server-Timing (#863)", async () => {
+    // Multi-byte characters, so a character count would come out short.
+    const body = { items: ["Ærí", "ÿ"], note: "名前" };
+    const records: Record<string, unknown>[] = [];
+    const response = await withHttpRequest(
+      "dossier",
+      async () => Response.json(body),
+      {
+        info: (value) => records.push(value),
+        warn: (value) => records.push(value)
+      },
+      () => 0,
+      timed
+    );
+
+    const text = await response.text();
+    expect(records[0]?.responseBytes).toBe(Buffer.byteLength(text, "utf8"));
+    expect(records[0]?.responseBytes).toBeGreaterThan(text.length);
+    expect(Number.isInteger(records[0]?.responseBytes)).toBe(true);
+    expect(response.headers.get("server-timing")).not.toMatch(/bytes/i);
+  });
+
+  it("records an empty response as zero bytes", async () => {
+    const records: Record<string, unknown>[] = [];
+    await withHttpRequest(
+      "dossier",
+      async () => new Response(null, { status: 308 }),
+      {
+        info: (value) => records.push(value),
+        warn: (value) => records.push(value)
+      }
+    );
+
+    expect(records[0]).toMatchObject({ status: 308, responseBytes: 0 });
+  });
+
+  it("records the size of the error body a failed request sends", async () => {
+    const records: Record<string, unknown>[] = [];
+    const response = await withHttpRequest(
+      "dossier",
+      async () => {
+        throw new Error("boom");
+      },
+      {
+        info: (value) => records.push(value),
+        warn: (value) => records.push(value)
+      }
+    );
+
+    expect(records[0]?.responseBytes).toBe(
+      Buffer.byteLength(await response.text(), "utf8")
+    );
+  });
+
   it("reports a JSON body that fails mid-read as a failed request", async () => {
     const records: Record<string, unknown>[] = [];
     const logger = {

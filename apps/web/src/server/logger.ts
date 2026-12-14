@@ -101,6 +101,28 @@ const allowlist = new Set([
   "respondMs",
   "respondCalls",
   "respondMaxCallMs",
+  // Dossier reads (#863): the response body's UTF-8 byte length, the closed
+  // read kind the server chose, the closed trigger the client named, the
+  // assembly stages and the evidence volume assembled. Integers and closed
+  // literals only.
+  "responseBytes",
+  "readKind",
+  "readTrigger",
+  "assembleBuildMs",
+  "assembleBuildCalls",
+  "assembleBuildMaxCallMs",
+  "assembleTierSearchMs",
+  "assembleTierSearchCalls",
+  "assembleTierSearchMaxCallMs",
+  "assembleGuildHistoryMs",
+  "assembleGuildHistoryCalls",
+  "assembleGuildHistoryMaxCallMs",
+  "assembleValidateMs",
+  "assembleValidateCalls",
+  "assembleValidateMaxCallMs",
+  "assembledKills",
+  "assembledWipes",
+  "assembledFirstKills",
   "runJoined",
   // upstream_throttle: a fixed literal from a closed provider set, and the
   // upstream's own Retry-After -- never user data.

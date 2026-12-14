@@ -494,6 +494,19 @@ describe("DossierPageClient live evidence", () => {
       headers: {}
     });
     expect(reads).toBe(3);
+    // The live read is a poll and the read after Refresh says so (#863).
+    expect(fetchMock).toHaveBeenCalledWith(
+      dossierPath,
+      expect.objectContaining({
+        headers: expect.objectContaining({ "x-dossier-read": "poll" })
+      })
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      dossierPath,
+      expect.objectContaining({
+        headers: expect.objectContaining({ "x-dossier-read": "refresh" })
+      })
+    );
   });
 
   it.each(["network", "server"])(
@@ -1803,6 +1816,21 @@ describe("DossierPageClient staged research", () => {
     expect(
       within(navigation).getByRole("link", { name: "Raid: Expanded evidence" })
     ).toHaveAttribute("href", "#dossier-raid-expanded-evidence");
+    // Each read names what triggered it, so the server's record can tell a
+    // first read from the one after research (#863).
+    const triggers = (
+      fetchMock.mock.calls as unknown as [string, RequestInit][]
+    )
+      .filter(([input]) => input.startsWith(dossierPath))
+      .map(([input, init]) => [input, init.headers]);
+    expect(triggers).toContainEqual([
+      `${dossierPath}?scope=initial`,
+      expect.objectContaining({ "x-dossier-read": "first" })
+    ]);
+    expect(triggers).toContainEqual([
+      dossierPath,
+      expect.objectContaining({ "x-dossier-read": "research" })
+    ]);
   });
 
   it("keeps following research through a transient job status failure", async () => {

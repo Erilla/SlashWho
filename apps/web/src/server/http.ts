@@ -169,15 +169,22 @@ function publicResponseCount(body: string): number | undefined {
  * so the count can be taken without `clone()`. Node's bundled undici registers
  * a clone's finaliser against the original's tee branch, so collecting a
  * discarded clone cancels the body the caller has yet to read.
+ *
+ * `bytes` is the body's uncompressed UTF-8 length (#863): 0 for no body, and
+ * left out for a body that is not JSON, which is passed on unread. Every
+ * wrapped route answers in JSON or with no body, so in practice every record
+ * carries it.
  */
-async function countedResponse(
-  response: Response
-): Promise<{ response: Response; count: number | undefined }> {
-  if (
-    response.body === null ||
-    !response.headers.get("content-type")?.includes("application/json")
-  ) {
-    return { response, count: undefined };
+async function countedResponse(response: Response): Promise<{
+  response: Response;
+  count: number | undefined;
+  bytes: number | undefined;
+}> {
+  if (response.body === null) {
+    return { response, count: undefined, bytes: 0 };
+  }
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    return { response, count: undefined, bytes: undefined };
   }
   const body = await response.text();
   return {
@@ -186,7 +193,8 @@ async function countedResponse(
       statusText: response.statusText,
       headers: response.headers
     }),
-    count: publicResponseCount(body)
+    count: publicResponseCount(body),
+    bytes: Buffer.byteLength(body, "utf8")
   };
 }
 
@@ -309,17 +317,22 @@ export async function withHttpRequest(
   }
   response.headers.set("x-request-id", correlationId);
   let count: number | undefined;
+  let responseBytes: number | undefined;
   try {
     // Reading the body back is the request's own work, so it is timed as
     // part of `respond` (#687) before `Server-Timing` is written.
     const counted = response;
-    ({ response, count } = await scope.time("respond", () =>
-      countedResponse(counted)
-    ));
+    ({
+      response,
+      count,
+      bytes: responseBytes
+    } = await scope.time("respond", () => countedResponse(counted)));
   } catch (error) {
     failure ??= errorFields(error);
     response = apiError("search_failed");
     response.headers.set("x-request-id", correlationId);
+    // The fixed error body is what was sent instead, so it is what is sized.
+    ({ response, bytes: responseBytes } = await countedResponse(response));
   }
   if (serverTimingAllowed(options)) {
     response.headers.set(
@@ -335,6 +348,8 @@ export async function withHttpRequest(
     durationMs: Math.max(0, Math.round(clock() - startedAt)),
     ...scope.totals(),
     ...(count === undefined ? {} : { count }),
+    // On the record only: Server-Timing carries durations alone.
+    ...(responseBytes === undefined ? {} : { responseBytes }),
     ...(failure ?? {})
   };
   if (failure === undefined) logger.info(line);
