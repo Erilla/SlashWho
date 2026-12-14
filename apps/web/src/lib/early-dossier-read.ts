@@ -20,9 +20,7 @@ export const earlyReadSlot = "__slashwhoEarlyDossierRead";
 type EarlyRead = Readonly<{ path: string; response: Promise<Response> }>;
 
 /** What the client's own first read sends, so the two log alike (#863). */
-const firstReadHeaders: Record<string, string> = {
-  [dossierReadTriggerHeader]: "first" satisfies DossierReadTrigger
-};
+const firstReadTrigger: DossierReadTrigger = "first";
 
 /** A string as a script literal that cannot close the `<script>` it is in. */
 function scriptLiteral(value: string): string {
@@ -40,7 +38,7 @@ function scriptLiteral(value: string): string {
  * so the script never sends a read the client would have sent differently.
  */
 export function earlyDossierReadScript(path: string): string {
-  return `(function(path,key,slot){try{var raw=window.localStorage.getItem(key);if(raw){var saved=JSON.parse(raw);for(var field in saved){if(typeof saved[field]==="string"&&saved[field])return;}}}catch(e){}try{var response=fetch(path,{cache:"no-store",headers:${JSON.stringify(firstReadHeaders)}});response.catch(function(){});window[slot]={path:path,response:response};}catch(e){}})(${scriptLiteral(path)},${scriptLiteral(credentialStorageKey)},${scriptLiteral(earlyReadSlot)});`;
+  return `(function(path,key,slot,header,trigger){try{var raw=window.localStorage.getItem(key);if(raw){var saved=JSON.parse(raw);for(var field in saved){if(typeof saved[field]==="string"&&saved[field])return;}}}catch(e){}try{var headers={};headers[header]=trigger;var response=fetch(path,{cache:"no-store",headers:headers});response.catch(function(){});window[slot]={path:path,response:response};}catch(e){}})(${scriptLiteral(path)},${scriptLiteral(credentialStorageKey)},${scriptLiteral(earlyReadSlot)},${scriptLiteral(dossierReadTriggerHeader)},${scriptLiteral(firstReadTrigger)});`;
 }
 
 /**
