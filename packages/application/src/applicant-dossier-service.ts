@@ -1353,192 +1353,251 @@ async function assembleDossier(options: {
   // as the read's own `assemble` bucket (#687). The two database reads inside
   // are left out of it, because `db` already times them.
   const assemble = async (excluded: ExcludeFromBucket) => {
-    const limitations = [
-      ...evidence.flatMap((item) => item.limitations),
-      ...cuttingEdgeEvidence.limitations,
-      ...ranked.limitations,
-      // Past the display cap nothing was requested, and nothing will be until
-      // the roster changes: no retry brings these in.
-      ...options.skippedSubjects.map((character) => ({
-        ...limitation(
-          "warcraft_logs",
-          character.key,
-          "request_cap",
-          new Date()
-        ),
-        recovery: "none" as const
-      }))
-    ];
-    const dossier = buildApplicantDossier({
-      root: options.root,
-      characters: options.subjects.map(
-        ({ key, displayName, className, guild, raiderIoUrl }) => ({
-          key,
-          displayName,
-          className,
-          guild,
-          raiderIoUrl
-        })
-      ),
-      kills: ranked.kills,
-      wipes: evidence.flatMap((item) => item.wipes),
-      tierBests: evidence.flatMap((item) => item.tierBests),
-      raiderIoFirstKills: evidence.flatMap((item) => item.raiderIoFirstKills),
-      completeWarcraftLogsCharacters: evidence.flatMap((item, index) =>
-        item.warcraftLogsComplete ? [options.subjects[index]!.key] : []
-      ),
-      cuttingEdges: cuttingEdgeEvidence.cuttingEdges,
-      limitations
-    });
-    // The oldest of the characters' collections, so the value reads as
-    // "everything is at least this fresh" rather than tracking whichever
-    // character happened to collect most recently.
-    const collectedTimes = evidence.flatMap((item) =>
-      item.collectedAt ? [item.collectedAt.getTime()] : []
+    // Each stage is also timed on its own (#863), nested in `assemble` as its
+    // breakdown: the stages' sum is `assembleMs` less the few statements
+    // between them. A stage's database reads go through `stageExcluded`, so
+    // they leave the stage's bucket and `assemble`'s alike. The no-scope path
+    // runs the same stages untimed.
+    const stage = <T>(
+      prefix:
+        | "assembleBuild"
+        | "assembleTierSearch"
+        | "assembleGuildHistory"
+        | "assembleValidate",
+      work: (stageExcluded: ExcludeFromBucket) => T | Promise<T>
+    ): Promise<T> =>
+      options.scope
+        ? options.scope.time(prefix, async (inner) =>
+            work((read) => inner(() => excluded(read)))
+          )
+        : Promise.resolve().then(() => work(excluded));
+    // How much evidence was assembled, as counts only, so a slower stage can
+    // be read against the volume it worked through.
+    options.scope?.increment("assembledKills", ranked.kills.length);
+    options.scope?.increment(
+      "assembledWipes",
+      evidence.reduce((total, item) => total + item.wipes.length, 0)
     );
-    // A tier is searched for every included character (#449), including any
-    // the display cap skipped, so each one's search is shown. A failure to read
-    // them costs the button its state, never the dossier.
-    const searchedAt = new Date();
-    const searchSubjects = tierSearchSubjects([
-      ...options.subjects,
-      ...options.skippedSubjects
-    ]);
-    // A character with nothing collected cannot be searched, so it is never
-    // offered as remaining. Searches reserve under the name shown, so that is
-    // the name checked; a failed read leaves every character searchable.
-    const withEvidence = options.storedOnly
-      ? undefined
-      : await excluded(() =>
-          Promise.resolve()
-            .then(() =>
-              options.repositories.evidence.withCompletedEvidence?.(
-                searchSubjects.map((subject) => subject.key)
-              )
-            )
-            .then((keys) =>
-              keys ? new Set(keys.map(canonicalCharacterId)) : undefined
-            )
-            .catch((error: unknown) => {
-              logFailure(
-                options.logger,
-                {
-                  event: "tier_search_state_read_failed",
-                  stage: "with_completed_evidence"
-                },
-                error
-              );
-              return undefined;
-            })
-        );
-    const latestTierSearches = options.storedOnly
-      ? []
-      : await excluded(() =>
-          Promise.resolve()
-            .then(() =>
-              options.repositories.evidence.latestTierSearches(
-                searchSubjects.flatMap((subject) => [
-                  subject.key,
-                  ...(subject.aliases ?? [])
-                ]),
-                new Date(searchedAt.getTime() - TIER_SEARCH_SPACING_MS)
-              )
-            )
-            .catch((error: unknown) => {
-              logFailure(
-                options.logger,
-                {
-                  event: "tier_search_state_read_failed",
-                  stage: "latest_tier_searches"
-                },
-                error
-              );
-              return [];
-            })
-        );
-    const tierSearches: ReadonlyMap<string, DossierTierSearch> =
-      options.storedOnly
-        ? new Map<string, DossierTierSearch>()
-        : tierSearchStates(
-            searchSubjects,
-            latestTierSearches,
-            searchedAt,
-            withEvidence
-          );
-    // A character past the display cap has no evidence row, so its tier
-    // search is the only way the page learns that run is still going.
-    const evidenceRunIds = options.storedOnly
-      ? []
-      : [
-          ...new Set([
-            ...evidence.flatMap((item) => item.activeRunIds),
-            ...latestTierSearches.flatMap((search) =>
-              search.runId !== undefined &&
-              ACTIVE_RUN_STATUSES.has(search.status)
-                ? [search.runId]
-                : []
-            )
-          ])
+    options.scope?.increment(
+      "assembledFirstKills",
+      evidence.reduce(
+        (total, item) => total + item.raiderIoFirstKills.length,
+        0
+      )
+    );
+    const { dossier, collectedTimes, characters } = await stage(
+      "assembleBuild",
+      () => {
+        const limitations = [
+          ...evidence.flatMap((item) => item.limitations),
+          ...cuttingEdgeEvidence.limitations,
+          ...ranked.limitations,
+          // Past the display cap nothing was requested, and nothing will be
+          // until the roster changes: no retry brings these in.
+          ...options.skippedSubjects.map((character) => ({
+            ...limitation(
+              "warcraft_logs",
+              character.key,
+              "request_cap",
+              new Date()
+            ),
+            recovery: "none" as const
+          }))
         ];
-    const contractDossier = applicantDossierSchema.parse({
-      ...dossier,
-      raids: dossier.raids.map((raid) => {
-        const tierSearch = tierSearches.get(raid.raidId);
-        return tierSearch ? { ...raid, tierSearch } : raid;
-      }),
-      // Every stored kill, not only the first kills the raids lead with: a
-      // guild's history is the nights it raided, which the raids do not keep.
-      guildHistory: collectGuildRaidNights(ranked.kills),
-      // Raider.IO kills no stored Warcraft Logs kill accounts for, drawn as
-      // "killed with" marks rather than as nights in a guild (#921).
-      killedWith: collectKilledWithMarks(
-        ranked.kills,
-        evidence.flatMap((item) => item.raiderIoFirstKills)
-      ),
-      lastCollectedAt:
-        collectedTimes.length === 0
-          ? null
-          : new Date(Math.min(...collectedTimes)).toISOString(),
-      ...(evidenceRunIds.length > 0 ? { evidenceRunIds } : {}),
-      // A provisional list is the page's cue to research the character itself,
-      // so evidence still gathering beneath it must not replace that state.
-      research:
-        options.research.state !== "provisional" &&
-        evidence.some((item) => item.gathering)
-          ? options.rootOnlyStoredEvidence
-            ? {
-                state: "gathering" as const,
-                message:
-                  "Linked-character research is pending, and historic mythic evidence is still gathering. Cached results for only the submitted character are shown."
-              }
-            : {
-                state: "gathering" as const,
-                message:
-                  "Historic mythic evidence is still gathering in the background. Cached results are shown while it completes."
-              }
-          : options.research,
-      characters: [
-        ...options.subjects.map((character, index) =>
-          serializeDossierSubject(
-            character,
-            evidence[index],
-            false,
-            aliases[index]
+        const dossier = buildApplicantDossier({
+          root: options.root,
+          characters: options.subjects.map(
+            ({ key, displayName, className, guild, raiderIoUrl }) => ({
+              key,
+              displayName,
+              className,
+              guild,
+              raiderIoUrl
+            })
+          ),
+          kills: ranked.kills,
+          wipes: evidence.flatMap((item) => item.wipes),
+          tierBests: evidence.flatMap((item) => item.tierBests),
+          raiderIoFirstKills: evidence.flatMap(
+            (item) => item.raiderIoFirstKills
+          ),
+          completeWarcraftLogsCharacters: evidence.flatMap((item, index) =>
+            item.warcraftLogsComplete ? [options.subjects[index]!.key] : []
+          ),
+          cuttingEdges: cuttingEdgeEvidence.cuttingEdges,
+          limitations
+        });
+        // The oldest of the characters' collections, so the value reads as
+        // "everything is at least this fresh" rather than tracking whichever
+        // character happened to collect most recently.
+        const collectedTimes = evidence.flatMap((item) =>
+          item.collectedAt ? [item.collectedAt.getTime()] : []
+        );
+        const characters = [
+          ...options.subjects.map((character, index) =>
+            serializeDossierSubject(
+              character,
+              evidence[index],
+              false,
+              aliases[index]
+            )
+          ),
+          // Excluded rows sit after the researched ones rather than holding
+          // their ranked position, so the list reads top-down as evidence
+          // then exclusions.
+          ...options.excludedSubjects.map((character, index) =>
+            serializeDossierSubject(
+              character,
+              undefined,
+              true,
+              aliases[options.subjects.length + index]
+            )
           )
-        ),
-        // Excluded rows sit after the researched ones rather than holding their
-        // ranked position, so the list reads top-down as evidence then exclusions.
-        ...options.excludedSubjects.map((character, index) =>
-          serializeDossierSubject(
-            character,
-            undefined,
-            true,
-            aliases[options.subjects.length + index]
-          )
+        ];
+        return { dossier, collectedTimes, characters };
+      }
+    );
+    const { tierSearches, evidenceRunIds } = await stage(
+      "assembleTierSearch",
+      async (stageExcluded) => {
+        // A tier is searched for every included character (#449), including
+        // any the display cap skipped, so each one's search is shown. A
+        // failure to read them costs the button its state, never the dossier.
+        const searchedAt = new Date();
+        const searchSubjects = tierSearchSubjects([
+          ...options.subjects,
+          ...options.skippedSubjects
+        ]);
+        // A character with nothing collected cannot be searched, so it is
+        // never offered as remaining. Searches reserve under the name shown, so
+        // that is the name checked; a failed read leaves every character
+        // searchable.
+        const withEvidence = options.storedOnly
+          ? undefined
+          : await stageExcluded(() =>
+              Promise.resolve()
+                .then(() =>
+                  options.repositories.evidence.withCompletedEvidence?.(
+                    searchSubjects.map((subject) => subject.key)
+                  )
+                )
+                .then((keys) =>
+                  keys ? new Set(keys.map(canonicalCharacterId)) : undefined
+                )
+                .catch((error: unknown) => {
+                  logFailure(
+                    options.logger,
+                    {
+                      event: "tier_search_state_read_failed",
+                      stage: "with_completed_evidence"
+                    },
+                    error
+                  );
+                  return undefined;
+                })
+            );
+        const latestTierSearches = options.storedOnly
+          ? []
+          : await stageExcluded(() =>
+              Promise.resolve()
+                .then(() =>
+                  options.repositories.evidence.latestTierSearches(
+                    searchSubjects.flatMap((subject) => [
+                      subject.key,
+                      ...(subject.aliases ?? [])
+                    ]),
+                    new Date(searchedAt.getTime() - TIER_SEARCH_SPACING_MS)
+                  )
+                )
+                .catch((error: unknown) => {
+                  logFailure(
+                    options.logger,
+                    {
+                      event: "tier_search_state_read_failed",
+                      stage: "latest_tier_searches"
+                    },
+                    error
+                  );
+                  return [];
+                })
+            );
+        const tierSearches: ReadonlyMap<string, DossierTierSearch> =
+          options.storedOnly
+            ? new Map<string, DossierTierSearch>()
+            : tierSearchStates(
+                searchSubjects,
+                latestTierSearches,
+                searchedAt,
+                withEvidence
+              );
+        // A character past the display cap has no evidence row, so its tier
+        // search is the only way the page learns that run is still going.
+        const evidenceRunIds = options.storedOnly
+          ? []
+          : [
+              ...new Set([
+                ...evidence.flatMap((item) => item.activeRunIds),
+                ...latestTierSearches.flatMap((search) =>
+                  search.runId !== undefined &&
+                  ACTIVE_RUN_STATUSES.has(search.status)
+                    ? [search.runId]
+                    : []
+                )
+              ])
+            ];
+        return { tierSearches, evidenceRunIds };
+      }
+    );
+    const { guildHistory, killedWith } = await stage(
+      "assembleGuildHistory",
+      () => ({
+        // Every stored kill, not only the first kills the raids lead with: a
+        // guild's history is the nights it raided, which the raids do not keep.
+        guildHistory: collectGuildRaidNights(ranked.kills),
+        // Raider.IO kills no stored Warcraft Logs kill accounts for, drawn as
+        // "killed with" marks rather than as nights in a guild (#921).
+        killedWith: collectKilledWithMarks(
+          ranked.kills,
+          evidence.flatMap((item) => item.raiderIoFirstKills)
         )
-      ],
-      limitations: dossier.limitations.map(contractLimitation)
-    });
+      })
+    );
+    const contractDossier = await stage("assembleValidate", () =>
+      applicantDossierSchema.parse({
+        ...dossier,
+        raids: dossier.raids.map((raid) => {
+          const tierSearch = tierSearches.get(raid.raidId);
+          return tierSearch ? { ...raid, tierSearch } : raid;
+        }),
+        guildHistory,
+        killedWith,
+        lastCollectedAt:
+          collectedTimes.length === 0
+            ? null
+            : new Date(Math.min(...collectedTimes)).toISOString(),
+        ...(evidenceRunIds.length > 0 ? { evidenceRunIds } : {}),
+        // A provisional list is the page's cue to research the character
+        // itself, so evidence still gathering beneath it must not replace
+        // that state.
+        research:
+          options.research.state !== "provisional" &&
+          evidence.some((item) => item.gathering)
+            ? options.rootOnlyStoredEvidence
+              ? {
+                  state: "gathering" as const,
+                  message:
+                    "Linked-character research is pending, and historic mythic evidence is still gathering. Cached results for only the submitted character are shown."
+                }
+              : {
+                  state: "gathering" as const,
+                  message:
+                    "Historic mythic evidence is still gathering in the background. Cached results are shown while it completes."
+                }
+            : options.research,
+        characters,
+        limitations: dossier.limitations.map(contractLimitation)
+      })
+    );
     return { dossier: contractDossier, evidence, rankedKills: ranked.kills };
   };
   return options.scope

@@ -2111,16 +2111,24 @@ describe("applicant dossier service", () => {
 
     // Provider timing sits inside the bounded-cache loaders, which do no
     // database work, so every measured bucket is a disjoint slice of the call.
-    const bucketMs = Object.entries(totals)
-      .filter(
-        ([field, value]) =>
-          typeof value === "number" &&
-          field.endsWith("Ms") &&
-          !field.endsWith("MaxCallMs") &&
-          field !== "limiterWaitMs"
-      )
-      .reduce((total, [, value]) => total + (value as number), 0);
-    expect(bucketMs).toBeLessThanOrEqual(durationMs);
+    // The assembly stages are `assemble`'s own breakdown (#863), so they are
+    // summed against it instead of against the call.
+    const isStage = (field: string) =>
+      field !== "assembleMs" && /^assemble[A-Z]/.test(field);
+    const sumMs = (keep: (field: string) => boolean) =>
+      Object.entries(totals)
+        .filter(
+          ([field, value]) =>
+            typeof value === "number" &&
+            field.endsWith("Ms") &&
+            !field.endsWith("MaxCallMs") &&
+            field !== "limiterWaitMs" &&
+            keep(field)
+        )
+        .reduce((total, [, value]) => total + (value as number), 0);
+    expect(sumMs((field) => !isStage(field))).toBeLessThanOrEqual(durationMs);
+    expect(sumMs(isStage)).toBeGreaterThan(0);
+    expect(sumMs(isStage)).toBeLessThanOrEqual(totals.assembleMs as number);
   });
 
   it("measures the readInitial path's database work", async () => {
@@ -2162,6 +2170,62 @@ describe("applicant dossier service", () => {
     expect(totals.assembleCalls).toBe(1);
     expect(totals.assembleMs).toBe(0);
     expect(totals.dbMs).toBeGreaterThanOrEqual(1080);
+    // Nor is a stage charged for the reads made inside it (#863).
+    expect(totals).toMatchObject({
+      assembleBuildMs: 0,
+      assembleTierSearchMs: 0,
+      assembleGuildHistoryMs: 0,
+      assembleValidateMs: 0
+    });
+  });
+
+  it("splits assembly into named stages that account for it (#863)", async () => {
+    // Break caught: assembly was one `assemble` bucket, so a regression could
+    // be placed in a stage only by profiling the dossier locally.
+    const { dossiers } = fixture();
+    let tick = 0;
+    const scope = createMeasurementScope(() => tick++);
+
+    await dossiers.read(root, undefined, undefined, scope);
+
+    const totals = scope.totals();
+    const stages = [
+      "assembleBuild",
+      "assembleTierSearch",
+      "assembleGuildHistory",
+      "assembleValidate"
+    ];
+    for (const stage of stages) {
+      expect(totals[`${stage}Calls`]).toBe(1);
+      expect(totals[`${stage}Ms`]).toBeGreaterThan(0);
+    }
+    const stageMs = stages.reduce(
+      (total, stage) => total + (totals[`${stage}Ms`] as number),
+      0
+    );
+    // Every clock read is a tick, so the gap is the reads `assemble` makes
+    // around its stages: their own start and end, and the two a stage adds
+    // around each of its two excluded database reads. Never a whole stage.
+    expect(stageMs).toBeLessThanOrEqual(totals.assembleMs as number);
+    expect((totals.assembleMs as number) - stageMs).toBeLessThanOrEqual(
+      stages.length * 2 + 2 * 2
+    );
+  });
+
+  it("counts the evidence assembled as integers alone (#863)", async () => {
+    const { dossiers } = fixture();
+    const scope = createMeasurementScope();
+
+    await dossiers.read(root, undefined, undefined, scope);
+
+    const totals = scope.totals();
+    for (const field of [
+      "assembledKills",
+      "assembledWipes",
+      "assembledFirstKills"
+    ]) {
+      expect(Number.isInteger(totals[field])).toBe(true);
+    }
   });
 
   it("times the readInitial path's assembly as well", async () => {
