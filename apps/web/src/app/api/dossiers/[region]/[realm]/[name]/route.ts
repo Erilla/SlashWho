@@ -1,5 +1,6 @@
 import { applicantDossierSchema } from "@slashwho/contracts";
 
+import { parseDossierReadTrigger } from "../../../../../../lib/dossier-read-trigger";
 import { compactDossierWipes } from "../../../../../../lib/dossier-wipes";
 import { loadWebConfig } from "../../../../../../server/config";
 import { resolveCredentialOverrides } from "../../../../../../server/credential-headers";
@@ -17,14 +18,20 @@ export async function GET(
   context: RouteContext<"/api/dossiers/[region]/[realm]/[name]">
 ): Promise<Response> {
   return withTimedHttpRequest("dossier", async (scope) => {
+    const initialScope =
+      new URL(request.url).searchParams.get("scope") === "initial";
+    // Which read this is, as the server decides it, so an initial read is
+    // never mixed into the full reads' latency (#863). The client's own word
+    // for what triggered it is kept only when it names a known trigger.
+    scope.label("readKind", initialScope ? "initial" : "full");
+    const trigger = parseDossierReadTrigger(request.headers);
+    if (trigger !== undefined) scope.label("readTrigger", trigger);
     // A non-canonical spelling redirects rather than being refused.
     const parsed = await resolveCharacterRoute(context, {
       requireCanonical: false
     });
     if ("refusal" in parsed) return parsed.refusal;
     if (!parsed.canonical) {
-      const initialScope =
-        new URL(request.url).searchParams.get("scope") === "initial";
       return new Response(null, {
         status: 308,
         headers: {
@@ -49,15 +56,9 @@ export async function GET(
       loadWebConfig(),
       scope
     );
-    const result =
-      new URL(request.url).searchParams.get("scope") === "initial"
-        ? await dossiers.readInitial(
-            parsed.key,
-            request.signal,
-            overrides,
-            scope
-          )
-        : await dossiers.read(parsed.key, request.signal, overrides, scope);
+    const result = initialScope
+      ? await dossiers.readInitial(parsed.key, request.signal, overrides, scope)
+      : await dossiers.read(parsed.key, request.signal, overrides, scope);
     if (result.kind === "not_ready") return apiError("discovery_not_ready");
     // Compaction, validation and serialisation are CPU work on a finished
     // dossier, timed as `respond` (#687); `withHttpRequest` adds its count.

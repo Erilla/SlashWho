@@ -33,6 +33,10 @@ import { createDiscoveryJobPollSchedule } from "../../../../../lib/discovery-job
 import { createEvidenceRunWatch } from "../../../../../lib/evidence-run-watch";
 import { patchEvidenceProgress } from "../../../../../lib/evidence-progress-patch";
 import { raiderIoCharacterUrl } from "../../../../../lib/dossier-path";
+import {
+  dossierReadHeaders,
+  type DossierReadTrigger
+} from "../../../../../lib/dossier-read-trigger";
 import { fetchFirstDossierRead } from "../../../../../lib/early-dossier-read";
 import { evidenceFilter } from "../../../../../lib/character-visibility";
 import { dossierTitle } from "../../../../../lib/dossier-title";
@@ -370,16 +374,20 @@ function DossierPageState({
 
   // A manually connected character changes the dossier immediately, so read it
   // back rather than reloading the page and discarding the polls in flight.
-  const refreshDossier = useCallback(async () => {
-    const sequence = ++requestSequence.current;
-    const result = await readFullDossier(dossierApi, {
-      cache: "no-store"
-    });
-    if (result.kind !== "ok" || sequence < appliedSequence.current) return;
-    showDossier(result.data, { sequence });
-    setPollUnavailable(false);
-    setPollStopped(false);
-  }, [dossierApi, showDossier, readFullDossier]);
+  const refreshDossier = useCallback(
+    async (trigger: DossierReadTrigger = "refresh") => {
+      const sequence = ++requestSequence.current;
+      const result = await readFullDossier(dossierApi, {
+        cache: "no-store",
+        headers: dossierReadHeaders(trigger)
+      });
+      if (result.kind !== "ok" || sequence < appliedSequence.current) return;
+      showDossier(result.data, { sequence });
+      setPollUnavailable(false);
+      setPollStopped(false);
+    },
+    [dossierApi, showDossier, readFullDossier]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -387,6 +395,7 @@ function DossierPageState({
     async function readInitialDossier() {
       const result = await readFullDossier(`${dossierApi}?scope=initial`, {
         cache: "no-store",
+        headers: dossierReadHeaders("first"),
         signal: controller.signal
       });
       if (controller.signal.aborted || hasExpandedDossier.current) return;
@@ -410,7 +419,11 @@ function DossierPageState({
       const result = await fetchFirstDossierRead(
         dossierApi,
         applicantDossierSchema,
-        { cache: "no-store", signal: controller.signal }
+        {
+          cache: "no-store",
+          headers: dossierReadHeaders("first"),
+          signal: controller.signal
+        }
       );
       if (
         result.kind !== "ok" ||
@@ -444,6 +457,7 @@ function DossierPageState({
       const sequence = ++requestSequence.current;
       const result = await readFullDossier(dossierApi, {
         cache: "no-store",
+        headers: dossierReadHeaders("research"),
         signal: controller.signal
       });
       if (controller.signal.aborted || sequence < appliedSequence.current)
@@ -516,7 +530,11 @@ function DossierPageState({
         const result = await fetchFirstDossierRead(
           dossierApi,
           applicantDossierSchema,
-          { cache: "no-store", signal: controller.signal }
+          {
+            cache: "no-store",
+            headers: dossierReadHeaders("first"),
+            signal: controller.signal
+          }
         );
         if (controller.signal.aborted) return;
         if (result.kind === "unexpected") {
@@ -656,6 +674,7 @@ function DossierPageState({
       const sequence = ++requestSequence.current;
       const result = await readFullDossier(dossierApi, {
         cache: "no-store",
+        headers: dossierReadHeaders("research"),
         signal: controller.signal
       });
       if (controller.signal.aborted) return;
@@ -871,6 +890,7 @@ function DossierPageState({
       try {
         result = await readFullDossier(dossierApi, {
           cache: "no-store",
+          headers: dossierReadHeaders("poll"),
           signal
         });
       } catch (caught) {
@@ -1214,7 +1234,7 @@ function DossierPageState({
                         // Re-read so the tier shows the search in flight and the
                         // page's polling follows it.
                         if (result.data.state === "queued")
-                          await refreshDossier();
+                          await refreshDossier("tier-search");
                         return result.data;
                       }
                     }
