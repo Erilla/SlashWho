@@ -44,8 +44,23 @@ const allowlist = new Set([
   // upstream_throttle: a closed provider set and the upstream's Retry-After.
   "provider",
   "retryAfterMs",
-  // fingerprint_parser_thread_died: how many parses the thread held.
+  // fingerprint_parser_thread_died: how many parses the thread held;
+  // worker_process: how many the pool's threads still owe.
   "pendingParses",
+  // worker_process, on the five-minute tick and once per discovery cycle
+  // (#877): event-loop delay and utilisation, CPU time and memory since the
+  // last record. Numbers only; pinned to `PROCESS_STATS_FIELDS` by the
+  // logger test, as the measurement pattern below admits none of them.
+  "intervalMs",
+  "eventLoopDelayP50Ms",
+  "eventLoopDelayP99Ms",
+  "eventLoopDelayMaxMs",
+  "eventLoopUtilization",
+  "cpuUserMs",
+  "cpuSystemMs",
+  "rssBytes",
+  "heapUsedBytes",
+  "externalBytes",
   // discovery_run names the root it researched, as it always has.
   "region",
   "realm",

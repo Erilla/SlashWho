@@ -10,7 +10,9 @@ import type {
   ApplicantEvidenceJobHandlerOptions,
   DiscoveryJobHandler,
   DiscoveryJobHandlerOptions,
-  EvidenceRunNotifier
+  EvidenceRunNotifier,
+  ProcessStats,
+  ProcessStatsSampler
 } from "@slashwho/application";
 import {
   DiscoveryQueueStopTimeoutError,
@@ -2373,6 +2375,157 @@ describe("worker runtime", () => {
       }
     });
     await runtime.stop();
+  });
+
+  describe("worker_process (#877)", () => {
+    const stats = (marker: number): ProcessStats => ({
+      intervalMs: marker,
+      eventLoopDelayP50Ms: 21,
+      eventLoopDelayP99Ms: 340,
+      eventLoopDelayMaxMs: 512,
+      eventLoopUtilization: 0.62,
+      cpuUserMs: 41_000,
+      cpuSystemMs: 3_200,
+      rssBytes: 272_629_760,
+      heapUsedBytes: 120_000_000,
+      externalBytes: 9_000_000
+    });
+    /** Each sampler the runtime builds, in order, numbered from 1. */
+    function samplers(fakes: ReturnType<typeof runtimeFakes>) {
+      const built: Array<
+        ProcessStatsSampler & {
+          sample: ReturnType<typeof vi.fn>;
+          stop: ReturnType<typeof vi.fn>;
+        }
+      > = [];
+      Object.assign(fakes.dependencies, {
+        createProcessStatsSampler: () => {
+          const marker = built.length + 1;
+          const sampler = {
+            sample: vi.fn(() => stats(marker)),
+            stop: vi.fn()
+          };
+          built.push(sampler);
+          return sampler;
+        },
+        createFingerprintIntegration: () => ({
+          fingerprintParserPending: () => 7
+        })
+      });
+      return built;
+    }
+
+    it("records the process on every five-minute tick", async () => {
+      // Break caught: the worker logged nothing about its own CPU or loop,
+      // so whether discovery is CPU-bound stayed an inference.
+      const fakes = runtimeFakes();
+      const built = samplers(fakes);
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const runtime = await createWorkerRuntime(
+        config,
+        fakes.dependencies,
+        logger
+      );
+
+      await fakes.evidenceResumeHandler?.();
+      await fakes.evidenceResumeHandler?.();
+
+      const records = logger.info.mock.calls
+        .map(([record]) => record as Record<string, unknown>)
+        .filter((record) => record.event === "worker_process");
+      expect(records).toEqual([
+        { event: "worker_process", ...stats(1), pendingParses: 7 },
+        { event: "worker_process", ...stats(1), pendingParses: 7 }
+      ]);
+      // One sampler for the ticks, sampled once per tick, so each record
+      // starts where the last ended.
+      expect(built).toHaveLength(1);
+      expect(built[0]!.sample).toHaveBeenCalledTimes(2);
+      await runtime.stop();
+    });
+
+    it("records each discovery cycle on its own sampler, named by its run", async () => {
+      // Break caught: a tick record mixes a cycle with everything around it,
+      // so a cycle's CPU could not be read beside its Blizzard call mean.
+      const fakes = runtimeFakes();
+      const built = samplers(fakes);
+      vi.mocked(fakes.handler.execute).mockRejectedValueOnce(
+        new Error("cycle_failed")
+      );
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const runtime = await createWorkerRuntime(
+        config,
+        fakes.dependencies,
+        logger
+      );
+      const runId = "00000000-0000-4000-8000-000000000003";
+      const payload = {
+        runId,
+        key: { region: "eu" as const, realm: "silvermoon", name: "private" }
+      };
+      const context = {
+        attempt: 1,
+        maxAttempts: 5,
+        signal: new AbortController().signal
+      };
+
+      // A cycle that throws is still recorded.
+      await expect(fakes.workHandler?.(payload, context)).rejects.toThrow(
+        "cycle_failed"
+      );
+      await fakes.workHandler?.(payload, context);
+
+      const records = logger.info.mock.calls
+        .map(([record]) => record as Record<string, unknown>)
+        .filter((record) => record.event === "worker_process");
+      expect(records).toEqual([
+        { event: "worker_process", runId, ...stats(2), pendingParses: 7 },
+        { event: "worker_process", runId, ...stats(3), pendingParses: 7 }
+      ]);
+      for (const record of records) expect(record).not.toHaveProperty("name");
+      expect(built[1]!.stop).toHaveBeenCalledOnce();
+      expect(built[2]!.stop).toHaveBeenCalledOnce();
+      // The tick's sampler is not disturbed by a cycle's.
+      expect(built[0]!.sample).not.toHaveBeenCalled();
+      await runtime.stop();
+    });
+
+    it("still sweeps when the sample fails", async () => {
+      const fakes = runtimeFakes();
+      const built = samplers(fakes);
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const runtime = await createWorkerRuntime(
+        config,
+        fakes.dependencies,
+        logger
+      );
+      built[0]!.sample.mockImplementationOnce(() => {
+        throw new Error("boom");
+      });
+
+      await fakes.evidenceResumeHandler?.();
+
+      expect(logger.info).not.toHaveBeenCalledWith(
+        expect.objectContaining({ event: "worker_process" })
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ event: "evidence_resume_sweep" })
+      );
+      await runtime.stop();
+    });
+
+    it("stops the tick's sampler on shutdown", async () => {
+      // Break caught: a histogram left enabled keeps its timer running
+      // after the worker has drained.
+      const fakes = runtimeFakes();
+      const built = samplers(fakes);
+      const runtime = await createWorkerRuntime(config, fakes.dependencies);
+      expect(built[0]!.stop).not.toHaveBeenCalled();
+
+      await runtime.stop();
+
+      expect(built[0]!.stop).toHaveBeenCalledOnce();
+    });
   });
 
   it("still sweeps when the queue depth read fails", async () => {
