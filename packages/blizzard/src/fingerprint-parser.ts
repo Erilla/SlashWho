@@ -45,6 +45,8 @@ export interface FingerprintParser {
 export interface FingerprintParserPool extends FingerprintParser {
   /** Ends the pool's threads. Parsing after this runs on the calling thread. */
   close(): Promise<void>;
+  /** Parses handed to a thread and not yet answered, across every thread. */
+  pendingParses(): number;
 }
 
 /**
@@ -211,6 +213,9 @@ export function createFingerprintParserPool(
           resolve(fingerprintFromBytes(retained));
         }
       });
+    },
+    pendingParses() {
+      return threads.reduce((sum, thread) => sum + thread.pending.size, 0);
     },
     async close() {
       closed = true;

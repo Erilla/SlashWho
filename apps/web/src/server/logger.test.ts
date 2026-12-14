@@ -36,6 +36,18 @@ const baseFields = new Set([
   "migrationsMs",
   "queueStartMs",
   "uptimeMs",
+  // process_stats (#877): pinned to PROCESS_STATS_FIELDS, and written
+  // through this logger, by process-stats.test.ts.
+  "intervalMs",
+  "eventLoopDelayP50Ms",
+  "eventLoopDelayP99Ms",
+  "eventLoopDelayMaxMs",
+  "eventLoopUtilization",
+  "cpuUserMs",
+  "cpuSystemMs",
+  "rssBytes",
+  "heapUsedBytes",
+  "externalBytes",
   "reason"
 ]);
 

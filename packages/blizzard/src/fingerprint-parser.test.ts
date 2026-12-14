@@ -102,6 +102,21 @@ describe("fingerprint parser pool", () => {
     );
   });
 
+  it("counts the parses its threads still owe (#877)", async () => {
+    // The worker's process record reports this next to its loop delay, so a
+    // backed-up pool can be told from a busy main thread.
+    pool = createFingerprintParserPool(2);
+    expect(pool.pendingParses()).toBe(0);
+    const parses = Array.from({ length: 5 }, (_, index) =>
+      pool!.parse(
+        encode({ achievements: [{ id: index, completed_timestamp: 1 }] })
+      )
+    );
+    expect(pool.pendingParses()).toBe(5);
+    await Promise.all(parses);
+    expect(pool.pendingParses()).toBe(0);
+  });
+
   it("parses on the calling thread once closed", async () => {
     pool = createFingerprintParserPool(1);
     await pool.close();

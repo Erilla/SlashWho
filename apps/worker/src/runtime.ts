@@ -16,6 +16,8 @@ import {
   databasePoolErrorLogger,
   discoveryQueueEventLoggers,
   logFailure,
+  createProcessStatsSampler,
+  type ProcessStatsSampler,
   type DiscoveryJobHandler,
   type DiscoveryJobHandlerOptions,
   type DiscoveryLogger,
@@ -154,6 +156,11 @@ type RuntimePool = {
 
 export type WorkerRuntimeDependencies = {
   startAccountMailWorker?: typeof startAccountMailWorker;
+  /**
+   * Measures the process for `worker_process` (#877): one sampler for the
+   * five-minute tick, and one per discovery cycle. Real by default.
+   */
+  createProcessStatsSampler?: () => ProcessStatsSampler;
   /** Times each background cycle; monotonic by default. */
   clock?: Clock;
   /** `logger` receives the pool's dropped idle connections (#868). */
@@ -405,6 +412,8 @@ export type FingerprintIntegration = Pick<
 > & {
   /** Ends the parser threads; the worker calls it once the queue has drained. */
   closeFingerprintParser?: () => Promise<void>;
+  /** Parses the threads still owe, for `worker_process` (#877). */
+  fingerprintParserPending?: () => number;
 };
 
 export function createFingerprintIntegration(
@@ -417,6 +426,7 @@ export function createFingerprintIntegration(
   });
   return {
     closeFingerprintParser: () => parserPool.close(),
+    fingerprintParserPending: () => parserPool.pendingParses(),
     blizzardGateway: createBlizzardClient({
       fetch: globalThis.fetch,
       clientId: config.blizzardClientId,
@@ -646,6 +656,7 @@ type WorkerHandlers = Readonly<{
   >;
   fingerprintAlertNotifier: FingerprintAlertNotifier | undefined;
   closeFingerprintParser: (() => Promise<void>) | undefined;
+  fingerprintParserPending: (() => number) | undefined;
   /** Closed after the job queue drains, so the last outcomes still go out. */
   announcements: AnnouncementQueue;
 }>;
@@ -674,8 +685,11 @@ function buildHandlers(
     config,
     announcements
   );
-  const { closeFingerprintParser, ...fingerprintOptions } =
-    fingerprintIntegration ?? {};
+  const {
+    closeFingerprintParser,
+    fingerprintParserPending,
+    ...fingerprintOptions
+  } = fingerprintIntegration ?? {};
   const handler = dependencies.createHandler({
     repositories,
     gateway,
@@ -796,8 +810,37 @@ function buildHandlers(
     evidenceGateway,
     fingerprintAlertNotifier,
     closeFingerprintParser,
+    fingerprintParserPending,
     announcements
   };
+}
+
+/**
+ * Writes one `worker_process` record (#877): the sampler's loop delay,
+ * utilisation, CPU and memory since its last sample, and the parses the
+ * fingerprint threads still owe. Numbers only, plus the discovery run it
+ * measured when there is one. A failed sample is skipped: it must never cost
+ * the sweep or the cycle it rides on.
+ */
+function logWorkerProcess(
+  logger: DiscoveryLogger | undefined,
+  sampler: ProcessStatsSampler,
+  pendingParses: (() => number) | undefined,
+  runId?: string
+): void {
+  if (!logger) return;
+  let stats;
+  try {
+    stats = sampler.sample();
+  } catch {
+    return;
+  }
+  logger.info({
+    event: "worker_process",
+    ...(runId === undefined ? {} : { runId }),
+    ...stats,
+    ...(pendingParses ? { pendingParses: pendingParses() } : {})
+  });
 }
 
 /** Sends an admitted fingerprint run back to discovery. */
@@ -1563,6 +1606,11 @@ export async function createWorkerRuntime(
     logger
   );
   const clock = dependencies.clock ?? monotonicClock;
+  const newProcessStatsSampler =
+    dependencies.createProcessStatsSampler ??
+    (() => createProcessStatsSampler());
+  // From the start, so the first tick's record covers start-up too.
+  const processStats = newProcessStatsSampler();
   let queue: DiscoveryQueue | undefined;
   let ready = false;
   let stopping: Promise<void> | undefined;
@@ -1641,26 +1689,42 @@ export async function createWorkerRuntime(
         { rethrow: true }
       )
     );
-    await initializedQueue.scheduleEvidenceResume(() =>
-      evidenceResumeSweep(context)
-    );
+    await initializedQueue.scheduleEvidenceResume(async () => {
+      // First, so a failing sweep still leaves the tick's record.
+      logWorkerProcess(logger, processStats, handlers.fingerprintParserPending);
+      await evidenceResumeSweep(context);
+    });
     if (applicantSheetTick)
       await initializedQueue.scheduleApplicantSheetTick(applicantSheetTick);
     await initializedQueue.scheduleMaintenanceCleanup(() =>
       maintenanceCleanup(context)
     );
     await initializedQueue.work(async (payload, workContext) => {
-      await attributeThrottlesTo({ runId: payload.runId }, () =>
-        handlers.handler.execute(
-          payload.runId,
-          {
-            ...workContext,
-            correlationId: payload.correlationId,
-            enqueuedAt: payload.enqueuedAt
-          },
-          payload
-        )
-      );
+      // Its own sampler, so the record covers this cycle alone and can sit
+      // beside its discovery_run. CPU and memory are still the process's:
+      // other jobs running alongside are in them too.
+      const cycleStats = newProcessStatsSampler();
+      try {
+        await attributeThrottlesTo({ runId: payload.runId }, () =>
+          handlers.handler.execute(
+            payload.runId,
+            {
+              ...workContext,
+              correlationId: payload.correlationId,
+              enqueuedAt: payload.enqueuedAt
+            },
+            payload
+          )
+        );
+      } finally {
+        logWorkerProcess(
+          logger,
+          cycleStats,
+          handlers.fingerprintParserPending,
+          payload.runId
+        );
+        cycleStats.stop();
+      }
     });
     await initializedQueue.workCharacterEvidence(
       async (payload, workContext) => {
@@ -1703,6 +1767,7 @@ export async function createWorkerRuntime(
 
       stop() {
         ready = false;
+        processStats.stop();
         stopping ??= (async () => {
           try {
             // Start both drains before awaiting either. Storage stays available
@@ -1751,6 +1816,7 @@ export async function createWorkerRuntime(
       }
     };
   } catch (error) {
+    processStats.stop();
     await mailWorker?.stop();
     await Promise.allSettled([
       ...(queue
