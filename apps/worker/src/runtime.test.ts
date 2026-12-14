@@ -29,7 +29,7 @@ import type {
 } from "@slashwho/database";
 import type { RaiderIoGateway } from "@slashwho/raiderio";
 import type { WarcraftLogsGateway } from "@slashwho/warcraftlogs";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, type Mock, vi } from "vitest";
 
 import {
   ANNOUNCEMENT_DRAIN_TIMEOUT_MS,
@@ -2394,8 +2394,8 @@ describe("worker runtime", () => {
     function samplers(fakes: ReturnType<typeof runtimeFakes>) {
       const built: Array<
         ProcessStatsSampler & {
-          sample: ReturnType<typeof vi.fn>;
-          stop: ReturnType<typeof vi.fn>;
+          sample: Mock<() => ProcessStats>;
+          stop: Mock<() => void>;
         }
       > = [];
       Object.assign(fakes.dependencies, {

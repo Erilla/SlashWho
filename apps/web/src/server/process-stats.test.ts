@@ -3,7 +3,7 @@ import {
   type ProcessStats,
   type ProcessStatsSampler
 } from "@slashwho/application";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, type Mock, vi } from "vitest";
 
 import { allowedFields, createWebLogger } from "./logger";
 import { PROCESS_STATS_INTERVAL_MS, startProcessStats } from "./process-stats";
@@ -22,8 +22,8 @@ const stats: ProcessStats = {
 };
 
 function fakeSampler(): ProcessStatsSampler & {
-  sample: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
+  sample: Mock<() => ProcessStats>;
+  stop: Mock<() => void>;
 } {
   return { sample: vi.fn(() => ({ ...stats })), stop: vi.fn() };
 }
