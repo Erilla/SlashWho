@@ -34,8 +34,8 @@ function scriptLiteral(value: string): string {
  * HTML is still parsing rather than after the client has hydrated (#667).
  *
  * It sends exactly the request the client would: `GET` with `no-store`, the
- * visitor's cookies and the first read's trigger header (#863). A visitor with credentials saved in this browser is
- * left to the client, whose `credentialHeadersForRequest` checks the account
+ * visitor's cookies and the first read's trigger header (#863). A visitor
+ * with credentials saved in this browser is left to the client, whose `credentialHeadersForRequest` checks the account
  * session before attaching them; any saved value is enough to stand aside,
  * so the script never sends a read the client would have sent differently.
  */
