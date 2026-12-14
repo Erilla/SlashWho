@@ -36,6 +36,19 @@ const allowlist = new Set([
   "migrationsMs",
   "queueStartMs",
   "uptimeMs",
+  // process_stats, once a minute (#877): event-loop delay and utilisation,
+  // CPU time and memory over the interval. Numbers only; pinned to
+  // `PROCESS_STATS_FIELDS` by the process-stats test.
+  "intervalMs",
+  "eventLoopDelayP50Ms",
+  "eventLoopDelayP99Ms",
+  "eventLoopDelayMaxMs",
+  "eventLoopUtilization",
+  "cpuUserMs",
+  "cpuSystemMs",
+  "rssBytes",
+  "heapUsedBytes",
+  "externalBytes",
   // Performance totals. Integers and booleans only -- never identity.
   "raiderIoMs",
   "raiderIoCalls",

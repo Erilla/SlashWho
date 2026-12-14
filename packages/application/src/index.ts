@@ -132,6 +132,18 @@ export type {
 } from "./bot-dossier-summary";
 export { allowlistedRecord, createAllowlistLogger } from "./allowlist-logger";
 export type { AllowlistLoggerOptions } from "./allowlist-logger";
+export {
+  createProcessStatsSampler,
+  defaultProcessStatsSources,
+  EVENT_LOOP_DELAY_RESOLUTION_MS,
+  PROCESS_STATS_FIELDS
+} from "./process-stats";
+export type {
+  LoopDelayHistogram,
+  ProcessStats,
+  ProcessStatsSampler,
+  ProcessStatsSources
+} from "./process-stats";
 export { BLIZZARD_FAST_CALL_MS, createMeasurementScope } from "./measurement";
 export type { MeasurementScope, MeasurementScopeOptions } from "./measurement";
 export {
