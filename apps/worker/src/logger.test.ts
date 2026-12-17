@@ -8,7 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { PROCESS_STATS_FIELDS } from "@slashwho/application";
+import { PROCESS_STATS_FIELDS, WORK_USAGE_FIELDS } from "@slashwho/application";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 
@@ -815,6 +815,32 @@ describe("worker logger", () => {
       pendingParses: 3
     };
     PROCESS_STATS_FIELDS.forEach((field, index) => {
+      record[field] = 1_000 + index;
+    });
+
+    logger.info(record);
+
+    expect(JSON.parse(lines[0]!)).toEqual({
+      level: 30,
+      time: expect.any(Number),
+      ...record
+    });
+  });
+
+  it("keeps every discovery_run usage field (#878)", () => {
+    // Break caught: the record spreads the job tracker's fields, and the
+    // measurement pattern admits none of them, so a name missing here would
+    // be dropped from every discovery_run without a test failing.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => void lines.push(line)
+    });
+    const record: Record<string, unknown> = {
+      event: "discovery_run",
+      runId: "00000000-0000-4000-8000-000000000001",
+      overlappingJobs: 2
+    };
+    WORK_USAGE_FIELDS.forEach((field, index) => {
       record[field] = 1_000 + index;
     });
 

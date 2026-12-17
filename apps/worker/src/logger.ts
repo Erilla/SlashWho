@@ -61,6 +61,13 @@ const allowlist = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
+  // discovery_run: the process's CPU time and the main loop's busy time and
+  // longest hold-up over the delivery, beside the three above (#878), and
+  // the peak of other jobs in flight meanwhile, which says whether those
+  // process-wide figures are the delivery's alone. Pinned to
+  // `WORK_USAGE_FIELDS` by the logger test.
+  "eventLoopActiveMs",
+  "overlappingJobs",
   // discovery_run names the root it researched, as it always has.
   "region",
   "realm",
