@@ -133,17 +133,33 @@ export type {
 export { allowlistedRecord, createAllowlistLogger } from "./allowlist-logger";
 export type { AllowlistLoggerOptions } from "./allowlist-logger";
 export {
+  cpuDeltaMs,
   createProcessStatsSampler,
   defaultProcessStatsSources,
+  loopDelta,
   EVENT_LOOP_DELAY_RESOLUTION_MS,
   PROCESS_STATS_FIELDS
 } from "./process-stats";
 export type {
+  CpuReading,
   LoopDelayHistogram,
+  LoopReading,
   ProcessStats,
   ProcessStatsSampler,
   ProcessStatsSources
 } from "./process-stats";
+export {
+  createWorkTracker,
+  defaultWorkUsageSources,
+  LOOP_DELAY_PROBE_MS,
+  WORK_USAGE_FIELDS
+} from "./work-usage";
+export type {
+  WorkTracker,
+  WorkUsage,
+  WorkUsageSources,
+  WorkWindow
+} from "./work-usage";
 export { BLIZZARD_FAST_CALL_MS, createMeasurementScope } from "./measurement";
 export type { MeasurementScope, MeasurementScopeOptions } from "./measurement";
 export {

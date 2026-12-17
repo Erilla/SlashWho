@@ -42,9 +42,9 @@ export type LoopDelayHistogram = {
 export type ProcessStatsSources = {
   /** An enabled histogram; the sampler disables it on `stop`. */
   histogram: LoopDelayHistogram;
-  eventLoopUtilization: () => Pick<EventLoopUtilization, "idle" | "active">;
+  eventLoopUtilization: () => LoopReading;
   /** Cumulative CPU time in microseconds, as `process.cpuUsage()`. */
-  cpuUsage: () => { user: number; system: number };
+  cpuUsage: () => CpuReading;
   memoryUsage: () => { rss: number; heapUsed: number; external: number };
   /** Monotonic milliseconds. */
   now: () => number;
@@ -87,6 +87,44 @@ function delayMs(nanoseconds: number): number {
     : 0;
 }
 
+/** A cumulative `process.cpuUsage()` reading, in microseconds. */
+export type CpuReading = { user: number; system: number };
+/** A cumulative `performance.eventLoopUtilization()` reading, in ms. */
+export type LoopReading = Pick<EventLoopUtilization, "idle" | "active">;
+
+/**
+ * The CPU time the process used between two readings, in whole
+ * milliseconds. Shared with the per-job and per-request windows (#878).
+ */
+export function cpuDeltaMs(
+  from: CpuReading,
+  to: CpuReading
+): { cpuUserMs: number; cpuSystemMs: number } {
+  return {
+    cpuUserMs: Math.max(0, Math.round((to.user - from.user) / 1_000)),
+    cpuSystemMs: Math.max(0, Math.round((to.system - from.system) / 1_000))
+  };
+}
+
+/**
+ * The main loop's busy share between two readings, as Node's own delta,
+ * and its busy time in whole milliseconds. Zero, not NaN, for no time.
+ */
+export function loopDelta(
+  from: LoopReading,
+  to: LoopReading
+): { eventLoopUtilization: number; eventLoopActiveMs: number } {
+  const idle = to.idle - from.idle;
+  const active = to.active - from.active;
+  return {
+    eventLoopUtilization:
+      idle + active > 0
+        ? Math.round((active / (idle + active)) * 1_000) / 1_000
+        : 0,
+    eventLoopActiveMs: Math.max(0, Math.round(active))
+  };
+}
+
 export function createProcessStatsSampler(
   sources: ProcessStatsSources = defaultProcessStatsSources()
 ): ProcessStatsSampler {
@@ -101,26 +139,13 @@ export function createProcessStatsSampler(
       const currentCpu = sources.cpuUsage();
       const memory = sources.memoryUsage();
       const { histogram } = sources;
-      const idle = currentLoop.idle - loop.idle;
-      const active = currentLoop.active - loop.active;
       const stats: ProcessStats = {
         intervalMs: Math.max(0, Math.round(now - startedAt)),
         eventLoopDelayP50Ms: delayMs(histogram.percentile(50)),
         eventLoopDelayP99Ms: delayMs(histogram.percentile(99)),
         eventLoopDelayMaxMs: delayMs(histogram.max),
-        // Busy time over loop time in the interval, as Node's own delta.
-        eventLoopUtilization:
-          idle + active > 0
-            ? Math.round((active / (idle + active)) * 1_000) / 1_000
-            : 0,
-        cpuUserMs: Math.max(
-          0,
-          Math.round((currentCpu.user - cpu.user) / 1_000)
-        ),
-        cpuSystemMs: Math.max(
-          0,
-          Math.round((currentCpu.system - cpu.system) / 1_000)
-        ),
+        eventLoopUtilization: loopDelta(loop, currentLoop).eventLoopUtilization,
+        ...cpuDeltaMs(cpu, currentCpu),
         rssBytes: memory.rss,
         heapUsedBytes: memory.heapUsed,
         externalBytes: memory.external
