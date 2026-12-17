@@ -13,9 +13,11 @@ overrides:
   # undici arrives only through jsdom and testcontainers (^8.10.2, ^8.5.0),
   # and vite only through vitest and @vitejs/plugin-react (^8.0.0). The
   # lockfile held vulnerable undici 8.11.2 and vite 8.2.0; these selectors
-  # lift only the vulnerable ranges to the first patched releases.
+  # lift only the vulnerable ranges to the first patched releases. vite moves
+  # to 8.2.6 for the dev-server RCE (GHSA-p4f5-76q4-ffq7, patched in 8.2.5,
+  # which was never published).
   "undici@>=8.0.0 <8.12.2": 8.12.2
-  "vite@>=8.2.0 <8.2.4": 8.2.4
+  "vite@>=8.2.0 <8.2.6": 8.2.6
   # glob 10 arrives only through archiver-utils, under testcontainers'
   # archiver ^7.0.1, and needs vulnerable minimatch 9.0.9. glob 14 moves to
   # minimatch 11; archiver-utils calls only glob.sync(pattern, options),
