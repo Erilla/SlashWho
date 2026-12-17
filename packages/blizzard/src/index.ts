@@ -4,7 +4,9 @@ export type { RequestLimits } from "./request-limiter";
 export { createFingerprintParserPool } from "./fingerprint-parser";
 export type {
   FingerprintParser,
-  FingerprintParserPool
+  FingerprintParserPool,
+  ParserFallback,
+  ParserThreadDeath
 } from "./fingerprint-parser";
 export { compareFingerprints } from "./fingerprint";
 export type {

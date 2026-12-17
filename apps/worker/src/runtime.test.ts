@@ -56,6 +56,8 @@ import {
   CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS,
   createEvidenceGateway,
   createFingerprintIntegration,
+  fingerprintParserReporters,
+  FINGERPRINT_PARSER_LOG_INTERVAL_MS,
   createRaiderIoGateway,
   createWorkerRuntime,
   createAccountWarcraftLogsResolver,
@@ -836,6 +838,107 @@ describe("worker runtime", () => {
       provider: "blizzard",
       retryAfterMs: 30_000
     });
+  });
+
+  it("logs why the parser pool lost a thread, by class and exit code and never by message (#871)", () => {
+    // Break caught: the death record carried only pendingParses, so a pool
+    // whose threads crash looked the same as one whose threads were killed,
+    // and the error's message could carry a file path into the logs.
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const reporters = fingerprintParserReporters(logger, () => 0);
+    const failure = new RangeError("heap limit at /srv/app/report.json");
+
+    reporters.onThreadDeath({
+      reason: "thread_error",
+      error: failure,
+      exitCode: null,
+      pendingParses: 2,
+      poolThreads: 3,
+      poolPendingParses: 5
+    });
+    reporters.onThreadDeath({
+      reason: "thread_exit",
+      error: undefined,
+      exitCode: 134,
+      pendingParses: 1,
+      poolThreads: 2,
+      poolPendingParses: 4
+    });
+
+    expect(logger.warn.mock.calls).toEqual([
+      [
+        {
+          event: "fingerprint_parser_thread_died",
+          reason: "thread_error",
+          exitCode: null,
+          pendingParses: 2,
+          poolThreads: 3,
+          poolPendingParses: 5,
+          suppressed: 0,
+          errorName: "RangeError",
+          errorCode: null
+        }
+      ],
+      [
+        {
+          event: "fingerprint_parser_thread_died",
+          reason: "thread_exit",
+          exitCode: 134,
+          pendingParses: 1,
+          poolThreads: 2,
+          poolPendingParses: 4,
+          suppressed: 0,
+          errorName: null,
+          errorCode: null
+        }
+      ]
+    ]);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("/srv");
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("logs a main-thread fallback once per reason an interval, counting the rest (#871)", () => {
+    // Break caught: a pool that cannot start threads falls back on every body
+    // a sweep reads, so a record per fallback would flood the logs.
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    let clock = 0;
+    const reporters = fingerprintParserReporters(logger, () => clock);
+    const failure = new Error("could not start");
+    const spawnFailed = {
+      reason: "spawn_failed" as const,
+      error: failure,
+      poolThreads: 0,
+      poolPendingParses: 0
+    };
+
+    reporters.onFallback(spawnFailed);
+    clock = 1;
+    reporters.onFallback(spawnFailed);
+    reporters.onFallback(spawnFailed);
+    reporters.onFallback({ ...spawnFailed, reason: "post_failed" });
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+
+    clock = FINGERPRINT_PARSER_LOG_INTERVAL_MS;
+    reporters.onFallback(spawnFailed);
+    expect(logger.warn.mock.calls.map(([record]) => record)).toEqual([
+      expect.objectContaining({
+        event: "fingerprint_parser_fallback",
+        reason: "spawn_failed",
+        suppressed: 0,
+        errorName: "Error"
+      }),
+      expect.objectContaining({ reason: "post_failed", suppressed: 0 }),
+      {
+        event: "fingerprint_parser_fallback",
+        reason: "spawn_failed",
+        poolThreads: 0,
+        poolPendingParses: 0,
+        suppressed: 2,
+        errorName: "Error",
+        errorCode: null
+      }
+    ]);
   });
 
   it("announces a discovery run as a message Discord will accept", async () => {

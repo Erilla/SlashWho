@@ -27,7 +27,9 @@ import {
 } from "@slashwho/application";
 import {
   createBlizzardClient,
-  createFingerprintParserPool
+  createFingerprintParserPool,
+  type ParserFallback,
+  type ParserThreadDeath
 } from "@slashwho/blizzard";
 import {
   collectCharacterEvidenceQueueName,
@@ -416,14 +418,76 @@ export type FingerprintIntegration = Pick<
   fingerprintParserPending?: () => number;
 };
 
+/**
+ * How often each parser loss or fallback reason may be logged. A pool that
+ * cannot start threads falls back, or loses a thread, on every body a sweep
+ * reads -- 25 a second -- so after the first record of a reason the rest wait
+ * out the interval and the next one counts them in `suppressed`. A count still
+ * held when the worker stops is never logged.
+ */
+export const FINGERPRINT_PARSER_LOG_INTERVAL_MS = 60_000;
+
+/**
+ * The parser pool's loss and fallback records (#871): a closed reason, the
+ * error's `errorFields` (never its message, which can carry a path), the exit
+ * code where the thread exited, and what the pool still holds. Never the body
+ * being parsed.
+ */
+export function fingerprintParserReporters(
+  logger: DiscoveryLogger | undefined,
+  now: () => number = Date.now
+): {
+  onThreadDeath: (death: ParserThreadDeath) => void;
+  onFallback: (fallback: ParserFallback) => void;
+} {
+  const windows = new Map<string, { loggedAt: number; suppressed: number }>();
+  // The number of records this one stands for that were not logged, or
+  // `undefined` while the reason's interval has not run out.
+  function admit(key: string): number | undefined {
+    const at = now();
+    const window = windows.get(key);
+    if (window && at - window.loggedAt < FINGERPRINT_PARSER_LOG_INTERVAL_MS) {
+      window.suppressed += 1;
+      return undefined;
+    }
+    windows.set(key, { loggedAt: at, suppressed: 0 });
+    return window?.suppressed ?? 0;
+  }
+
+  return {
+    onThreadDeath({ reason, error, exitCode, ...pool }) {
+      const suppressed = admit(`thread_died:${reason}`);
+      if (suppressed === undefined) return;
+      const record = {
+        event: "fingerprint_parser_thread_died",
+        reason,
+        exitCode,
+        ...pool,
+        suppressed
+      };
+      if (reason === "thread_error") logFailure(logger, record, error);
+      else logger?.warn({ ...record, errorName: null, errorCode: null });
+    },
+    onFallback({ reason, error, ...pool }) {
+      const suppressed = admit(`fallback:${reason}`);
+      if (suppressed === undefined) return;
+      logFailure(
+        logger,
+        { event: "fingerprint_parser_fallback", reason, ...pool, suppressed },
+        error
+      );
+    }
+  };
+}
+
 export function createFingerprintIntegration(
   config: WorkerConfig,
   logger?: DiscoveryLogger
 ): FingerprintIntegration {
-  const parserPool = createFingerprintParserPool(FINGERPRINT_PARSER_THREADS, {
-    onThreadDeath: ({ pendingParses }) =>
-      logger?.warn({ event: "fingerprint_parser_thread_died", pendingParses })
-  });
+  const parserPool = createFingerprintParserPool(
+    FINGERPRINT_PARSER_THREADS,
+    fingerprintParserReporters(logger)
+  );
   return {
     closeFingerprintParser: () => parserPool.close(),
     fingerprintParserPending: () => parserPool.pendingParses(),

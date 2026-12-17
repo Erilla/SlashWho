@@ -556,7 +556,26 @@ describe("worker logger", () => {
         retryAfterMs: 1,
         runId: "run-3"
       },
-      { event: "fingerprint_parser_thread_died", pendingParses: 1 },
+      {
+        event: "fingerprint_parser_thread_died",
+        reason: "thread_exit",
+        exitCode: 1,
+        pendingParses: 1,
+        poolThreads: 3,
+        poolPendingParses: 2,
+        suppressed: 0,
+        errorName: null,
+        errorCode: null
+      },
+      {
+        event: "fingerprint_parser_fallback",
+        reason: "spawn_failed",
+        poolThreads: 0,
+        poolPendingParses: 0,
+        suppressed: 4,
+        errorName: "RangeError",
+        errorCode: null
+      },
       {
         event: "evidence_resume_sweep",
         resumed: 1,
