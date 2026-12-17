@@ -43,6 +43,7 @@ import {
   type MeasurementScope
 } from "./measurement";
 import { queueWaitMs } from "./queue-wait";
+import type { WorkUsage, WorkWindow } from "./work-usage";
 import { bindThrottleScope } from "./throttle-attribution";
 
 /**
@@ -150,7 +151,15 @@ function scopedBlizzardGateway(
  * through to the emitted record; a resumed run (no context supplied) simply
  * has neither.
  */
-export type DiscoveryExecutionContext = DiscoveryWorkContext & JobTelemetry;
+export type DiscoveryExecutionContext = DiscoveryWorkContext &
+  JobTelemetry & {
+    /**
+     * The delivery's process usage so far, from the worker's job tracker
+     * (#878); read once, as the record is written. Absent outside a tracked
+     * job, and the record then leaves the fields off rather than write zeros.
+     */
+    usage?: WorkWindow["usage"];
+  };
 
 /** See `StructuredLogger` for which level a record is written at. */
 export type DiscoveryLogger = StructuredLogger;
@@ -280,7 +289,16 @@ type DiscoveryRunRecord = {
    */
   errorName?: string;
   errorCode?: string | null;
-};
+} & Partial<
+  Omit<WorkUsage, "overlapping"> & {
+    /**
+     * The most other worker jobs in flight at once during this delivery. The
+     * CPU and loop figures are the whole process's: at 0 they are this
+     * delivery's alone, above it an upper bound (#878).
+     */
+    overlappingJobs: number;
+  }
+>;
 
 export type RetryableDiscoveryError = Error & {
   retryable: true;
@@ -1402,6 +1420,11 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
           record.durationMs = Math.max(0, Math.round(monotonic() - observedAt));
           // An attempt that hit an unexpected error is a failure the
           // queue carries on from, whatever outcome it then reached.
+          const usage = context.usage?.();
+          if (usage) {
+            const { overlapping, ...figures } = usage;
+            Object.assign(record, figures, { overlappingJobs: overlapping });
+          }
           const line = { ...record, ...scope.totals() };
           if (record.errorName === undefined) options.logger.info(line);
           else options.logger.warn(line);

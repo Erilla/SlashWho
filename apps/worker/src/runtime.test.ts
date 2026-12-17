@@ -2222,7 +2222,7 @@ describe("worker runtime", () => {
 
     expect(fakes.handler.execute).toHaveBeenCalledWith(
       "00000000-0000-4000-8000-000000000003",
-      context,
+      { ...context, usage: expect.any(Function) },
       payload
     );
     await runtime.stop();
@@ -2258,7 +2258,8 @@ describe("worker runtime", () => {
       {
         ...context,
         correlationId: "corr-4",
-        enqueuedAt: "2026-08-05T08:00:00.000Z"
+        enqueuedAt: "2026-08-05T08:00:00.000Z",
+        usage: expect.any(Function)
       },
       payload
     );
@@ -2478,6 +2479,76 @@ describe("worker runtime", () => {
       }
     });
     await runtime.stop();
+  });
+
+  describe("job usage (#878)", () => {
+    const runId = "00000000-0000-4000-8000-000000000003";
+    const payload = {
+      runId,
+      key: { region: "eu" as const, realm: "silvermoon", name: "private" }
+    };
+    const context = () => ({
+      attempt: 1,
+      maxAttempts: 5,
+      signal: new AbortController().signal
+    });
+
+    it("hands each discovery delivery a usage window that counts other jobs", async () => {
+      // Break caught: a discovery_run's process-wide CPU read as the run's
+      // own while an evidence job ran alongside it.
+      const fakes = runtimeFakes();
+      const runtime = await createWorkerRuntime(config, fakes.dependencies);
+      let finishEvidence!: () => void;
+      vi.mocked(fakes.evidenceHandler.execute).mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishEvidence = resolve;
+          })
+      );
+      let usage: Record<string, number> | undefined;
+      vi.mocked(fakes.handler.execute).mockImplementationOnce(
+        async (_runId, workContext) => {
+          usage = (
+            workContext as { usage?: () => Record<string, number> }
+          ).usage?.();
+        }
+      );
+
+      const evidence = fakes.evidenceWorkHandler?.({ runId: "e" }, context());
+      await fakes.workHandler?.(payload, context());
+      finishEvidence();
+      await evidence;
+
+      expect(usage).toMatchObject({
+        cpuUserMs: expect.any(Number),
+        eventLoopUtilization: expect.any(Number),
+        overlapping: 1
+      });
+      await runtime.stop();
+    });
+
+    it("counts scheduled and admission jobs as overlapping work", async () => {
+      // Break caught: only the queue's own deliveries were counted, so a
+      // maintenance sweep beside a discovery run went unseen.
+      const fakes = runtimeFakes();
+      const runtime = await createWorkerRuntime(config, fakes.dependencies);
+      let usage: Record<string, number> | undefined;
+      vi.mocked(fakes.handler.execute).mockImplementationOnce(
+        async (_runId, workContext) => {
+          usage = (
+            workContext as { usage?: () => Record<string, number> }
+          ).usage?.();
+        }
+      );
+
+      const cleanup = fakes.maintenanceHandler?.();
+      const admission = fakes.admissionHandler?.(runId);
+      await fakes.workHandler?.(payload, context());
+      await Promise.allSettled([cleanup, admission]);
+
+      expect(usage?.overlapping).toBe(2);
+      await runtime.stop();
+    });
   });
 
   describe("worker_process (#877)", () => {
@@ -4589,7 +4660,8 @@ describe("worker runtime", () => {
       {
         ...context,
         correlationId: undefined,
-        enqueuedAt: payload.enqueuedAt
+        enqueuedAt: payload.enqueuedAt,
+        usage: expect.any(Function)
       },
       payload
     );

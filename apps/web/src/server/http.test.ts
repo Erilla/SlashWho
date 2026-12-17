@@ -1,6 +1,7 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
+  createWorkTracker,
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   upstreamThrottleRecord
@@ -16,6 +17,7 @@ import {
   jsonNoStore,
   notModified,
   resolveCharacterRoute,
+  sharedRequestTracker,
   startResultResponse,
   withHttpRequest
 } from "./http";
@@ -938,5 +940,80 @@ describe("etag helpers", () => {
     expect(response.status).toBe(304);
     expect(response.headers.get("etag")).toBe(etag);
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+});
+
+describe("withHttpRequest process usage (#878)", () => {
+  it("records CPU, loop use and overlapping requests, never in Server-Timing", async () => {
+    // Break caught: no http_request record said whether a dossier assembly
+    // was CPU-bound, or whether another request shared the process with it.
+    const requests = createWorkTracker();
+    const records: Record<string, unknown>[] = [];
+    const logger = {
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
+    };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const slow = withHttpRequest(
+      "dossier",
+      async () => {
+        await held;
+        return Response.json({ ok: true });
+      },
+      logger,
+      undefined,
+      { ...timed, requests }
+    );
+    const quick = await withHttpRequest(
+      "dossier",
+      async () => Response.json({ ok: true }),
+      logger,
+      undefined,
+      { ...timed, requests }
+    );
+    release();
+    await slow;
+
+    expect(records).toHaveLength(2);
+    for (const record of records) {
+      expect(record).toMatchObject({
+        cpuUserMs: expect.any(Number),
+        cpuSystemMs: expect.any(Number),
+        eventLoopUtilization: expect.any(Number),
+        eventLoopActiveMs: expect.any(Number),
+        eventLoopDelayMaxMs: expect.any(Number),
+        overlappingRequests: 1
+      });
+      expect(record).not.toHaveProperty("overlapping");
+    }
+    const header = quick.headers.get("server-timing") ?? "";
+    expect(header).toMatch(/^total;dur=/);
+    expect(header).not.toMatch(/cpu|eventLoop|overlapping/i);
+  });
+
+  it("counts a request alone as overlapping none", async () => {
+    const records: Record<string, unknown>[] = [];
+    await withHttpRequest(
+      "dossier",
+      async () => Response.json({ ok: true }),
+      {
+        info: (value) => records.push(value),
+        warn: (value) => records.push(value)
+      },
+      undefined,
+      { requests: createWorkTracker() }
+    );
+    expect(records[0]?.overlappingRequests).toBe(0);
+  });
+
+  it("shares one tracker across copies of this module", () => {
+    // Next loads the proxy with its own copy of this module (#819); a
+    // tracker per copy would miss the proxy's requests from the count.
+    const target = {};
+    expect(sharedRequestTracker(target)).toBe(sharedRequestTracker(target));
   });
 });

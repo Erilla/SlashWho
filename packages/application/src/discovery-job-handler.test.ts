@@ -2324,6 +2324,64 @@ describe("discovery job handler", () => {
     });
   });
 
+  it("records the delivery's CPU, loop use and overlapping jobs", async () => {
+    // Break caught: no record said whether a sweep was CPU-bound, and
+    // process-wide figures read as the run's own when another job ran
+    // alongside it (#878).
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const records: Array<Record<string, unknown>> = [];
+    const usage = vi.fn(() => ({
+      cpuUserMs: 640,
+      cpuSystemMs: 32,
+      eventLoopUtilization: 0.75,
+      eventLoopActiveMs: 900,
+      eventLoopDelayMaxMs: 41,
+      overlapping: 2
+    }));
+
+    const handler = createDiscoveryJobHandler({
+      repositories,
+      gateway: new MutableGateway(),
+      requestCap: 12,
+      logger: recordingLogger((record) => records.push(record))
+    });
+
+    await handler.execute(run.id, { ...delivery(), usage });
+
+    expect(records[0]).toMatchObject({
+      event: "discovery_run",
+      cpuUserMs: 640,
+      cpuSystemMs: 32,
+      eventLoopUtilization: 0.75,
+      eventLoopActiveMs: 900,
+      eventLoopDelayMaxMs: 41,
+      overlappingJobs: 2
+    });
+    expect(records[0]).not.toHaveProperty("overlapping");
+    // Read as the record is written, so the window covers the whole delivery.
+    expect(usage).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the usage fields off a delivery with no window", async () => {
+    // A resumed run is executed outside a tracked job; zeros there would
+    // read as a free delivery rather than an unmeasured one.
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const records: Array<Record<string, unknown>> = [];
+    const handler = createDiscoveryJobHandler({
+      repositories,
+      gateway: new MutableGateway(),
+      requestCap: 12,
+      logger: recordingLogger((record) => records.push(record))
+    });
+
+    await handler.execute(run.id, delivery());
+
+    expect(records[0]).not.toHaveProperty("cpuUserMs");
+    expect(records[0]).not.toHaveProperty("overlappingJobs");
+  });
+
   it("reports a null queue wait for a job with no enqueue time", async () => {
     const repositories = createMemoryRepositories();
     const run = await repositories.runs.createOrReuse(rootKey, "anonymous");

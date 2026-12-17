@@ -17,6 +17,7 @@ import {
   discoveryQueueEventLoggers,
   logFailure,
   createProcessStatsSampler,
+  createWorkTracker,
   type ProcessStatsSampler,
   type DiscoveryJobHandler,
   type DiscoveryJobHandlerOptions,
@@ -1736,32 +1737,49 @@ export async function createWorkerRuntime(
       backlogDrainMs: elapsedMs(clock, backlogDrainStartedAt),
       recoveredSearches
     });
-    await initializedQueue.workFingerprintAdmissions(
-      fingerprintAdmissionWork(context, dispatchAdmittedFingerprintRun)
+    // Every pg-boss handler runs as one tracked job, so a discovery_run can
+    // say how many others shared the process while it ran (#878).
+    const jobs = createWorkTracker();
+    const admitFingerprintRun = fingerprintAdmissionWork(
+      context,
+      dispatchAdmittedFingerprintRun
+    );
+    await initializedQueue.workFingerprintAdmissions((runId) =>
+      jobs.track(() => admitFingerprintRun(runId))
     );
     // A web edit's rejoins: the web has no webhook, so it enqueues the
     // count and this sends it (#903).
     await initializedQueue.workGroupRejoinNotices?.((rejoins) =>
-      notifyGroupRejoins(
-        createFingerprintAlertNotifier(context.config, {
-          logger: context.logger,
-          throwOnFailure: true
-        }),
-        rejoins,
-        "notice",
-        context.logger,
-        { rethrow: true }
+      jobs.track(() =>
+        notifyGroupRejoins(
+          createFingerprintAlertNotifier(context.config, {
+            logger: context.logger,
+            throwOnFailure: true
+          }),
+          rejoins,
+          "notice",
+          context.logger,
+          { rethrow: true }
+        )
       )
     );
-    await initializedQueue.scheduleEvidenceResume(async () => {
-      // First, so a failing sweep still leaves the tick's record.
-      logWorkerProcess(logger, processStats, handlers.fingerprintParserPending);
-      await evidenceResumeSweep(context);
-    });
+    await initializedQueue.scheduleEvidenceResume(() =>
+      jobs.track(async () => {
+        // First, so a failing sweep still leaves the tick's record.
+        logWorkerProcess(
+          logger,
+          processStats,
+          handlers.fingerprintParserPending
+        );
+        await evidenceResumeSweep(context);
+      })
+    );
     if (applicantSheetTick)
-      await initializedQueue.scheduleApplicantSheetTick(applicantSheetTick);
+      await initializedQueue.scheduleApplicantSheetTick(() =>
+        jobs.track(() => applicantSheetTick())
+      );
     await initializedQueue.scheduleMaintenanceCleanup(() =>
-      maintenanceCleanup(context)
+      jobs.track(() => maintenanceCleanup(context))
     );
     await initializedQueue.work(async (payload, workContext) => {
       // Its own sampler, so the record covers this cycle alone and can sit
@@ -1770,14 +1788,17 @@ export async function createWorkerRuntime(
       const cycleStats = newProcessStatsSampler();
       try {
         await attributeThrottlesTo({ runId: payload.runId }, () =>
-          handlers.handler.execute(
-            payload.runId,
-            {
-              ...workContext,
-              correlationId: payload.correlationId,
-              enqueuedAt: payload.enqueuedAt
-            },
-            payload
+          jobs.track((window) =>
+            handlers.handler.execute(
+              payload.runId,
+              {
+                ...workContext,
+                correlationId: payload.correlationId,
+                enqueuedAt: payload.enqueuedAt,
+                usage: window.usage
+              },
+              payload
+            )
           )
         );
       } finally {
@@ -1793,7 +1814,9 @@ export async function createWorkerRuntime(
     await initializedQueue.workCharacterEvidence(
       async (payload, workContext) => {
         await attributeThrottlesTo({ runId: payload.runId }, () =>
-          handlers.evidenceHandler.execute(payload, workContext)
+          jobs.track(() =>
+            handlers.evidenceHandler.execute(payload, workContext)
+          )
         );
       }
     );
