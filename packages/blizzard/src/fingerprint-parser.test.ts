@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
@@ -11,7 +12,9 @@ import { createBlizzardClient } from "./index";
 import {
   createFingerprintParserPool,
   fingerprintFromBytes,
-  type FingerprintParserPool
+  type FingerprintParserPool,
+  type ParserFallback,
+  type ParserThreadDeath
 } from "./fingerprint-parser";
 import { fixtureResponse } from "./test-fixtures";
 
@@ -169,10 +172,10 @@ describe("fingerprint parser pool thread death", () => {
   it("redoes a parse whose thread dies, and reports the death", async () => {
     // Break caught: a dead thread resolving null reads as schema drift, and a
     // handler that never resolves hangs the sweep.
-    const deaths: number[] = [];
+    const deaths: ParserThreadDeath[] = [];
     const workers: Worker[] = [];
     const pool = createFingerprintParserPool(1, {
-      onThreadDeath: ({ pendingParses }) => deaths.push(pendingParses),
+      onThreadDeath: (death) => deaths.push(death),
       createWorker: (source) => {
         const worker = new Worker(source, { eval: true });
         workers.push(worker);
@@ -189,10 +192,163 @@ describe("fingerprint parser pool thread death", () => {
     const pending = pool.parse(encode(large));
     await workers[0]!.terminate();
     await expect(pending).resolves.toEqual(expected);
-    expect(deaths).toEqual([1]);
+    expect(deaths).toEqual([
+      {
+        reason: "thread_exit",
+        error: undefined,
+        // terminate()'s exit code is not the same on every platform.
+        exitCode: expect.any(Number),
+        pendingParses: 1,
+        poolThreads: 0,
+        poolPendingParses: 0
+      }
+    ]);
     await pool.close();
   });
+
+  it("reports a thread error once, with the error and no exit code, and still parses", async () => {
+    // Break caught: 'error' is followed by 'exit', so a listener per event
+    // would log one loss twice; and the error class was discarded (#871).
+    const deaths: ParserThreadDeath[] = [];
+    const fakes: FakeWorker[] = [];
+    const pool = createFingerprintParserPool(2, {
+      onThreadDeath: (death) => deaths.push(death),
+      createWorker: () => {
+        const fake = new FakeWorker();
+        fakes.push(fake);
+        return asWorker(fake);
+      }
+    });
+    const first = pool.parse(encode(small));
+    const second = pool.parse(encode(small));
+    const failure = new RangeError("out of memory in /srv/app/report.json");
+    fakes[0]!.emit("error", failure);
+    fakes[0]!.emit("exit", 1);
+    await expect(first).resolves.toEqual(new Map([[7, 70]]));
+    expect(deaths).toEqual([
+      {
+        reason: "thread_error",
+        error: failure,
+        exitCode: null,
+        pendingParses: 1,
+        poolThreads: 1,
+        poolPendingParses: 1
+      }
+    ]);
+
+    fakes[1]!.emit("exit", 134);
+    await expect(second).resolves.toEqual(new Map([[7, 70]]));
+    expect(deaths).toHaveLength(2);
+    expect(deaths[1]).toEqual({
+      reason: "thread_exit",
+      error: undefined,
+      exitCode: 134,
+      pendingParses: 1,
+      poolThreads: 0,
+      poolPendingParses: 0
+    });
+    await pool.close();
+  });
+
+  it("reports nothing for the threads close() ends", async () => {
+    const deaths: ParserThreadDeath[] = [];
+    const pool = createFingerprintParserPool(1, {
+      onThreadDeath: (death) => deaths.push(death),
+      createWorker: () => asWorker(new FakeWorker())
+    });
+    const pending = pool.parse(encode(small));
+    await pool.close();
+    await expect(pending).resolves.toEqual(new Map([[7, 70]]));
+    expect(deaths).toEqual([]);
+  });
 });
+
+describe("fingerprint parser pool fallback", () => {
+  it("reports each parse a thread could not start for, and parses it here", async () => {
+    // Break caught: a pool that can never start a thread parsed every body on
+    // the main thread and said nothing, like the pre-#754 worker (#871).
+    const fallbacks: ParserFallback[] = [];
+    const failure = new Error("ERR_WORKER_INIT_FAILED");
+    const pool = createFingerprintParserPool(2, {
+      onFallback: (fallback) => fallbacks.push(fallback),
+      createWorker: () => {
+        throw failure;
+      }
+    });
+    await expect(pool.parse(encode(small))).resolves.toEqual(
+      new Map([[7, 70]])
+    );
+    await expect(pool.parse(encode(small))).resolves.toEqual(
+      new Map([[7, 70]])
+    );
+    const expected: ParserFallback = {
+      reason: "spawn_failed",
+      error: failure,
+      poolThreads: 0,
+      poolPendingParses: 0
+    };
+    expect(fallbacks).toEqual([expected, expected]);
+    await pool.close();
+  });
+
+  it("reports a body that could not be handed to its thread, and parses it here", async () => {
+    const fallbacks: ParserFallback[] = [];
+    const failure = new TypeError("could not clone");
+    const pool = createFingerprintParserPool(1, {
+      onFallback: (fallback) => fallbacks.push(fallback),
+      createWorker: () =>
+        asWorker(
+          new FakeWorker(() => {
+            throw failure;
+          })
+        )
+    });
+    await expect(pool.parse(encode(small))).resolves.toEqual(
+      new Map([[7, 70]])
+    );
+    expect(fallbacks).toEqual([
+      {
+        reason: "post_failed",
+        error: failure,
+        poolThreads: 1,
+        poolPendingParses: 0
+      }
+    ]);
+    await pool.close();
+  });
+
+  it("reports nothing for a parse after close()", async () => {
+    const fallbacks: ParserFallback[] = [];
+    const pool = createFingerprintParserPool(1, {
+      onFallback: (fallback) => fallbacks.push(fallback)
+    });
+    await pool.close();
+    await expect(pool.parse(encode(small))).resolves.toEqual(
+      new Map([[7, 70]])
+    );
+    expect(fallbacks).toEqual([]);
+  });
+});
+
+/** A stand-in thread that never answers, so a test decides how it ends. */
+class FakeWorker extends EventEmitter {
+  constructor(private readonly onPost?: () => void) {
+    super();
+  }
+  postMessage() {
+    this.onPost?.();
+  }
+  ref() {}
+  unref() {}
+  async terminate() {
+    this.emit("exit", 1);
+    return 1;
+  }
+}
+
+const asWorker = (fake: FakeWorker) => fake as unknown as Worker;
+
+const small = { achievements: [{ id: 7, completed_timestamp: 70 }] };
 
 describe("fingerprint parser pool shutdown", () => {
   it("lets a process exit without close()", () => {

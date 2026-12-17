@@ -104,6 +104,35 @@ type PoolThread = {
 };
 
 /**
+ * A thread the pool lost while open. `reason` says which event ended it: an
+ * uncaught `error` (whose `exitCode` is not known yet, so `null`) or an `exit`
+ * with no error before it. `error` is the thread's error, handed over so the
+ * owner can classify it; it carries a message that must never be logged.
+ * `pendingParses` are this thread's, now redone on the calling thread;
+ * `poolThreads` and `poolPendingParses` are what the rest of the pool holds.
+ */
+export type ParserThreadDeath = {
+  reason: "thread_error" | "thread_exit";
+  error: unknown;
+  exitCode: number | null;
+  pendingParses: number;
+  poolThreads: number;
+  poolPendingParses: number;
+};
+
+/**
+ * A parse the open pool ran on the calling thread because no thread could
+ * take it: one could not be started (`spawn_failed`) or would not accept the
+ * body (`post_failed`). `error` is handed over to classify, never to log.
+ */
+export type ParserFallback = {
+  reason: "spawn_failed" | "post_failed";
+  error: unknown;
+  poolThreads: number;
+  poolPendingParses: number;
+};
+
+/**
  * Parses achievements bodies on `size` worker threads. The main thread only
  * hands a body over and builds the small map from what comes back.
  *
@@ -115,11 +144,17 @@ export function createFingerprintParserPool(
   size: number,
   options: {
     /**
-     * Called when a thread dies while the pool is open, with how many parses
-     * it was holding. Those parses are redone on the calling thread, so
-     * without this a pool that cannot run would look like a working one.
+     * Called once for each thread that dies while the pool is open. Its
+     * parses are redone on the calling thread, so without this a pool that
+     * cannot run would look like a working one.
      */
-    onThreadDeath?: (death: { pendingParses: number }) => void;
+    onThreadDeath?: (death: ParserThreadDeath) => void;
+    /**
+     * Called for each parse the open pool runs on the calling thread instead
+     * of a thread. Once per parse: a pool that cannot start threads calls it
+     * for every body, so the owner limits what it logs.
+     */
+    onFallback?: (fallback: ParserFallback) => void;
     /** Starts a thread; replaced only by tests that need to kill one. */
     createWorker?: (source: string) => Worker;
   } = {}
@@ -150,23 +185,61 @@ export function createFingerprintParserPool(
         pending.resolve(fingerprint);
       }
     );
-    const fail = () => {
+    // 'error' is followed by 'exit', and a thread is lost once: whichever
+    // comes first names the reason.
+    const fail = (
+      death: Pick<ParserThreadDeath, "reason" | "error" | "exitCode">
+    ) => {
       if (thread.dead) return;
       thread.dead = true;
       if (!closed)
-        options.onThreadDeath?.({ pendingParses: thread.pending.size });
+        options.onThreadDeath?.({
+          ...death,
+          pendingParses: thread.pending.size,
+          poolThreads: liveThreads(),
+          poolPendingParses: pendingParses()
+        });
       for (const pending of thread.pending.values()) {
         pending.resolve(fingerprintFromBytes(pending.body));
       }
       thread.pending.clear();
     };
-    worker.on("error", fail);
-    worker.on("exit", fail);
+    worker.on("error", (error: unknown) =>
+      fail({ reason: "thread_error", error, exitCode: null })
+    );
+    worker.on("exit", (exitCode: number) =>
+      fail({ reason: "thread_exit", error: undefined, exitCode })
+    );
     // Last, on purpose: on Node 22 adding a "message" listener refs the thread
     // again, so an earlier unref would be silently undone. `parse` refs it
     // for as long as it has a parse pending.
     worker.unref();
     return thread;
+  }
+
+  function liveThreads(): number {
+    return threads.filter((thread) => !thread.dead).length;
+  }
+
+  function pendingParses(): number {
+    return threads.reduce(
+      (sum, thread) => (thread.dead ? sum : sum + thread.pending.size),
+      0
+    );
+  }
+
+  function fallBack(
+    reason: ParserFallback["reason"],
+    error: unknown,
+    body: ArrayBuffer
+  ): AchievementFingerprint | null {
+    options.onFallback?.({
+      reason,
+      error,
+      poolThreads: liveThreads(),
+      poolPendingParses: pendingParses()
+    });
+    return fingerprintFromBytes(body);
   }
 
   function pick(): PoolThread | undefined {
@@ -189,8 +262,8 @@ export function createFingerprintParserPool(
       let thread: PoolThread | undefined;
       try {
         thread = pick();
-      } catch {
-        return Promise.resolve(fingerprintFromBytes(body));
+      } catch (error) {
+        return Promise.resolve(fallBack("spawn_failed", error, body));
       }
       if (!thread) return Promise.resolve(fingerprintFromBytes(body));
 
@@ -206,17 +279,15 @@ export function createFingerprintParserPool(
         thread.pending.set(id, { body: retained, resolve });
         try {
           thread.worker.postMessage({ id, body }, [body]);
-        } catch {
+        } catch (error) {
           thread.pending.delete(id);
           // Ref'd above for this parse; nothing else owes a reply.
           if (thread.pending.size === 0) thread.worker.unref();
-          resolve(fingerprintFromBytes(retained));
+          resolve(fallBack("post_failed", error, retained));
         }
       });
     },
-    pendingParses() {
-      return threads.reduce((sum, thread) => sum + thread.pending.size, 0);
-    },
+    pendingParses,
     async close() {
       closed = true;
       await Promise.all(threads.map((thread) => thread.worker.terminate()));
