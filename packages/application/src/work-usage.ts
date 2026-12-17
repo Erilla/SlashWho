@@ -44,8 +44,11 @@ export type WorkUsageSources = {
 };
 
 export type WorkWindow = {
-  /** The work's figures so far; read it as the record is written. */
-  usage(): WorkUsage;
+  /**
+   * The work's figures so far; read it as the record is written. A
+   * property, not a method, so it can be handed on unbound.
+   */
+  usage: () => WorkUsage;
 };
 
 export type WorkTracker = {
@@ -118,7 +121,7 @@ export function createWorkTracker(
       const cpu = sources.cpuUsage();
       try {
         return await work({
-          usage() {
+          usage: () => {
             const { eventLoopUtilization, eventLoopActiveMs } = loopDelta(
               loop,
               sources.eventLoopUtilization()
