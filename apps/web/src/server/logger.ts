@@ -49,6 +49,13 @@ const allowlist = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
+  // http_request (#878): the process's CPU time and the main loop's busy
+  // time and longest hold-up over the request, beside the three above, and
+  // the peak of other requests in flight meanwhile, which says whether those
+  // process-wide figures are the request's alone. Integers and a ratio only;
+  // pinned to `WORK_USAGE_FIELDS` by the logger test.
+  "eventLoopActiveMs",
+  "overlappingRequests",
   // Performance totals. Integers and booleans only -- never identity.
   "raiderIoMs",
   "raiderIoCalls",

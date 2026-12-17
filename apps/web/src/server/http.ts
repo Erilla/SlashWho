@@ -3,11 +3,14 @@ import {
   BLIZZARD_FAST_CALL_MS,
   bindThrottleScope,
   createMeasurementScope,
+  createWorkTracker,
   databasePoolExhaustions,
   DB_POOL_EXHAUSTED_FIELD,
   type CreateSearchResult,
   type MeasurementScope,
-  type PublicReadAuthorizationResult
+  type PublicReadAuthorizationResult,
+  type WorkTracker,
+  type WorkWindow
 } from "@slashwho/application";
 import {
   dossierStartResponseSchema,
@@ -237,7 +240,35 @@ export type HttpRequestOptions = Readonly<{
    * set, any acquisition timeout the request counted fails the whole request.
    */
   wholeRead?: boolean;
+  /**
+   * The requests this one is counted among for `overlappingRequests`;
+   * the process-wide tracker by default. Injectable for tests.
+   */
+  requests?: WorkTracker;
 }>;
+
+const sharedRequestsKey = Symbol.for("slashwho.web.httpRequests");
+
+/**
+ * Every request `withHttpRequest` wraps, process-wide. Next loads the proxy
+ * with its own copy of this module, as it does the container's (#819), so
+ * the tracker lives on `globalThis` and both copies count into one.
+ */
+export function sharedRequestTracker(target: object = globalThis): WorkTracker {
+  const holder = target as Record<symbol, WorkTracker | undefined>;
+  return (holder[sharedRequestsKey] ??= createWorkTracker());
+}
+
+/**
+ * The process's CPU time, the main loop's busy share and busy time and its
+ * longest hold-up over the request (#878), with the peak of other requests in
+ * flight meanwhile. The figures are the process's: at 0 overlapping they are
+ * this request's alone, above it an upper bound. On the record only.
+ */
+function requestUsage(window: WorkWindow) {
+  const { overlapping, ...usage } = window.usage();
+  return { ...usage, overlappingRequests: overlapping };
+}
 
 /**
  * Every database client was in use for the pool's whole acquisition timeout.
@@ -260,12 +291,25 @@ function serverTimingAllowed(options: HttpRequestOptions): boolean {
   }
 }
 
-export async function withHttpRequest(
+export function withHttpRequest(
   endpoint: string,
   action: (scope: MeasurementScope, correlationId: string) => Promise<Response>,
   logger: HttpLogger = webLogger,
   clock: () => number = performance.now.bind(performance),
   options: HttpRequestOptions = {}
+): Promise<Response> {
+  return (options.requests ?? sharedRequestTracker()).track((window) =>
+    handleHttpRequest(endpoint, action, logger, clock, options, window)
+  );
+}
+
+async function handleHttpRequest(
+  endpoint: string,
+  action: (scope: MeasurementScope, correlationId: string) => Promise<Response>,
+  logger: HttpLogger,
+  clock: () => number,
+  options: HttpRequestOptions,
+  window: WorkWindow
 ): Promise<Response> {
   const correlationId = randomUUID();
   // The fast end of Blizzard's successful calls (#696), on the same threshold
@@ -350,6 +394,7 @@ export async function withHttpRequest(
     ...(count === undefined ? {} : { count }),
     // On the record only: Server-Timing carries durations alone.
     ...(responseBytes === undefined ? {} : { responseBytes }),
+    ...requestUsage(window),
     ...(failure ?? {})
   };
   if (failure === undefined) logger.info(line);

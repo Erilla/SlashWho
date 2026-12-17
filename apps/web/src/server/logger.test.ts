@@ -7,7 +7,8 @@ import {
   DB_POOL_EXHAUSTED_FIELD,
   DB_POOL_WAIT_FIELDS,
   throttleFields,
-  timeoutFields
+  timeoutFields,
+  WORK_USAGE_FIELDS
 } from "@slashwho/application";
 import { createDossierGateways } from "../../../../packages/application/src/dossier-gateways";
 import { withHttpRequest } from "./http";
@@ -106,6 +107,9 @@ const expectedPerformanceFields = [
   "responseBytes",
   "readKind",
   "readTrigger",
+  // Process usage over the request (#878); the rest are in baseFields.
+  "eventLoopActiveMs",
+  "overlappingRequests",
   "assembleBuildMs",
   "assembleBuildCalls",
   "assembleBuildMaxCallMs",
@@ -732,4 +736,26 @@ it("keeps the database error records' fields (#868)", () => {
   });
   for (const record of records)
     expect(record).not.toHaveProperty("droppedFields");
+});
+
+it("keeps every http_request process usage field (#878)", () => {
+  // Break caught: the record spreads the request tracker's fields, which
+  // the source scan cannot see, so a name missing from the allowlist would
+  // be dropped from every request without a test failing.
+  const lines: string[] = [];
+  const logger = createWebLogger({ write: (line: string) => lines.push(line) });
+  const record: Record<string, unknown> = {
+    event: "http_request",
+    endpoint: "dossier",
+    overlappingRequests: 1
+  };
+  WORK_USAGE_FIELDS.forEach((field, index) => {
+    record[field] = 1_000 + index;
+  });
+
+  logger.info(record);
+
+  const written = JSON.parse(lines[0]!);
+  expect(written).toMatchObject(record);
+  expect(written).not.toHaveProperty("droppedFields");
 });
