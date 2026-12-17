@@ -245,7 +245,9 @@ on them (#869). The rule, kept with `StructuredLogger` in
 - `error` (50): the process cannot carry on as it was. Uncaught exceptions,
   unhandled rejections, `worker_start_failed` and `worker_stop_failed`.
 - `warn` (40): something failed and the process carried on. Every `*_failed`
-  and `*_blocked` record, `fingerprint_parser_thread_died`, and a routine
+  and `*_blocked` record, `fingerprint_parser_thread_died` and
+  `fingerprint_parser_fallback` (each reason at most once a minute, with the
+  rest counted in `suppressed`, #871), and a routine
   record whose work threw: a tick, a `discovery_run` that hit an unexpected
   error, an `evidence_job` with outcome `unexpected_error`, a failed
   `http_request`.

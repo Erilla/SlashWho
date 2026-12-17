@@ -47,6 +47,11 @@ const allowlist = new Set([
   // fingerprint_parser_thread_died: how many parses the thread held;
   // worker_process: how many the pool's threads still owe.
   "pendingParses",
+  // fingerprint_parser_thread_died and fingerprint_parser_fallback (#871):
+  // the threads the pool still has and the parses they owe, beside the
+  // closed `reason`, `errorName`, `errorCode`, `exitCode` and `suppressed`.
+  "poolThreads",
+  "poolPendingParses",
   // worker_process, on the five-minute tick and once per discovery cycle
   // (#877): event-loop delay and utilisation, CPU time and memory since the
   // last record. Numbers only; pinned to `PROCESS_STATS_FIELDS` by the
