@@ -193,12 +193,14 @@ export function createFingerprintParserPool(
       if (thread.dead) return;
       thread.dead = true;
       if (!closed)
-        options.onThreadDeath?.({
-          ...death,
-          pendingParses: thread.pending.size,
-          poolThreads: liveThreads(),
-          poolPendingParses: pendingParses()
-        });
+        report(() =>
+          options.onThreadDeath?.({
+            ...death,
+            pendingParses: thread.pending.size,
+            poolThreads: liveThreads(),
+            poolPendingParses: pendingParses()
+          })
+        );
       for (const pending of thread.pending.values()) {
         pending.resolve(fingerprintFromBytes(pending.body));
       }
@@ -217,6 +219,17 @@ export function createFingerprintParserPool(
     return thread;
   }
 
+  // A reporter is the owner's logging, and a broken one must cost a record,
+  // never a parse: a throw here would leave a dead thread's parses unsettled,
+  // or fail the parse that fell back.
+  function report(call: () => void): void {
+    try {
+      call();
+    } catch {
+      // Dropped on purpose; see above.
+    }
+  }
+
   function liveThreads(): number {
     return threads.filter((thread) => !thread.dead).length;
   }
@@ -233,12 +246,14 @@ export function createFingerprintParserPool(
     error: unknown,
     body: ArrayBuffer
   ): AchievementFingerprint | null {
-    options.onFallback?.({
-      reason,
-      error,
-      poolThreads: liveThreads(),
-      poolPendingParses: pendingParses()
-    });
+    report(() =>
+      options.onFallback?.({
+        reason,
+        error,
+        poolThreads: liveThreads(),
+        poolPendingParses: pendingParses()
+      })
+    );
     return fingerprintFromBytes(body);
   }
 

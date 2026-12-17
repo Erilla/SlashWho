@@ -422,7 +422,8 @@ export type FingerprintIntegration = Pick<
  * How often each parser loss or fallback reason may be logged. A pool that
  * cannot start threads falls back, or loses a thread, on every body a sweep
  * reads -- 25 a second -- so after the first record of a reason the rest wait
- * out the interval and the next one counts them in `suppressed`.
+ * out the interval and the next one counts them in `suppressed`. A count still
+ * held when the worker stops is never logged.
  */
 export const FINGERPRINT_PARSER_LOG_INTERVAL_MS = 60_000;
 

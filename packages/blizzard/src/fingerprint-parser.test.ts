@@ -250,6 +250,27 @@ describe("fingerprint parser pool thread death", () => {
     await pool.close();
   });
 
+  it("still redoes a dead thread's parses when the death reporter throws", async () => {
+    // Break caught: a reporter that throws after the thread is marked dead
+    // left its parses unsettled forever, hanging the sweep, and escaped the
+    // worker's listener as an uncaught exception (#957 review).
+    const fakes: FakeWorker[] = [];
+    const pool = createFingerprintParserPool(1, {
+      onThreadDeath: () => {
+        throw new Error("logger broke");
+      },
+      createWorker: () => {
+        const fake = new FakeWorker();
+        fakes.push(fake);
+        return asWorker(fake);
+      }
+    });
+    const pending = pool.parse(encode(small));
+    expect(() => fakes[0]!.emit("exit", 1)).not.toThrow();
+    await expect(pending).resolves.toEqual(new Map([[7, 70]]));
+    await pool.close();
+  });
+
   it("reports nothing for the threads close() ends", async () => {
     const deaths: ParserThreadDeath[] = [];
     const pool = createFingerprintParserPool(1, {
@@ -315,6 +336,38 @@ describe("fingerprint parser pool fallback", () => {
       }
     ]);
     await pool.close();
+  });
+
+  it("still parses when the fallback reporter throws", async () => {
+    // Break caught: a throwing reporter made parse() throw synchronously on
+    // spawn_failed and reject on post_failed (#957 review).
+    const broken = () => {
+      throw new Error("logger broke");
+    };
+    const cannotStart = createFingerprintParserPool(1, {
+      onFallback: broken,
+      createWorker: () => {
+        throw new Error("ERR_WORKER_INIT_FAILED");
+      }
+    });
+    await expect(cannotStart.parse(encode(small))).resolves.toEqual(
+      new Map([[7, 70]])
+    );
+    await cannotStart.close();
+
+    const refuses = createFingerprintParserPool(1, {
+      onFallback: broken,
+      createWorker: () =>
+        asWorker(
+          new FakeWorker(() => {
+            throw new TypeError("could not clone");
+          })
+        )
+    });
+    await expect(refuses.parse(encode(small))).resolves.toEqual(
+      new Map([[7, 70]])
+    );
+    await refuses.close();
   });
 
   it("reports nothing for a parse after close()", async () => {
