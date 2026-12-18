@@ -119,6 +119,8 @@ export type {
   FingerprintAdmission,
   FingerprintAdmissionDispatch,
   FingerprintSweepCursor,
+  FingerprintReleaseReason,
+  RecentDiscoveryRun,
   FingerprintSweepRepository,
   NegativeCacheEntry,
   NegativeCacheRepository,

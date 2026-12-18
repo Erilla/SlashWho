@@ -1072,7 +1072,8 @@ export const fingerprintSweepReservations = pgTable(
     releasedAt: timestamp("released_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     published: boolean("published"),
-    limitationCode: text("limitation_code")
+    limitationCode: text("limitation_code"),
+    releaseReason: text("release_reason")
   },
   (table) => [
     uniqueIndex("fingerprint_sweep_reservations_admission_idx").on(
@@ -1090,6 +1091,10 @@ export const fingerprintSweepReservations = pgTable(
     check(
       "fingerprint_sweep_reservations_expiry_check",
       sql`${table.expiresAt} > ${table.admittedAt}`
+    ),
+    check(
+      "fingerprint_sweep_reservations_release_reason_check",
+      sql`${table.releaseReason} IS NULL OR ${table.releaseReason} IN ('sweep_failed', 'lifetime_exceeded', 'superseded', 'no_progress', 'error', 'cancelled', 'cycle_ended', 'delivery_consumed', 'delivery_abandoned')`
     )
   ]
 );

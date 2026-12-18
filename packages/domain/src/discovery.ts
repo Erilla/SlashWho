@@ -1,5 +1,7 @@
 import { isUpstreamFailure } from "@slashwho/upstream-http";
 
+import { outcomeCause, type FailureCause } from "./failure-cause";
+
 import {
   toRaiderIoUrl,
   type CharacterGuild,
@@ -89,6 +91,14 @@ export type DiscoveryOutcome =
         | "upstream_schema_changed";
       retryable: boolean;
       retryAfterMs?: number;
+      /**
+       * Why a read failed, where a thrown value caused it (#882): absent on
+       * a failure the discovery decided itself, and on `character_not_found`,
+       * which is an answer rather than a fault.
+       */
+      failure?: FailureCause["failure"];
+      status?: FailureCause["status"];
+      cause?: unknown;
     };
 
 export type DiscoverCharacterOptions = {
@@ -224,7 +234,8 @@ function failureOutcome(error: unknown): DiscoveryOutcome {
     return {
       kind: "failure",
       code: "upstream_schema_changed",
-      retryable: false
+      retryable: false,
+      ...outcomeCause(error)
     };
   }
   const retryAfterMs =
@@ -238,7 +249,8 @@ function failureOutcome(error: unknown): DiscoveryOutcome {
     kind: "failure",
     code: "upstream_unavailable",
     retryable: true,
-    ...(retryAfterMs === undefined ? {} : { retryAfterMs })
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    ...outcomeCause(error)
   };
 }
 

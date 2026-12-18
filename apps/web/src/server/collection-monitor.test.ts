@@ -1,4 +1,7 @@
-import type { DiscoveryRun, EvidenceMonitorRun } from "@slashwho/database";
+import type {
+  EvidenceMonitorRun,
+  RecentDiscoveryRun
+} from "@slashwho/database";
 import { describe, expect, it } from "vitest";
 
 import { createCollectionMonitorService } from "./collection-monitor";
@@ -10,8 +13,9 @@ const noDiscoveryRuns = {
 };
 
 function discoveryRun(
-  overrides: Partial<DiscoveryRun> & Pick<DiscoveryRun, "id" | "status">
-): DiscoveryRun {
+  overrides: Partial<RecentDiscoveryRun> &
+    Pick<RecentDiscoveryRun, "id" | "status">
+): RecentDiscoveryRun {
   return {
     rootKey: { region: "eu", realm: "silvermoon", name: overrides.id },
     rootCharacterId: null,
@@ -24,6 +28,7 @@ function discoveryRun(
     startedAt: null,
     completedAt: null,
     snapshotId: null,
+    fingerprintReleaseReason: null,
     ...overrides
   };
 }
@@ -296,6 +301,7 @@ describe("operator collection monitor", () => {
               status: "failed",
               attempt: 3,
               errorCode: "upstream_unavailable",
+              fingerprintReleaseReason: "sweep_failed",
               createdAt: new Date("2026-09-20T11:00:00Z"),
               startedAt: new Date("2026-09-20T11:01:00Z"),
               completedAt: new Date("2026-09-20T11:05:00Z")
@@ -328,7 +334,8 @@ describe("operator collection monitor", () => {
         requestedAt: "2026-09-20T11:58:00.000Z",
         startedAt: "2026-09-20T11:59:00.000Z",
         completedAt: null,
-        errorCode: null
+        errorCode: null,
+        fingerprintReleaseReason: null
       },
       {
         character: { region: "eu", realm: "silvermoon", name: "older" },
@@ -337,7 +344,8 @@ describe("operator collection monitor", () => {
         requestedAt: "2026-09-20T11:00:00.000Z",
         startedAt: "2026-09-20T11:01:00.000Z",
         completedAt: "2026-09-20T11:05:00.000Z",
-        errorCode: "upstream_unavailable"
+        errorCode: "upstream_unavailable",
+        fingerprintReleaseReason: "sweep_failed"
       },
       {
         character: { region: "eu", realm: "silvermoon", name: "oldest" },
@@ -346,7 +354,8 @@ describe("operator collection monitor", () => {
         requestedAt: "2026-09-20T10:00:00.000Z",
         startedAt: "2026-09-20T10:00:05.000Z",
         completedAt: "2026-09-20T10:00:30.000Z",
-        errorCode: null
+        errorCode: null,
+        fingerprintReleaseReason: null
       }
     ]);
   });

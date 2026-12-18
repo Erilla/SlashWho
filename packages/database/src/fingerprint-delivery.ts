@@ -127,7 +127,8 @@ function fencedPool(
       [fence.admissionId, fence.token]
     );
     await client.query(
-      `UPDATE fingerprint_sweep_reservations reservation SET released_at = now()
+      `UPDATE fingerprint_sweep_reservations reservation
+      SET released_at = now(), release_reason = 'delivery_consumed'
       FROM fingerprint_sweep_admissions a WHERE reservation.admission_id = a.id
         AND a.id = $1 AND a.execution_token = $2 AND a.consumed_at IS NOT NULL
         AND reservation.released_at IS NULL`,
@@ -313,7 +314,10 @@ export function createFingerprintDeliveryRepository(
           );
           if (!retired.rows[0]) return;
           await client.query(
-            `UPDATE fingerprint_sweep_reservations SET released_at = coalesce(released_at, now())
+            `UPDATE fingerprint_sweep_reservations
+            SET released_at = coalesce(released_at, now()),
+              release_reason = CASE WHEN released_at IS NULL
+                THEN 'delivery_abandoned' ELSE release_reason END
             WHERE admission_id = $1`,
             [candidate.id]
           );

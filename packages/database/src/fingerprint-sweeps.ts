@@ -571,7 +571,7 @@ export function createFingerprintSweepRepositories(
         });
       },
 
-      async release(reservationId, at) {
+      async release(reservationId, at, reason) {
         if (Number.isNaN(at.valueOf())) {
           throw new RangeError("fingerprint_release_time_invalid");
         }
@@ -579,10 +579,10 @@ export function createFingerprintSweepRepositories(
           await lockFingerprintSweeps(client);
           const result = await client.query<{ admission_id: string }>(
             `UPDATE fingerprint_sweep_reservations
-             SET released_at = $2
+             SET released_at = $2, release_reason = $3
              WHERE id = $1 AND released_at IS NULL
              RETURNING admission_id`,
-            [reservationId, at]
+            [reservationId, at, reason]
           );
           const row = result.rows[0];
           if (!row) throw new Error("fingerprint_reservation_not_active");
@@ -661,7 +661,7 @@ export function createFingerprintSweepRepositories(
           await client.query(
             `WITH released AS (
                UPDATE fingerprint_sweep_reservations reservation
-               SET released_at = $2
+               SET released_at = $2, release_reason = 'cycle_ended'
                FROM fingerprint_sweep_admissions admission
                WHERE reservation.admission_id = admission.id
                  AND admission.discovery_run_id = $1

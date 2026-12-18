@@ -1627,7 +1627,8 @@ describe("discovery job handler", () => {
     expect(events).toEqual(["accounted", "upstream"]);
     expect(repositories.fingerprintSweeps.release).toHaveBeenCalledWith(
       "reservation-failed",
-      expect.any(Date)
+      expect.any(Date),
+      "sweep_failed"
     );
     await expect(
       repositories.snapshots.getCurrent(rootKey)
@@ -1701,7 +1702,8 @@ describe("discovery job handler", () => {
     expect(repositories.fingerprintSweeps.recordRequest).toHaveBeenCalledOnce();
     expect(repositories.fingerprintSweeps.release).toHaveBeenCalledWith(
       "reservation-aborted",
-      expect.any(Date)
+      expect.any(Date),
+      "cancelled"
     );
     await expect(repositories.runs.find(run.id)).resolves.toMatchObject({
       status: "running",
@@ -3284,6 +3286,202 @@ describe("discovery job handler", () => {
     await expect(
       harness.repositories.fingerprintSweeps.getResumeState(rootKey)
     ).resolves.toEqual(cursor);
+  });
+
+  it("names why a continuation sweep failed, beside the chain decision (#882)", async () => {
+    // Break caught: a failed cycle logged `continuation_retrying` and nothing
+    // else, so a Blizzard 5xx, a 403 and a fault in our own code looked alike,
+    // the backoff was invisible, and the released reservation gave no reason.
+    const harness = handlerHarness({
+      roster: rosterOf(400),
+      sweepRequestCap: 50
+    });
+    await harness.handler.execute(harness.runId);
+    const release = vi.spyOn(harness.repositories.fingerprintSweeps, "release");
+    harness.blizzardGateway.getGuildRoster = async () => {
+      throw Object.assign(new Error("blizzard_transient"), {
+        kind: "transient",
+        status: 503,
+        retryAfterMs: 30_000
+      });
+    };
+    const events: Record<string, unknown>[] = [];
+    const handler = handlerFor(harness.repositories, new MutableGateway(), {
+      blizzardGateway: harness.blizzardGateway,
+      logger: recordingLogger((event) => events.push(event)),
+      enqueueFingerprintAdmission: async () => {}
+    });
+
+    await handler.execute(harness.runId, undefined, continuation(harness));
+
+    const runs = events.filter((event) => event.event === "discovery_run");
+    expect(runs).toEqual([
+      expect.objectContaining({
+        outcome: "continuation_retrying",
+        failure: "transient",
+        status: "5xx",
+        // The first failure's 2-minute floor outweighs the 30 s Retry-After.
+        continuationDelayMs: 120_000
+      })
+    ]);
+    expect(runs[0]).not.toHaveProperty("errorName");
+    expect(runs.map(levelOf)).toEqual(["warn"]);
+    expect(release).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Date),
+      "sweep_failed"
+    );
+  });
+
+  it("names a fault outside the upstream path on a first-cycle sweep, and keeps the limitation (#882)", async () => {
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    repositories.fingerprintSweeps.requestAdmission = async () => ({
+      kind: "admitted",
+      reservationId: "reservation-database",
+      requestCap: 300
+    });
+    // The budget write is inside the sweep's catch, so a database failure there
+    // used to read as `upstream_unavailable` like any Blizzard outage.
+    repositories.fingerprintSweeps.recordRequest = async () => {
+      throw Object.assign(new Error("terminating connection"), {
+        code: "57P01"
+      });
+    };
+    const release = vi.fn(async () => {});
+    repositories.fingerprintSweeps.release = release;
+    const events: Record<string, unknown>[] = [];
+
+    await expect(
+      handlerFor(repositories, new MutableGateway(), {
+        blizzardGateway: new MutableBlizzardGateway(),
+        logger: recordingLogger((event) => events.push(event))
+      }).execute(run.id, delivery())
+    ).rejects.toMatchObject({ retryable: true });
+
+    const runs = events.filter((event) => event.event === "discovery_run");
+    expect(runs).toEqual([
+      expect.objectContaining({
+        outcome: "retrying",
+        limitationCode: "upstream_unavailable",
+        failure: "non_upstream",
+        status: "none",
+        errorName: "Error",
+        errorCode: "57P01"
+      })
+    ]);
+    expect(JSON.stringify(runs)).not.toMatch(/terminating/);
+    expect(runs.map(levelOf)).toEqual(["warn"]);
+    expect(release).toHaveBeenCalledWith(
+      "reservation-database",
+      expect.any(Date),
+      "sweep_failed"
+    );
+  });
+
+  it("names why a Raider.IO discovery failed on the retry branch (#882)", async () => {
+    // Break caught: this branch kept only the limitation, and discovery's
+    // catch also covers our own database calls, so a suppression lookup that
+    // failed was logged at info as an upstream outage.
+    const logs = async (setup: (repositories: Repositories) => void) => {
+      const repositories = createMemoryRepositories();
+      const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+      setup(repositories);
+      const events: Record<string, unknown>[] = [];
+      await handlerFor(repositories, new MutableGateway(), {
+        logger: recordingLogger((event) => events.push(event))
+      })
+        .execute(run.id, delivery())
+        .catch(() => undefined);
+      return events.filter((event) => event.event === "discovery_run");
+    };
+
+    const ours = await logs((repositories) => {
+      repositories.suppressions.isActive = async () => {
+        throw Object.assign(new Error("terminating connection"), {
+          code: "57P01"
+        });
+      };
+    });
+    expect(ours).toEqual([
+      expect.objectContaining({
+        outcome: "retrying",
+        limitationCode: "upstream_unavailable",
+        failure: "non_upstream",
+        status: "none",
+        errorName: "Error",
+        errorCode: "57P01"
+      })
+    ]);
+    expect(ours.map(levelOf)).toEqual(["warn"]);
+    expect(JSON.stringify(ours)).not.toMatch(/terminating/);
+  });
+
+  it("names an upstream 5xx on a Raider.IO discovery retry (#882)", async () => {
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const gateway = new MutableGateway();
+    gateway.getCharacter = async () => {
+      throw Object.assign(new Error("raiderio_transient"), {
+        kind: "transient",
+        status: 502
+      });
+    };
+    const events: Record<string, unknown>[] = [];
+    await handlerFor(repositories, gateway, {
+      logger: recordingLogger((event) => events.push(event))
+    })
+      .execute(run.id, delivery())
+      .catch(() => undefined);
+
+    const runs = events.filter((event) => event.event === "discovery_run");
+    expect(runs).toEqual([
+      expect.objectContaining({
+        outcome: "retrying",
+        limitationCode: "upstream_unavailable",
+        failure: "transient",
+        status: "5xx"
+      })
+    ]);
+    expect(runs[0]).not.toHaveProperty("errorName");
+    expect(runs.map(levelOf)).toEqual(["warn"]);
+  });
+
+  it("keeps an unexpected continuation error's cause and backoff (#882)", async () => {
+    const harness = handlerHarness({
+      roster: rosterOf(400),
+      sweepRequestCap: 50
+    });
+    await harness.handler.execute(harness.runId);
+    const release = vi.spyOn(harness.repositories.fingerprintSweeps, "release");
+    harness.repositories.snapshots.amendAndFinishFingerprintSweep =
+      async () => {
+        throw new Error("discovery_run_not_found");
+      };
+    const events: Record<string, unknown>[] = [];
+    const handler = handlerFor(harness.repositories, new MutableGateway(), {
+      blizzardGateway: harness.blizzardGateway,
+      logger: recordingLogger((event) => events.push(event)),
+      enqueueFingerprintAdmission: async () => {}
+    });
+
+    await handler.execute(harness.runId, undefined, continuation(harness));
+
+    const runs = events.filter((event) => event.event === "discovery_run");
+    expect(runs).toEqual([
+      expect.objectContaining({
+        outcome: "continuation_retrying",
+        failure: "non_upstream",
+        errorName: "Error",
+        errorCode: "discovery_run_not_found",
+        continuationDelayMs: 120_000
+      })
+    ]);
+    expect(release).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Date),
+      "error"
+    );
   });
 
   it("re-enqueues a continuation capped before it swept anything", async () => {

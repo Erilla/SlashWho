@@ -778,7 +778,9 @@ describe("discoverCharacter", () => {
     ).resolves.toEqual({
       kind: "failure",
       code: "upstream_schema_changed",
-      retryable: false
+      retryable: false,
+      failure: "schema_drift",
+      status: "none"
     });
   });
 
@@ -796,7 +798,9 @@ describe("discoverCharacter", () => {
     ).resolves.toEqual({
       kind: "failure",
       code: "upstream_schema_changed",
-      retryable: false
+      retryable: false,
+      failure: "schema_drift",
+      status: "none"
     });
   });
 
@@ -953,11 +957,11 @@ describe("discoverCharacter", () => {
   });
 
   it.each([
-    ["transient", "upstream_unavailable", true],
-    ["schema_drift", "upstream_schema_changed", false]
+    ["transient", "upstream_unavailable", true, "transient"],
+    ["schema_drift", "upstream_schema_changed", false, "schema_drift"]
   ] as const)(
     "returns failure rather than a partial snapshot on %s failure",
-    async (kind, code, retryable) => {
+    async (kind, code, retryable, failure) => {
       // Break caught: upstream failures could be mistaken for bounded partial results.
       const outcome = await discoverCharacter(
         altKey,
@@ -965,9 +969,45 @@ describe("discoverCharacter", () => {
         options
       );
 
-      expect(outcome).toEqual({ kind: "failure", code, retryable });
+      expect(outcome).toEqual({
+        kind: "failure",
+        code,
+        retryable,
+        failure,
+        status: "none"
+      });
     }
   );
+
+  it("tells our own fault apart from an upstream outage, keeping it as the cause (#882)", async () => {
+    // Break caught: the discovery's catch also covers our own database calls,
+    // so a suppression-lookup failure read as `upstream_unavailable` like a
+    // Raider.IO outage, with nothing to tell the two apart.
+    const databaseError = Object.assign(new Error("connection terminated"), {
+      code: "57P01"
+    });
+    const outcome = await discoverCharacter(
+      altKey,
+      scriptedGateway({
+        characters: [[altKey, character(altKey, { ownerId: "owner" })]]
+      }),
+      {
+        ...options,
+        isSuppressed: async () => {
+          throw databaseError;
+        }
+      }
+    );
+
+    expect(outcome).toMatchObject({
+      kind: "failure",
+      code: "upstream_unavailable",
+      retryable: true,
+      failure: "non_upstream",
+      status: "none"
+    });
+    expect(outcome.kind === "failure" && outcome.cause).toBe(databaseError);
+  });
 
   it("preserves an upstream retry delay on transient failure", async () => {
     // Break caught: the worker could retry before a longer upstream Retry-After.
@@ -992,7 +1032,9 @@ describe("discoverCharacter", () => {
       kind: "failure",
       code: "upstream_unavailable",
       retryable: true,
-      retryAfterMs: 30_000
+      retryAfterMs: 30_000,
+      failure: "transient",
+      status: "none"
     });
   });
 

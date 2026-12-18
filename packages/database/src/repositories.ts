@@ -2,6 +2,7 @@ import type {
   DiscoveryRunStatus,
   EvidenceRunOrigin,
   EvidenceRunRequestOrigin,
+  FingerprintReleaseReason,
   PublicErrorCode,
   SnapshotState
 } from "@slashwho/contracts";
@@ -36,6 +37,15 @@ export interface DiscoveryRun {
   completedAt: Date | null;
   snapshotId: string | null;
 }
+
+/**
+ * A discovery run as the operator monitor lists it: with why its latest
+ * fingerprint reservation was released (#882), or null when it finished, is
+ * still held, or the run never reserved one.
+ */
+export type RecentDiscoveryRun = DiscoveryRun & {
+  fingerprintReleaseReason: FingerprintReleaseReason | null;
+};
 
 export interface SnapshotCharacterInput {
   key: CharacterKey;
@@ -1689,6 +1699,8 @@ export type FingerprintAdmissionDispatch =
   | { kind: "not_due" }
   | { kind: "settled" };
 
+export type { FingerprintReleaseReason };
+
 export interface FingerprintSweepRepository {
   requestAdmission(input: {
     runId: string;
@@ -1709,7 +1721,11 @@ export interface FingerprintSweepRepository {
     reservationId: string,
     input: { published: boolean; at: Date; limitationCode: string | null }
   ): Promise<void>;
-  release(reservationId: string, at: Date): Promise<void>;
+  release(
+    reservationId: string,
+    at: Date,
+    reason: FingerprintReleaseReason
+  ): Promise<void>;
   getResumeState(key: CharacterKey): Promise<{
     resumeAfter: string;
     historicalGuilds: readonly CharacterGuild[];
@@ -2296,7 +2312,7 @@ export interface Repositories {
     /** Every active run for any of these keys, for a dossier-wide state read. */
     findActiveMany(keys: readonly CharacterKey[]): Promise<DiscoveryRun[]>;
     /** The most recently requested runs, newest first, for the operator monitor. */
-    listRecent(limit: number): Promise<readonly DiscoveryRun[]>;
+    listRecent(limit: number): Promise<readonly RecentDiscoveryRun[]>;
   };
   snapshots: SnapshotRepository;
   characters: CharacterRepository;

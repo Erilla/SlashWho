@@ -187,7 +187,8 @@ describe("CollectionMonitorClient", () => {
               requestedAt: "2026-09-20T12:02:00.000Z",
               startedAt: "2026-09-20T12:02:01.000Z",
               completedAt: null,
-              errorCode: null
+              errorCode: null,
+              fingerprintReleaseReason: null
             },
             {
               character: { region: "us", realm: "illidan", name: "oldest" },
@@ -196,7 +197,8 @@ describe("CollectionMonitorClient", () => {
               requestedAt: "2026-09-20T11:00:00.000Z",
               startedAt: "2026-09-20T11:00:02.000Z",
               completedAt: "2026-09-20T11:04:00.000Z",
-              errorCode: "upstream_unavailable"
+              errorCode: "upstream_unavailable",
+              fingerprintReleaseReason: "lifetime_exceeded"
             }
           ]
         }}
@@ -214,6 +216,11 @@ describe("CollectionMonitorClient", () => {
     expect(rows[0]).toHaveTextContent("running");
     expect(rows[0]).toHaveTextContent("20 Sept 2026, 12:02:00");
     expect(rows[1]).toHaveTextContent("upstream_unavailable");
+    // #882: why the run's sweep reservation was released.
+    expect(
+      within(table).getByRole("columnheader", { name: "Sweep released" })
+    ).toBeInTheDocument();
+    expect(rows[1]).toHaveTextContent("lifetime_exceeded");
     expect(
       within(table).getByRole("link", { name: /newest — draenor/i })
     ).toHaveAttribute("href", "/dossiers/eu/draenor/newest");

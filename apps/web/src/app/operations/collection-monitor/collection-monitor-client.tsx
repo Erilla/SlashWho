@@ -439,12 +439,13 @@ export function CollectionMonitorView({
                 <th scope="col">Finished</th>
                 <th scope="col">Attempt</th>
                 <th scope="col">Error</th>
+                <th scope="col">Sweep released</th>
               </tr>
             </thead>
             <tbody>
               {monitor.discoveryRuns.length === 0 ? (
                 <tr>
-                  <td colSpan={7}>No discovery runs have been requested.</td>
+                  <td colSpan={8}>No discovery runs have been requested.</td>
                 </tr>
               ) : (
                 monitor.discoveryRuns.map((run) => (
@@ -460,6 +461,7 @@ export function CollectionMonitorView({
                     <td>{dateTime(run.completedAt)}</td>
                     <td>{run.attempt}</td>
                     <td>{code(run.errorCode)}</td>
+                    <td>{code(run.fingerprintReleaseReason)}</td>
                   </tr>
                 ))
               )}
