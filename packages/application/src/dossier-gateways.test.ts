@@ -152,12 +152,19 @@ describe("rankings failure attribution", () => {
         failureCode: "timeout"
       });
     for (const scope of scopes)
-      expect(scope.totals()).toMatchObject({
-        raiderIoRankingsFailureTimeout: 1
-      });
+      expect(scope.totals()).toEqual(
+        expect.objectContaining({
+          raiderIoRankingsFailures: 1,
+          raiderIoRankingsFailureTimeout: 1
+        })
+      );
+    for (const scope of scopes)
+      expect(scope.totals()).not.toHaveProperty(
+        "raiderIoRankingsFailureThrown"
+      );
   });
 
-  it("counts unwrapped rejections as network without retaining their payload", async () => {
+  it("counts an unwrapped rejection as thrown, apart from a provider network failure (#892)", async () => {
     const { gatewaysFor } = build(async () => {
       throw new Error("https://secret/PRIVATE_GUILD PRIVATE_BODY");
     });
@@ -170,7 +177,13 @@ describe("rankings failure attribution", () => {
       code: "unavailable",
       failureCode: "network"
     });
-    expect(scope.totals()).toMatchObject({ raiderIoRankingsFailureNetwork: 1 });
+    expect(scope.totals()).toMatchObject({
+      raiderIoRankingsFailures: 1,
+      raiderIoRankingsFailureThrown: 1
+    });
+    expect(scope.totals()).not.toHaveProperty(
+      "raiderIoRankingsFailureNetwork"
+    );
     expect(JSON.stringify([result, scope.totals()])).not.toMatch(
       /PRIVATE_|https:/
     );
@@ -228,6 +241,7 @@ describe("rankings failure attribution", () => {
     );
     await visitor.raiderio.getMythicBossRankings(request);
     expect(scope.totals()).toMatchObject({
+      raiderIoRankingsFailures: 3,
       raiderIoRankingsFailureHttp4xx: 2,
       raiderIoRankingsFailureThrottled: 1
     });
