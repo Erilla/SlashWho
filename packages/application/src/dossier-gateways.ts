@@ -7,8 +7,7 @@ import type {
 import type {
   RaiderIoGateway,
   MythicBossRankingsOptions,
-  MythicBossRankingsResult,
-  RankingsFailureCode
+  MythicBossRankingsResult
 } from "@slashwho/raiderio";
 
 import { awaitWithAbort } from "./abort";
@@ -18,6 +17,11 @@ import { createConcurrencyLimiter } from "./concurrency";
 import type { ApplicationConfig } from "./config";
 import { rankingRequestKey } from "./historic-world-rank";
 import type { MeasurementScope } from "./measurement";
+import {
+  countRankingsLimitation,
+  countThrownRankingsLookup,
+  isTimeout
+} from "./rankings-failure-counts";
 
 /**
  * How long one provider call the dossier read makes may take. A Blizzard read
@@ -70,39 +74,6 @@ class RankingLookupFailure extends Error {
     readonly result: Extract<MythicBossRankingsResult, { kind: "limitation" }>
   ) {
     super("rankings_unavailable");
-  }
-}
-
-const rankingFailureFields = new Map<RankingsFailureCode, string>([
-  ["not_found", "raiderIoRankingsFailureNotFound"],
-  ["http_4xx", "raiderIoRankingsFailureHttp4xx"],
-  ["http_5xx", "raiderIoRankingsFailureHttp5xx"],
-  ["timeout", "raiderIoRankingsFailureTimeout"],
-  ["network", "raiderIoRankingsFailureNetwork"],
-  ["schema", "raiderIoRankingsFailureSchema"],
-  ["throttled", "raiderIoRankingsFailureThrottled"],
-  ["private", "raiderIoRankingsFailurePrivate"]
-]);
-
-function rankingFailureField(
-  result: Extract<MythicBossRankingsResult, { kind: "limitation" }>
-): string {
-  if (result.failureCode) {
-    const field = rankingFailureFields.get(result.failureCode);
-    if (field) return field;
-  }
-  switch (result.code) {
-    case "not_found":
-      return "raiderIoRankingsFailureNotFound";
-    case "private":
-      return "raiderIoRankingsFailurePrivate";
-    case "schema_drift":
-      return "raiderIoRankingsFailureSchema";
-    case "rate_limited":
-      return "raiderIoRankingsFailureThrottled";
-    case "unavailable":
-    case "request_cap":
-      return "raiderIoRankingsFailureNetwork";
   }
 }
 
@@ -328,20 +299,22 @@ export function createDossierGateways(options: {
             );
           } catch (error) {
             signal?.throwIfAborted();
-            const result =
-              error instanceof RankingLookupFailure
-                ? error.result
-                : {
-                    kind: "limitation" as const,
-                    code: "unavailable" as const,
-                    failureCode:
-                      error instanceof Error && error.name === "TimeoutError"
-                        ? ("timeout" as const)
-                        : ("network" as const),
-                    observedAt: new Date().toISOString()
-                  };
-            scope?.increment(rankingFailureField(result));
-            return result;
+            if (error instanceof RankingLookupFailure) {
+              countRankingsLimitation(scope, error.result);
+              return error.result;
+            }
+            // Not a provider answer: a provider timeout, a cache at
+            // capacity or a bug, counted apart from what Raider.IO reported
+            // (#892). The reader still sees it as `unavailable`.
+            countThrownRankingsLookup(scope, error);
+            return {
+              kind: "limitation" as const,
+              code: "unavailable" as const,
+              failureCode: isTimeout(error)
+                ? ("timeout" as const)
+                : ("network" as const),
+              observedAt: new Date().toISOString()
+            };
           }
         }
       }

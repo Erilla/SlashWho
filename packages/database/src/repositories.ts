@@ -1053,6 +1053,20 @@ export interface StagedEvidenceCollection {
   }>;
 }
 
+/** Rankings lookup failures by closed class; `total` is their sum (#892). */
+export type RaiderIoRankingsFailureCounts = Readonly<{
+  total: number;
+  notFound: number;
+  http4xx: number;
+  http5xx: number;
+  timeout: number;
+  network: number;
+  schema: number;
+  throttled: number;
+  private: number;
+  thrown: number;
+}>;
+
 /**
  * What one attempt of an evidence run spent, and the configuration it spent it
  * under. Written once per attempt, from the same record the `evidence_job` log
@@ -1119,6 +1133,13 @@ export type EvidenceRunCost = Readonly<{
     raiderIoLoggedEncounters?: number;
     blizzardAchievements?: number;
   }>;
+  /**
+   * Why the attempt's Raider.IO rankings lookups failed (#892): the total and
+   * one count per closed class, which partition it. Absent or null is not
+   * counted, stored as null in every column -- never a zero, which is an
+   * attempt whose lookups all answered.
+   */
+  raiderIoRankingsFailures?: RaiderIoRankingsFailureCounts | null;
   /**
    * What attendance recovery was asked to do and what it yielded, so its cost
    * can be weighed against its return. Each is null when that step did not

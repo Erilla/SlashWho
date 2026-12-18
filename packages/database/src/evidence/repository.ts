@@ -2088,13 +2088,23 @@ export function createEvidenceRepositories(
              warcraft_logs_historic_alias_ms, db_ms, db_max_call_name, origin,
              history_actor_requests, guild_report_requests,
              raiderio_logged_encounter_requests,
-             points_reset_in_seconds_before
+             points_reset_in_seconds_before,
+             raiderio_rankings_failures,
+             raiderio_rankings_failure_not_found,
+             raiderio_rankings_failure_http_4xx,
+             raiderio_rankings_failure_http_5xx,
+             raiderio_rankings_failure_timeout,
+             raiderio_rankings_failure_network,
+             raiderio_rankings_failure_schema,
+             raiderio_rankings_failure_throttled,
+             raiderio_rankings_failure_private,
+             raiderio_rankings_failure_thrown
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                    $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
                    $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
                    $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45,
-                   $46)
+                   $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56)
            ON CONFLICT (run_id, attempt) DO UPDATE SET
              recorded_at = now(),
              outcome = EXCLUDED.outcome,
@@ -2143,7 +2153,26 @@ export function createEvidenceRepositories(
              guild_report_requests = EXCLUDED.guild_report_requests,
              raiderio_logged_encounter_requests = EXCLUDED.raiderio_logged_encounter_requests,
              points_reset_in_seconds_before =
-               EXCLUDED.points_reset_in_seconds_before`,
+               EXCLUDED.points_reset_in_seconds_before,
+             raiderio_rankings_failures = EXCLUDED.raiderio_rankings_failures,
+             raiderio_rankings_failure_not_found =
+               EXCLUDED.raiderio_rankings_failure_not_found,
+             raiderio_rankings_failure_http_4xx =
+               EXCLUDED.raiderio_rankings_failure_http_4xx,
+             raiderio_rankings_failure_http_5xx =
+               EXCLUDED.raiderio_rankings_failure_http_5xx,
+             raiderio_rankings_failure_timeout =
+               EXCLUDED.raiderio_rankings_failure_timeout,
+             raiderio_rankings_failure_network =
+               EXCLUDED.raiderio_rankings_failure_network,
+             raiderio_rankings_failure_schema =
+               EXCLUDED.raiderio_rankings_failure_schema,
+             raiderio_rankings_failure_throttled =
+               EXCLUDED.raiderio_rankings_failure_throttled,
+             raiderio_rankings_failure_private =
+               EXCLUDED.raiderio_rankings_failure_private,
+             raiderio_rankings_failure_thrown =
+               EXCLUDED.raiderio_rankings_failure_thrown`,
           [
             cost.runId,
             cost.attempt,
@@ -2190,7 +2219,18 @@ export function createEvidenceRepositories(
             cost.requests.historyActors ?? 0,
             cost.requests.guildReports ?? 0,
             cost.requests.raiderIoLoggedEncounters ?? 0,
-            cost.pointsResetInSecondsBefore ?? null
+            cost.pointsResetInSecondsBefore ?? null,
+            // Null when not counted, never zero (#892).
+            cost.raiderIoRankingsFailures?.total ?? null,
+            cost.raiderIoRankingsFailures?.notFound ?? null,
+            cost.raiderIoRankingsFailures?.http4xx ?? null,
+            cost.raiderIoRankingsFailures?.http5xx ?? null,
+            cost.raiderIoRankingsFailures?.timeout ?? null,
+            cost.raiderIoRankingsFailures?.network ?? null,
+            cost.raiderIoRankingsFailures?.schema ?? null,
+            cost.raiderIoRankingsFailures?.throttled ?? null,
+            cost.raiderIoRankingsFailures?.private ?? null,
+            cost.raiderIoRankingsFailures?.thrown ?? null
           ]
         );
       },
