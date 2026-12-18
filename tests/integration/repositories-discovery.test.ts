@@ -68,6 +68,11 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
       [first.id, "failed", "upstream_unavailable"]
     ]);
     expect(newestTwo.map((run) => run.id)).toEqual([third.id, second.id]);
+    expect(all.map((run) => run.fingerprintReleaseReason)).toEqual([
+      null,
+      null,
+      null
+    ]);
   });
 
   it("round-trips a character's guild through the snapshot", async () => {
@@ -1766,6 +1771,11 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
         [admitted.reservationId]
       )
     ).resolves.toMatchObject({ rows: [{ release_reason: "cycle_ended" }] });
+    // The operator monitor shows it beside the run.
+    const recent = await repositories.runs.listRecent(50);
+    expect(
+      recent.find((listed) => listed.id === run.id)?.fingerprintReleaseReason
+    ).toBe("cycle_ended");
   });
 
   it("keeps an admitted sweep dispatch-pending until its discovery job is durably enqueued", async () => {

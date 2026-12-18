@@ -2,7 +2,11 @@ import { isFresh, isSweepDue, type CharacterKey } from "@slashwho/domain";
 import type { Pool } from "pg";
 import { runCorrelationId } from "./correlation-id";
 import { type RunRow, mapRun } from "./mappers";
-import type { Repositories, DiscoveryRun } from "./repositories";
+import type {
+  Repositories,
+  DiscoveryRun,
+  FingerprintReleaseReason
+} from "./repositories";
 import { one, withTransaction } from "./sql";
 import {
   loadGroupRead,
@@ -417,13 +421,37 @@ export function createDiscoveryRunRepositories(
       },
 
       async listRecent(limit) {
-        const result = await pool.query<RunRow>(
-          `SELECT * FROM discovery_runs
-           ORDER BY created_at DESC, id DESC
-           LIMIT $1`,
+        // Each run's latest admission says why its reservation was released;
+        // one pass over the admissions of the listed runs, not one per run.
+        const result = await pool.query<
+          RunRow & {
+            fingerprint_release_reason: FingerprintReleaseReason | null;
+          }
+        >(
+          `WITH recent AS (
+             SELECT * FROM discovery_runs
+             ORDER BY created_at DESC, id DESC
+             LIMIT $1
+           ),
+           latest AS (
+             SELECT DISTINCT ON (admission.discovery_run_id)
+               admission.discovery_run_id, reservation.release_reason
+             FROM fingerprint_sweep_admissions admission
+             LEFT JOIN fingerprint_sweep_reservations reservation
+               ON reservation.admission_id = admission.id
+             WHERE admission.discovery_run_id IN (SELECT id FROM recent)
+             ORDER BY admission.discovery_run_id, admission.queue_order DESC
+           )
+           SELECT recent.*, latest.release_reason AS fingerprint_release_reason
+           FROM recent
+           LEFT JOIN latest ON latest.discovery_run_id = recent.id
+           ORDER BY recent.created_at DESC, recent.id DESC`,
           [limit]
         );
-        return result.rows.map(mapRun);
+        return result.rows.map((row) => ({
+          ...mapRun(row),
+          fingerprintReleaseReason: row.fingerprint_release_reason
+        }));
       }
     }
   };

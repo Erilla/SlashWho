@@ -83,7 +83,13 @@ export const collectionMonitorDiscoveryRunSchema = z
     requestedAt: timestampSchema,
     startedAt: timestampSchema.nullable(),
     completedAt: timestampSchema.nullable(),
-    errorCode: z.string().min(1).nullable()
+    errorCode: z.string().min(1).nullable(),
+    /**
+     * Why the run's latest fingerprint reservation was released without
+     * finishing (#882): a closed code, or null when it finished, is still
+     * held, or none was reserved.
+     */
+    fingerprintReleaseReason: z.string().min(1).nullable()
   })
   .strict();
 
