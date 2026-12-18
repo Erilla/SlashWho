@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const searchCalls: unknown[] = [];
+const searchCalls: { key: unknown; raidId: unknown; overrides?: unknown }[] =
+  [];
+let signedInAccount: string | null = null;
+let passwordChangeRequired = false;
 const ryun = { region: "eu", realm: "silvermoon", name: "ryun" } as const;
 const alt = { region: "eu", realm: "silvermoon", name: "alt" } as const;
 /** One character's outcome, as the service reports it. */
@@ -16,8 +19,13 @@ let result: unknown = searched({ kind: "queued" });
 let authorization: unknown = { allowed: true };
 
 const dossiers = {
-  async searchTier(key: unknown, raidId: unknown) {
-    searchCalls.push({ key, raidId });
+  async searchTier(
+    key: unknown,
+    raidId: unknown,
+    _scope?: unknown,
+    overrides?: unknown
+  ) {
+    searchCalls.push({ key, raidId, overrides });
     return result;
   }
 };
@@ -28,7 +36,42 @@ const searches = {
 };
 
 vi.mock("../../../../../../../../../server/container", () => ({
-  getContainer: async () => ({ dossiers, searches })
+  getContainer: async () => ({
+    dossiers,
+    searches,
+    accountAuth: {
+      authenticate: async () => ({
+        principal: signedInAccount
+          ? {
+              kind: "account",
+              accountId: signedInAccount,
+              passwordChangeRequired
+            }
+          : null
+      })
+    },
+    accountCredentials: {
+      resolve: async (accountId: string, provider: string) =>
+        provider === "warcraftlogs"
+          ? {
+              values: {
+                clientId: `${accountId}-id`,
+                clientSecret: `${accountId}-key`
+              },
+              version: 2
+            }
+          : null
+    }
+  })
+}));
+
+vi.mock("../../../../../../../../../server/config", () => ({
+  loadWebConfig: () => ({
+    dossier: {
+      raiderIoBaseUrl: "https://raider.io",
+      raiderIoTimeoutMs: 10_000
+    }
+  })
 }));
 
 import { POST } from "./route";
@@ -49,18 +92,25 @@ function context(
   };
 }
 
-function request(): Request {
+function request(headers: Record<string, string> = {}): Request {
   return new Request(
     "https://slashwho.example/api/dossiers/eu/silvermoon/ryun/tiers/1179/search",
-    { method: "POST", headers: { "x-real-ip": "203.0.113.8" } }
+    { method: "POST", headers: { "x-real-ip": "203.0.113.8", ...headers } }
   );
 }
+
+const visitorKey = {
+  "x-wcl-client-id": "visitor-id",
+  "x-wcl-client-secret": "visitor-secret"
+};
 
 describe("dossier tier search route", () => {
   beforeEach(() => {
     searchCalls.length = 0;
     result = searched({ kind: "queued" });
     authorization = { allowed: true };
+    signedInAccount = null;
+    passwordChangeRequired = false;
   });
 
   it("queues a search of the one tier it names, and says so per character", async () => {
@@ -88,7 +138,7 @@ describe("dossier tier search route", () => {
         }
       ]
     });
-    expect(searchCalls).toEqual([{ key: ryun, raidId: "1179" }]);
+    expect(searchCalls).toEqual([{ key: ryun, raidId: "1179", overrides: {} }]);
   });
 
   it("accepts a press that queued one character while another cooled down", async () => {
@@ -206,5 +256,55 @@ describe("dossier tier search route", () => {
 
     expect(response.status).toBe(400);
     expect(searchCalls).toEqual([]);
+  });
+
+  // Break caught (#855): the route resolved keys only for a signed-in
+  // account, so a signed-out visitor's search spent the service's allowance.
+  it("passes a signed-out visitor's Warcraft Logs key to the search", async () => {
+    await POST(request(visitorKey), context());
+
+    expect(searchCalls).toHaveLength(1);
+    const overrides = searchCalls[0]!.overrides as Record<string, unknown>;
+    expect(overrides.wclCredentials).toEqual({
+      clientId: "visitor-id",
+      clientSecret: "visitor-secret"
+    });
+    expect(overrides.wclCredentialRef).toBeUndefined();
+  });
+
+  it("passes no Warcraft Logs key when a visitor sends an incomplete pair", async () => {
+    for (const headers of [
+      {},
+      { "x-wcl-client-secret": "visitor-secret" },
+      { "x-wcl-client-id": "  ", "x-wcl-client-secret": "visitor-secret" }
+    ]) {
+      await POST(request(headers), context());
+    }
+
+    expect(
+      searchCalls.map(
+        (call) => (call.overrides as Record<string, unknown>).wclCredentials
+      )
+    ).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("searches with a signed-in account's saved key, not the browser's", async () => {
+    signedInAccount = "alice";
+
+    await POST(request(visitorKey), context());
+
+    expect(searchCalls[0]!.overrides).toMatchObject({
+      wclCredentialRef: { accountId: "alice", credentialVersion: 2 },
+      wclCredentials: { clientId: "alice-id", clientSecret: "alice-key" }
+    });
+  });
+
+  it("searches for a restricted account with no key at all", async () => {
+    signedInAccount = "alice";
+    passwordChangeRequired = true;
+
+    await POST(request(visitorKey), context());
+
+    expect(searchCalls[0]!.overrides).toEqual({});
   });
 });

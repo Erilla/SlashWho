@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const refreshCalls: unknown[] = [];
+const refreshCalls: { key: unknown; scope: unknown; overrides: unknown }[] = [];
 const rebuildCalls: unknown[] = [];
+let signedInAccount: string | null = null;
+let passwordChangeRequired = false;
 
 const dossiers = {
-  async refreshCharacter(key: unknown, scope: unknown) {
-    refreshCalls.push({ key, scope });
+  async refreshCharacter(key: unknown, scope: unknown, overrides?: unknown) {
+    refreshCalls.push({ key, scope, overrides });
     return { mode: "full" as const, lastCollectedAt: null, clearedTiers: 0 };
   },
   async rebuildCharacter(key: unknown) {
@@ -15,7 +17,41 @@ const dossiers = {
 };
 
 vi.mock("../../../../../../../server/container", () => ({
-  getContainer: async () => ({ dossiers })
+  getContainer: async () => ({
+    dossiers,
+    accountAuth: {
+      authenticate: async () => ({
+        principal: signedInAccount
+          ? {
+              kind: "account",
+              accountId: signedInAccount,
+              passwordChangeRequired
+            }
+          : null
+      })
+    },
+    accountCredentials: {
+      resolve: async (accountId: string, provider: string) =>
+        provider === "warcraftlogs"
+          ? {
+              values: {
+                clientId: `${accountId}-id`,
+                clientSecret: `${accountId}-key`
+              },
+              version: 2
+            }
+          : null
+    }
+  })
+}));
+
+vi.mock("../../../../../../../server/config", () => ({
+  loadWebConfig: () => ({
+    dossier: {
+      raiderIoBaseUrl: "https://raider.io",
+      raiderIoTimeoutMs: 10_000
+    }
+  })
 }));
 
 import { POST } from "./route";
@@ -24,21 +60,28 @@ const characterContext = {
   params: Promise.resolve({ region: "eu", realm: "silvermoon", name: "ryii" })
 };
 
-function request(body?: string): Request {
+function request(body?: string, headers: Record<string, string> = {}): Request {
   return new Request(
     "https://slashwho.example/api/dossiers/eu/silvermoon/ryii/refresh",
     {
       method: "POST",
-      headers: { "x-real-ip": "203.0.113.8" },
+      headers: { "x-real-ip": "203.0.113.8", ...headers },
       ...(body === undefined ? {} : { body })
     }
   );
 }
 
+const visitorKey = {
+  "x-wcl-client-id": "visitor-id",
+  "x-wcl-client-secret": "visitor-secret"
+};
+
 describe("dossier refresh route", () => {
   beforeEach(() => {
     refreshCalls.length = 0;
     rebuildCalls.length = 0;
+    signedInAccount = null;
+    passwordChangeRequired = false;
   });
 
   // Hard requirement. The endpoint is unauthenticated, which is tolerable at
@@ -69,5 +112,55 @@ describe("dossier refresh route", () => {
       lastCollectedAt: null
     });
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  // Break caught (#855): the route resolved keys only for a signed-in
+  // account, so a signed-out visitor's refresh spent the service's allowance.
+  it("passes a signed-out visitor's Warcraft Logs key to the refresh", async () => {
+    await POST(request(undefined, visitorKey), characterContext);
+
+    expect(refreshCalls).toHaveLength(1);
+    const overrides = refreshCalls[0]!.overrides as Record<string, unknown>;
+    expect(overrides.wclCredentials).toEqual({
+      clientId: "visitor-id",
+      clientSecret: "visitor-secret"
+    });
+    expect(overrides.wclCredentialRef).toBeUndefined();
+  });
+
+  it("passes no Warcraft Logs key when a visitor sends an incomplete pair", async () => {
+    for (const headers of [
+      {},
+      { "x-wcl-client-id": "visitor-id" },
+      { "x-wcl-client-id": "visitor-id", "x-wcl-client-secret": "   " }
+    ]) {
+      await POST(request(undefined, headers), characterContext);
+    }
+
+    expect(
+      refreshCalls.map(
+        (call) => (call.overrides as Record<string, unknown>).wclCredentials
+      )
+    ).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("refreshes with a signed-in account's saved key, not the browser's", async () => {
+    signedInAccount = "alice";
+
+    await POST(request(undefined, visitorKey), characterContext);
+
+    expect(refreshCalls[0]!.overrides).toMatchObject({
+      wclCredentialRef: { accountId: "alice", credentialVersion: 2 },
+      wclCredentials: { clientId: "alice-id", clientSecret: "alice-key" }
+    });
+  });
+
+  it("refreshes a restricted account with no key at all", async () => {
+    signedInAccount = "alice";
+    passwordChangeRequired = true;
+
+    await POST(request(undefined, visitorKey), characterContext);
+
+    expect(refreshCalls[0]!.overrides).toEqual({});
   });
 });
