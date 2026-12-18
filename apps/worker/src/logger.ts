@@ -84,6 +84,9 @@ const allowlist = new Set([
   "fingerprintReservedRequests",
   "fingerprintUsedRequests",
   "fingerprintDurationMs",
+  // discovery_run: the backoff a failed continuation cycle waits before the
+  // next, beside its closed `failure` and `status` (#882).
+  "continuationDelayMs",
   // Fingerprint admission and reservation pressure.
   "blockedForMs",
   "committedRequests",
@@ -188,6 +191,20 @@ const allowlist = new Set([
   "retryAfterMaxMs",
   "rateLimitHits",
   "runJoined",
+  // evidence_job: why Raider.IO rankings lookups failed, a total and closed
+  // classes that partition it (#892). Counts only. Named here rather than
+  // spread from the application's list, so a new class is logged only once
+  // it has been reviewed into this list.
+  "raiderIoRankingsFailures",
+  "raiderIoRankingsFailureNotFound",
+  "raiderIoRankingsFailureHttp4xx",
+  "raiderIoRankingsFailureHttp5xx",
+  "raiderIoRankingsFailureTimeout",
+  "raiderIoRankingsFailureNetwork",
+  "raiderIoRankingsFailureSchema",
+  "raiderIoRankingsFailureThrottled",
+  "raiderIoRankingsFailurePrivate",
+  "raiderIoRankingsFailureThrown",
   ...throttleFields
 ]);
 

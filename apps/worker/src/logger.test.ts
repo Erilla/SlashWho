@@ -8,7 +8,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { PROCESS_STATS_FIELDS, WORK_USAGE_FIELDS } from "@slashwho/application";
+import {
+  PROCESS_STATS_FIELDS,
+  RANKINGS_FAILURE_FIELDS,
+  WORK_USAGE_FIELDS
+} from "@slashwho/application";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 
@@ -835,6 +839,75 @@ describe("worker logger", () => {
     };
     PROCESS_STATS_FIELDS.forEach((field, index) => {
       record[field] = 1_000 + index;
+    });
+
+    logger.info(record);
+
+    expect(JSON.parse(lines[0]!)).toEqual({
+      level: 30,
+      time: expect.any(Number),
+      ...record
+    });
+  });
+
+  it("keeps every discovery_run failure-cause field (#882)", () => {
+    // Break caught: a failed cycle's cause is only useful if every field of it
+    // survives the allowlist; continuationDelayMs is the one new name, and the
+    // measurement pattern does not admit it.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => void lines.push(line)
+    });
+    const record = {
+      event: "discovery_run",
+      runId: "00000000-0000-4000-8000-000000000001",
+      outcome: "continuation_retrying",
+      limitationCode: "upstream_unavailable",
+      failure: "non_upstream",
+      status: "none",
+      errorName: "Error",
+      errorCode: "57P01",
+      continuationDelayMs: 120_000
+    };
+
+    logger.warn(record);
+
+    expect(JSON.parse(lines[0]!)).toEqual({
+      level: 40,
+      time: expect.any(Number),
+      ...record
+    });
+  });
+
+  it("keeps every Raider.IO rankings failure count on evidence_job (#892)", () => {
+    // The scope's totals are spread onto the record, and the measurement
+    // pattern admits none of these names, so one missing from the allowlist
+    // would vanish from every evidence_job without a test failing.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => void lines.push(line)
+    });
+    const record: Record<string, unknown> = {
+      event: "evidence_job",
+      runId: "00000000-0000-4000-8000-000000000001"
+    };
+    // Pinned by name: built from RANKINGS_FAILURE_FIELDS alone, this could
+    // not fail when that list and the allowlist moved together.
+    const expected = [
+      "raiderIoRankingsFailures",
+      "raiderIoRankingsFailureNotFound",
+      "raiderIoRankingsFailureHttp4xx",
+      "raiderIoRankingsFailureHttp5xx",
+      "raiderIoRankingsFailureTimeout",
+      "raiderIoRankingsFailureNetwork",
+      "raiderIoRankingsFailureSchema",
+      "raiderIoRankingsFailureThrottled",
+      "raiderIoRankingsFailurePrivate",
+      "raiderIoRankingsFailureThrown"
+    ];
+    expect([...RANKINGS_FAILURE_FIELDS].sort()).toEqual([...expected].sort());
+    expected.forEach((field, index) => {
+      record[field] = index;
     });
 
     logger.info(record);

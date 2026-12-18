@@ -51,7 +51,8 @@ export function createCollectionMonitorService(options: {
           requestedAt: run.createdAt.toISOString(),
           startedAt: run.startedAt?.toISOString() ?? null,
           completedAt: run.completedAt?.toISOString() ?? null,
-          errorCode: run.errorCode
+          errorCode: run.errorCode,
+          fingerprintReleaseReason: run.fingerprintReleaseReason
         }))
       };
 

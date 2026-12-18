@@ -804,6 +804,55 @@ the budget already accounted for it. The budget is hourly and the query above
 is per run, so the comparison also needs attempts per hour: bucket `count(*)`
 by `date_trunc('hour', recorded_at)`.
 
+### Why Raider.IO rankings lookups failed
+
+Since #892 each attempt also counts the rankings lookups of its
+`raiderio_rankings` phase that failed, by closed class:
+
+- `raiderio_rankings_failures` — the total.
+- `raiderio_rankings_failure_not_found`, `_private` and `_schema` — the
+  provider's not-found (a confirmed unknown guild included), forbidden and
+  schema-drift answers.
+- `raiderio_rankings_failure_throttled` — a 429, or any answer with a
+  `Retry-After`.
+- `raiderio_rankings_failure_http_4xx` and `_http_5xx` — any other HTTP
+  failure, by status class.
+- `raiderio_rankings_failure_timeout` and `_network` — no HTTP answer at all.
+- `raiderio_rankings_failure_thrown` — a lookup that threw something that is
+  none of the above, such as a bug.
+
+The classes partition the total: each failed lookup counts once, in exactly
+one class. The same names, in camel case, are on the `evidence_job` record and
+on the web's `http_request` record for a dossier read's own lookups. The
+first-kill ranking lookups of the logged-encounter phase (#732) are not
+counted here.
+
+**Null is not a zero.** It is a row recorded before #892, or an attempt that
+never reached the rankings phase: no Raider.IO client, a tier search, or a
+failure earlier in the run. A zero is an attempt whose lookups all answered,
+or that had none to make.
+
+```sql
+SELECT count(*) AS attempts,
+       sum(raiderio_rankings_requests) AS requests,
+       sum(raiderio_rankings_failures) AS failures,
+       sum(raiderio_rankings_failure_not_found) AS not_found,
+       sum(raiderio_rankings_failure_private) AS private,
+       sum(raiderio_rankings_failure_schema) AS schema,
+       sum(raiderio_rankings_failure_throttled) AS throttled,
+       sum(raiderio_rankings_failure_http_4xx) AS http_4xx,
+       sum(raiderio_rankings_failure_http_5xx) AS http_5xx,
+       sum(raiderio_rankings_failure_timeout) AS timeout,
+       sum(raiderio_rankings_failure_network) AS network,
+       sum(raiderio_rankings_failure_thrown) AS thrown
+FROM character_evidence_run_costs
+WHERE recorded_at >= now() - interval '7 days'
+  AND raiderio_rankings_failures IS NOT NULL;
+```
+
+`requests` counts physical requests, two per guild lookup, and `failures`
+counts lookups, so the two are not a ratio.
+
 ## Where a run's time goes
 
 Since #502 each attempt also keeps the timing totals from its `evidence_job`

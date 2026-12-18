@@ -111,12 +111,18 @@ export type {
   RaiderIoProfile
 } from "./discovery";
 export { discoverFingerprintMatches } from "./fingerprint-discovery";
+export { failureCause } from "./failure-cause";
 export type {
   DiscoverFingerprintMatchesOptions,
   FingerprintCandidate,
   FingerprintGateway,
   FingerprintSweepOutcome
 } from "./fingerprint-discovery";
+export type {
+  FailureCause,
+  SweepFailureKind,
+  UpstreamStatusClass
+} from "./failure-cause";
 export * from "./character-connections";
 export {
   isFresh,

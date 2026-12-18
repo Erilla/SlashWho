@@ -1606,6 +1606,79 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       });
     });
 
+    it("records rankings failures by class, and null for a cost that did not count them (#892)", async () => {
+      const uncounted = await reserveRun(rootKey, new Date());
+      await repositories.evidence.recordRunCost(cost(uncounted));
+      await pool.query(
+        `UPDATE character_evidence_runs SET status = 'failed' WHERE id = $1`,
+        [uncounted]
+      );
+      const clean = await reserveRun(rootKey, new Date());
+      const none = {
+        total: 0,
+        notFound: 0,
+        http4xx: 0,
+        http5xx: 0,
+        timeout: 0,
+        network: 0,
+        schema: 0,
+        throttled: 0,
+        private: 0,
+        thrown: 0
+      };
+      await repositories.evidence.recordRunCost(
+        cost(clean, { raiderIoRankingsFailures: none })
+      );
+      await pool.query(
+        `UPDATE character_evidence_runs SET status = 'failed' WHERE id = $1`,
+        [clean]
+      );
+      const failing = await reserveRun(rootKey, new Date());
+      await repositories.evidence.recordRunCost(
+        cost(failing, {
+          raiderIoRankingsFailures: {
+            ...none,
+            total: 4,
+            http4xx: 2,
+            http5xx: 1,
+            thrown: 1
+          }
+        })
+      );
+
+      const recorded = await rows();
+      const columns = [
+        "raiderio_rankings_failures",
+        "raiderio_rankings_failure_not_found",
+        "raiderio_rankings_failure_http_4xx",
+        "raiderio_rankings_failure_http_5xx",
+        "raiderio_rankings_failure_timeout",
+        "raiderio_rankings_failure_network",
+        "raiderio_rankings_failure_schema",
+        "raiderio_rankings_failure_throttled",
+        "raiderio_rankings_failure_private",
+        "raiderio_rankings_failure_thrown"
+      ];
+      const pick = (runId: string) => {
+        const row = recorded.find((item) => item.run_id === runId)!;
+        return Object.fromEntries(columns.map((name) => [name, row[name]]));
+      };
+      expect(Object.values(pick(uncounted))).toEqual(columns.map(() => null));
+      expect(Object.values(pick(clean))).toEqual(columns.map(() => 0));
+      expect(pick(failing)).toEqual({
+        raiderio_rankings_failures: 4,
+        raiderio_rankings_failure_not_found: 0,
+        raiderio_rankings_failure_http_4xx: 2,
+        raiderio_rankings_failure_http_5xx: 1,
+        raiderio_rankings_failure_timeout: 0,
+        raiderio_rankings_failure_network: 0,
+        raiderio_rankings_failure_schema: 0,
+        raiderio_rankings_failure_throttled: 0,
+        raiderio_rankings_failure_private: 0,
+        raiderio_rankings_failure_thrown: 1
+      });
+    });
+
     it("records where the attempt's time went", async () => {
       const runId = await reserveRun(rootKey, new Date());
 
@@ -1844,8 +1917,54 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the nine queries the document describes", () => {
-        expect(queries).toHaveLength(9);
+      it("finds exactly the ten queries the document describes", () => {
+        expect(queries).toHaveLength(10);
+      });
+
+      it("breaks down rankings failures by class, leaving out uncounted rows (#892)", async () => {
+        const uncounted = await reserveRun(rootKey, new Date());
+        await repositories.evidence.recordRunCost(cost(uncounted));
+        await pool.query(
+          `UPDATE character_evidence_runs SET status = 'failed' WHERE id = $1`,
+          [uncounted]
+        );
+        const counted = await reserveRun(rootKey, new Date());
+        await repositories.evidence.recordRunCost(
+          cost(counted, {
+            requests: { ...cost(counted).requests, raiderIoRankings: 6 },
+            raiderIoRankingsFailures: {
+              total: 3,
+              notFound: 1,
+              http4xx: 0,
+              http5xx: 1,
+              timeout: 0,
+              network: 0,
+              schema: 0,
+              throttled: 0,
+              private: 0,
+              thrown: 1
+            }
+          })
+        );
+
+        const result = await pool.query(queries[5] as string);
+
+        expect(result.rows).toEqual([
+          {
+            attempts: "1",
+            requests: "6",
+            failures: "3",
+            not_found: "1",
+            private: "0",
+            schema: "0",
+            throttled: "0",
+            http_4xx: "0",
+            http_5xx: "1",
+            timeout: "0",
+            network: "0",
+            thrown: "1"
+          }
+        ]);
       });
 
       it("says which searches the queue is working for", async () => {
@@ -1863,7 +1982,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           });
         }
 
-        const result = await pool.query(queries[8] as string);
+        const result = await pool.query(queries[9] as string);
 
         // The alt's run is counted under the search that queued it.
         expect(result.rows).toEqual([
@@ -1880,7 +1999,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await reserveRun(rootKey, new Date());
         await reserveRun(altKey, new Date());
 
-        const result = await pool.query(queries[6] as string);
+        const result = await pool.query(queries[7] as string);
 
         expect(result.rows).toEqual([{ origin: "dossier_read", runs: "2" }]);
       });
@@ -1895,7 +2014,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           cost(unmeasured, { origin: "refresh", pointsSpent: null })
         );
 
-        const result = await pool.query(queries[7] as string);
+        const result = await pool.query(queries[8] as string);
 
         expect(result.rows).toEqual([
           {
@@ -1925,7 +2044,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           })
         );
 
-        const result = await pool.query(queries[5] as string);
+        const result = await pool.query(queries[6] as string);
 
         expect(result.rows).toEqual([
           expect.objectContaining({

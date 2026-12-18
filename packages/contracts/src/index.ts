@@ -94,10 +94,13 @@ export {
   collectionMonitorFailedRunSchema,
   collectionMonitorInFlightRunSchema,
   collectionMonitorResponseSchema,
-  evidenceRunOriginSchema
+  evidenceRunOriginSchema,
+  fingerprintReleaseReasonSchema,
+  fingerprintReleaseReasons
 } from "./collection-monitor";
 export type {
   CollectionMonitorResponse,
+  FingerprintReleaseReason,
   EvidenceRunOrigin,
   EvidenceRunRequestOrigin
 } from "./collection-monitor";

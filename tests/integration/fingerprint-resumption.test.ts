@@ -268,7 +268,11 @@ describe("fingerprint resumption through the worker dispatcher", () => {
   }
 
   async function settle(kind: "admitted" | "not_due", reservationId: string) {
-    await repositories.fingerprintSweeps.release(reservationId, new Date());
+    await repositories.fingerprintSweeps.release(
+      reservationId,
+      new Date(),
+      "sweep_failed"
+    );
     if (kind === "not_due") {
       // Another run publishes a recent sweep while this run waits.
       await postgres.pool.query(
@@ -306,7 +310,8 @@ describe("fingerprint resumption through the worker dispatcher", () => {
           if (resumeCount++ === 0) {
             await repositories.fingerprintSweeps.release(
               reservationA,
-              new Date()
+              new Date(),
+              "sweep_failed"
             );
             blockerB = await reserveBudget();
           }
@@ -508,7 +513,8 @@ describe("fingerprint resumption through the worker dispatcher", () => {
       await expect(
         execution.repositories.fingerprintSweeps.release(
           reservationId,
-          new Date()
+          new Date(),
+          "sweep_failed"
         )
       ).rejects.toBeInstanceOf(StaleFingerprintDeliveryError);
       await expect(

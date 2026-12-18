@@ -1072,7 +1072,8 @@ export const fingerprintSweepReservations = pgTable(
     releasedAt: timestamp("released_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     published: boolean("published"),
-    limitationCode: text("limitation_code")
+    limitationCode: text("limitation_code"),
+    releaseReason: text("release_reason")
   },
   (table) => [
     uniqueIndex("fingerprint_sweep_reservations_admission_idx").on(
@@ -1090,6 +1091,10 @@ export const fingerprintSweepReservations = pgTable(
     check(
       "fingerprint_sweep_reservations_expiry_check",
       sql`${table.expiresAt} > ${table.admittedAt}`
+    ),
+    check(
+      "fingerprint_sweep_reservations_release_reason_check",
+      sql`${table.releaseReason} IS NULL OR ${table.releaseReason} IN ('sweep_failed', 'lifetime_exceeded', 'superseded', 'no_progress', 'error', 'cancelled', 'cycle_ended', 'delivery_consumed', 'delivery_abandoned')`
     )
   ]
 );
@@ -1472,6 +1477,35 @@ export const characterEvidenceRunCosts = pgTable(
      */
     raiderIoHistoricRequests: integer("raiderio_historic_requests"),
     raiderIoRankingsRequests: integer("raiderio_rankings_requests"),
+    /**
+     * Why the attempt's Raider.IO rankings lookups failed (#892): the total
+     * and one count per closed class, which partition it. Null on a row
+     * recorded before #892, never a zero: those failures were not counted.
+     */
+    raiderIoRankingsFailures: integer("raiderio_rankings_failures"),
+    raiderIoRankingsFailureNotFound: integer(
+      "raiderio_rankings_failure_not_found"
+    ),
+    raiderIoRankingsFailureHttp4xx: integer(
+      "raiderio_rankings_failure_http_4xx"
+    ),
+    raiderIoRankingsFailureHttp5xx: integer(
+      "raiderio_rankings_failure_http_5xx"
+    ),
+    raiderIoRankingsFailureTimeout: integer(
+      "raiderio_rankings_failure_timeout"
+    ),
+    raiderIoRankingsFailureNetwork: integer(
+      "raiderio_rankings_failure_network"
+    ),
+    raiderIoRankingsFailureSchema: integer("raiderio_rankings_failure_schema"),
+    raiderIoRankingsFailureThrottled: integer(
+      "raiderio_rankings_failure_throttled"
+    ),
+    raiderIoRankingsFailurePrivate: integer(
+      "raiderio_rankings_failure_private"
+    ),
+    raiderIoRankingsFailureThrown: integer("raiderio_rankings_failure_thrown"),
     /** Raider.IO logged-encounter reads (#732). Zero on a run that read none. */
     raiderIoLoggedEncounterRequests: integer(
       "raiderio_logged_encounter_requests"

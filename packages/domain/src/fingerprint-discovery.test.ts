@@ -421,7 +421,93 @@ describe("discoverFingerprintMatches", () => {
       kind: "failure",
       code: "upstream_unavailable",
       retryable: true,
-      retryAfterMs: 30_000
+      retryAfterMs: 30_000,
+      failure: "transient",
+      status: "4xx"
+    });
+  });
+
+  describe("names why a sweep failed (#882)", () => {
+    async function sweepThrowing(thrown: unknown) {
+      const gateway = gatewayFor([], { [keyId(root)]: fingerprint(200) });
+      gateway.getAchievementFingerprint = async () => {
+        throw thrown;
+      };
+      return discoverFingerprintMatches(root, gateway, options);
+    }
+
+    it.each([
+      [
+        "a 5xx",
+        { kind: "transient", status: 503 },
+        "upstream_unavailable",
+        "transient",
+        "5xx"
+      ],
+      // The Blizzard client remaps a 403 to transient and keeps its status.
+      [
+        "a 403",
+        { kind: "transient", status: 403 },
+        "upstream_unavailable",
+        "transient",
+        "4xx"
+      ],
+      // A fetch that threw before any response: no status at all.
+      [
+        "a fetch throw",
+        { kind: "transient" },
+        "upstream_unavailable",
+        "transient",
+        "none"
+      ],
+      [
+        "a request deadline",
+        { kind: "transient", failureCode: "timeout" },
+        "upstream_unavailable",
+        "timeout",
+        "none"
+      ],
+      [
+        "a malformed body",
+        { kind: "schema_drift" },
+        "upstream_schema_changed",
+        "schema_drift",
+        "none"
+      ],
+      [
+        "an upstream refusal",
+        { kind: "forbidden" },
+        "upstream_unavailable",
+        "forbidden",
+        "4xx"
+      ]
+    ])("classifies %s", async (_label, failure, code, failureKind, status) => {
+      const outcome = await sweepThrowing(
+        Object.assign(new Error("blizzard_upstream"), failure)
+      );
+      expect(outcome).toMatchObject({
+        kind: "failure",
+        code,
+        failure: failureKind,
+        status
+      });
+      expect(outcome).not.toHaveProperty("cause");
+    });
+
+    it("tells a fault outside the upstream path apart, keeping it as the cause", async () => {
+      // A database throw from recordRequest lands in the sweep's catch too.
+      const databaseError = Object.assign(new Error("connection terminated"), {
+        code: "57P01"
+      });
+      const outcome = await sweepThrowing(databaseError);
+      expect(outcome).toMatchObject({
+        kind: "failure",
+        code: "upstream_unavailable",
+        retryable: true,
+        failure: "non_upstream",
+        status: "none"
+      });
+      expect(outcome.kind === "failure" && outcome.cause).toBe(databaseError);
     });
   });
 
@@ -820,7 +906,9 @@ describe("discoverFingerprintMatches", () => {
       expect(outcome).toEqual({
         kind: "failure",
         code: "upstream_schema_changed",
-        retryable: false
+        retryable: false,
+        failure: "schema_drift",
+        status: "none"
       });
     });
   });

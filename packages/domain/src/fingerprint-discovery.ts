@@ -1,6 +1,13 @@
 import { isUpstreamFailure } from "@slashwho/upstream-http";
 
 import {
+  failureCause,
+  outcomeCause,
+  type SweepFailureKind,
+  type UpstreamStatusClass
+} from "./failure-cause";
+
+import {
   toRaiderIoUrl,
   type CharacterGuild,
   type CharacterKey
@@ -76,6 +83,15 @@ export type FingerprintSweepOutcome =
       code: "upstream_unavailable" | "upstream_schema_changed";
       retryable: boolean;
       retryAfterMs?: number;
+      /** Why the sweep failed, as a closed kind (#882). */
+      failure: SweepFailureKind;
+      /** The upstream HTTP status class, when the upstream answered at all. */
+      status: UpstreamStatusClass;
+      /**
+       * The thrown value, kept only for a `non_upstream` failure so the caller
+       * can name it with its own bounded error fields. Never logged as is.
+       */
+      cause?: unknown;
     };
 
 export type DiscoverFingerprintMatchesOptions = {
@@ -239,30 +255,32 @@ function discoveredCharacter(
 }
 
 function failureOutcome(error: unknown): FingerprintSweepOutcome {
-  const failure = isUpstreamFailure(error) ? error : undefined;
-  const kind = failure?.kind;
+  const cause = failureCause(error);
 
-  if (kind === "schema_drift") {
+  if (cause.failure === "schema_drift") {
     return {
       kind: "failure",
       code: "upstream_schema_changed",
-      retryable: false
+      retryable: false,
+      ...cause
     };
   }
 
   const retryAfterMs =
-    failure?.kind === "transient" &&
-    failure.retryAfterMs !== undefined &&
-    Number.isFinite(failure.retryAfterMs) &&
-    failure.retryAfterMs >= 0
-      ? failure.retryAfterMs
+    isUpstreamFailure(error) &&
+    error.kind === "transient" &&
+    error.retryAfterMs !== undefined &&
+    Number.isFinite(error.retryAfterMs) &&
+    error.retryAfterMs >= 0
+      ? error.retryAfterMs
       : undefined;
 
   return {
     kind: "failure",
     code: "upstream_unavailable",
     retryable: true,
-    ...(retryAfterMs === undefined ? {} : { retryAfterMs })
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    ...outcomeCause(error)
   };
 }
 
