@@ -1053,11 +1053,6 @@ export interface StagedEvidenceCollection {
   }>;
 }
 
-/**
- * What one attempt of an evidence run spent, and the configuration it spent it
- * under. Written once per attempt, from the same record the `evidence_job` log
- * line is built from, so the table and the log can never disagree.
- */
 /** Rankings lookup failures by closed class; `total` is their sum (#892). */
 export type RaiderIoRankingsFailureCounts = Readonly<{
   total: number;
@@ -1072,6 +1067,11 @@ export type RaiderIoRankingsFailureCounts = Readonly<{
   thrown: number;
 }>;
 
+/**
+ * What one attempt of an evidence run spent, and the configuration it spent it
+ * under. Written once per attempt, from the same record the `evidence_job` log
+ * line is built from, so the table and the log can never disagree.
+ */
 export type EvidenceRunCost = Readonly<{
   runId: string;
   attempt: number;

@@ -862,7 +862,22 @@ describe("worker logger", () => {
       event: "evidence_job",
       runId: "00000000-0000-4000-8000-000000000001"
     };
-    RANKINGS_FAILURE_FIELDS.forEach((field, index) => {
+    // Pinned by name: built from RANKINGS_FAILURE_FIELDS alone, this could
+    // not fail when that list and the allowlist moved together.
+    const expected = [
+      "raiderIoRankingsFailures",
+      "raiderIoRankingsFailureNotFound",
+      "raiderIoRankingsFailureHttp4xx",
+      "raiderIoRankingsFailureHttp5xx",
+      "raiderIoRankingsFailureTimeout",
+      "raiderIoRankingsFailureNetwork",
+      "raiderIoRankingsFailureSchema",
+      "raiderIoRankingsFailureThrottled",
+      "raiderIoRankingsFailurePrivate",
+      "raiderIoRankingsFailureThrown"
+    ];
+    expect([...RANKINGS_FAILURE_FIELDS].sort()).toEqual([...expected].sort());
+    expected.forEach((field, index) => {
       record[field] = index;
     });
 

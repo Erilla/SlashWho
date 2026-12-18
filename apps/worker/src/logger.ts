@@ -1,8 +1,4 @@
-import {
-  createAllowlistLogger,
-  RANKINGS_FAILURE_FIELDS,
-  throttleFields
-} from "@slashwho/application";
+import { createAllowlistLogger, throttleFields } from "@slashwho/application";
 import pino, { type DestinationStream, type Logger } from "pino";
 
 // The fields a worker record may carry. Like the web service's, this is the
@@ -192,10 +188,21 @@ const allowlist = new Set([
   "retryAfterMaxMs",
   "rateLimitHits",
   "runJoined",
-  ...throttleFields,
   // evidence_job: why Raider.IO rankings lookups failed, a total and closed
-  // classes that partition it (#892). Counts only.
-  ...RANKINGS_FAILURE_FIELDS
+  // classes that partition it (#892). Counts only. Named here rather than
+  // spread from the application's list, so a new class is logged only once
+  // it has been reviewed into this list.
+  "raiderIoRankingsFailures",
+  "raiderIoRankingsFailureNotFound",
+  "raiderIoRankingsFailureHttp4xx",
+  "raiderIoRankingsFailureHttp5xx",
+  "raiderIoRankingsFailureTimeout",
+  "raiderIoRankingsFailureNetwork",
+  "raiderIoRankingsFailureSchema",
+  "raiderIoRankingsFailureThrottled",
+  "raiderIoRankingsFailurePrivate",
+  "raiderIoRankingsFailureThrown",
+  ...throttleFields
 ]);
 
 /**
