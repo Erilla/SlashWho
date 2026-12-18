@@ -372,6 +372,99 @@ it("does not admit against points already reserved by queued evidence", async ()
   });
 });
 
+it("reserves no service points for runs paid for with a visitor's or an account's key (#855)", async () => {
+  // Break caught: a run bound to an account's saved key has no encrypted key,
+  // so it was counted against the service's reserve although it spends the
+  // account's own allowance, and applicant-sheet work was under-admitted.
+  await pool.query("CREATE SCHEMA IF NOT EXISTS pgboss");
+  await pool.query(
+    "CREATE TABLE IF NOT EXISTS pgboss.job (name text, state text)"
+  );
+  const repositories = createPostgresRepositories(pool);
+  // Earlier tests leave service runs queued; the allowance is sized so that
+  // exactly those, and nothing added here, fit beside one more run.
+  const before = await pool.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM character_evidence_runs WHERE status IN ('queued', 'running', 'retrying')"
+  );
+  const serviceRuns = Number(before.rows[0]!.count);
+  const account = await pool.query<{ id: string }>(
+    `INSERT INTO accounts (canonical_email, email, password_hash, password_salt, scrypt_version, scrypt_cost, verified_at)
+     VALUES ('reserve-855@example.com', 'reserve-855@example.com', 'hash', 'salt', 1, 16384, now())
+     RETURNING id`
+  );
+  await repositories.evidence.reserve({
+    origin: "refresh",
+    key: { region: "eu", realm: "example", name: "visitorkey" },
+    freshnessCutoff: new Date(),
+    at: new Date(),
+    credentials: {
+      wclClientIdEncrypted: "encrypted-id",
+      wclClientSecretEncrypted: "encrypted-secret"
+    }
+  });
+  await repositories.evidence.reserve({
+    origin: "refresh",
+    key: { region: "eu", realm: "example", name: "accountkey" },
+    freshnessCutoff: new Date(),
+    at: new Date(),
+    credentials: { accountId: account.rows[0]!.id, credentialVersion: 1 }
+  });
+  const drain = async (identity: string) => {
+    await pool.query(
+      "INSERT INTO applicant_source_intents (source, identity, observed_at) VALUES ('applicant_sheet', $1, now())",
+      [identity]
+    );
+    return drainApplicantIntents({
+      pool,
+      config: {
+        applicantWatcher: {
+          enabled: true,
+          perTick: 1,
+          // Past the points gate a drain stops here, before collecting.
+          perDay: 0,
+          backlog: 100,
+          queueDepth: 10,
+          minimumPoints: 3500,
+          linkingEnabled: false
+        }
+      } as WorkerConfig,
+      repositories,
+      queue: {} as DiscoveryQueue,
+      raiderio: {
+        getCharacter: async () => {
+          throw new Error("should_not_collect");
+        }
+      },
+      warcraftlogs: {
+        resolveCharacterById: async () => {
+          throw new Error("should_not_resolve");
+        },
+        getRateLimit: async () => ({
+          kind: "rate_limit",
+          limitPerHour: (serviceRuns + 1) * 3500,
+          pointsSpentThisHour: 0,
+          pointsResetInSeconds: 3600
+        })
+      }
+    });
+  };
+
+  await expect(
+    drain('character:["eu","example","reserveone"]')
+  ).resolves.toMatchObject({ pointsBlocked: false, stopReason: "daily_limit" });
+
+  // A run on the service's own key still holds its share back.
+  await repositories.evidence.reserve({
+    origin: "refresh",
+    key: { region: "eu", realm: "example", name: "servicekey" },
+    freshnessCutoff: new Date(),
+    at: new Date()
+  });
+  await expect(
+    drain('character:["eu","example","reservetwo"]')
+  ).resolves.toMatchObject({ pointsBlocked: true, stopReason: "points" });
+});
+
 it("names the queue depth when a full queue ends the drain (#873)", async () => {
   // Break caught: the drain broke silently on queue depth, so
   // applicant_sheet_drain showed admitted=0 without saying which gate held it.

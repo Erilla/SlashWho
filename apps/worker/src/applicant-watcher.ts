@@ -854,8 +854,11 @@ export async function drainApplicantIntents(input: {
       policy.minimumPoints,
       Number(recentCost.rows[0]?.reserve ?? 0)
     );
+    // Only runs on the service's own key hold its allowance back. A run with
+    // a visitor's encrypted key or an account's saved key spends that
+    // caller's allowance instead (#855).
     const reserved = await input.pool.query<{ count: string }>(
-      "SELECT count(*)::text AS count FROM character_evidence_runs WHERE status IN ('queued', 'running', 'retrying') AND wcl_client_id_encrypted IS NULL"
+      "SELECT count(*)::text AS count FROM character_evidence_runs WHERE status IN ('queued', 'running', 'retrying') AND wcl_client_id_encrypted IS NULL AND account_credential_owner_id IS NULL"
     );
     const reservedPoints = Number(reserved.rows[0]?.count ?? 0) * neededPoints;
     const allowance = await input.warcraftlogs.getRateLimit();
