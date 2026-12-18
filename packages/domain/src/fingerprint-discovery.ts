@@ -76,7 +76,33 @@ export type FingerprintSweepOutcome =
       code: "upstream_unavailable" | "upstream_schema_changed";
       retryable: boolean;
       retryAfterMs?: number;
+      /** Why the sweep failed, as a closed kind (#882). */
+      failure: SweepFailureKind;
+      /** The upstream HTTP status class, when the upstream answered at all. */
+      status: UpstreamStatusClass;
+      /**
+       * The thrown value, kept only for a `non_upstream` failure so the caller
+       * can name it with its own bounded error fields. Never logged as is.
+       */
+      cause?: unknown;
     };
+
+/**
+ * Why a fingerprint sweep failed. The upstream kinds are the Blizzard client's
+ * own; `timeout` is a transient failure its request deadline ended, and
+ * `non_upstream` is anything thrown from outside the upstream path, such as a
+ * database write in `recordRequest`.
+ */
+export type SweepFailureKind =
+  | "transient"
+  | "timeout"
+  | "not_found"
+  | "forbidden"
+  | "schema_drift"
+  | "non_upstream";
+
+/** An upstream HTTP status reduced to its class; `none` when it had none. */
+export type UpstreamStatusClass = "4xx" | "5xx" | "none";
 
 export type DiscoverFingerprintMatchesOptions = {
   requestCap: number;
@@ -238,31 +264,60 @@ function discoveredCharacter(
   };
 }
 
-function failureOutcome(error: unknown): FingerprintSweepOutcome {
-  const failure = isUpstreamFailure(error) ? error : undefined;
-  const kind = failure?.kind;
+function statusClass(status: number | undefined): UpstreamStatusClass {
+  if (status === undefined) return "none";
+  if (status >= 400 && status < 500) return "4xx";
+  if (status >= 500 && status < 600) return "5xx";
+  return "none";
+}
 
-  if (kind === "schema_drift") {
+function failureOutcome(error: unknown): FingerprintSweepOutcome {
+  if (!isUpstreamFailure(error)) {
+    return {
+      kind: "failure",
+      code: "upstream_unavailable",
+      retryable: true,
+      failure: "non_upstream",
+      status: "none",
+      cause: error
+    };
+  }
+
+  if (error.kind === "schema_drift") {
     return {
       kind: "failure",
       code: "upstream_schema_changed",
-      retryable: false
+      retryable: false,
+      failure: "schema_drift",
+      status: "none"
+    };
+  }
+
+  if (error.kind !== "transient") {
+    // A refusal or a missing resource is an HTTP 4xx answer by definition.
+    return {
+      kind: "failure",
+      code: "upstream_unavailable",
+      retryable: true,
+      failure: error.kind,
+      status: "4xx"
     };
   }
 
   const retryAfterMs =
-    failure?.kind === "transient" &&
-    failure.retryAfterMs !== undefined &&
-    Number.isFinite(failure.retryAfterMs) &&
-    failure.retryAfterMs >= 0
-      ? failure.retryAfterMs
+    error.retryAfterMs !== undefined &&
+    Number.isFinite(error.retryAfterMs) &&
+    error.retryAfterMs >= 0
+      ? error.retryAfterMs
       : undefined;
 
   return {
     kind: "failure",
     code: "upstream_unavailable",
     retryable: true,
-    ...(retryAfterMs === undefined ? {} : { retryAfterMs })
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    failure: error.failureCode === "timeout" ? "timeout" : "transient",
+    status: statusClass(error.status)
   };
 }
 

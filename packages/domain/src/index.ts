@@ -115,7 +115,9 @@ export type {
   DiscoverFingerprintMatchesOptions,
   FingerprintCandidate,
   FingerprintGateway,
-  FingerprintSweepOutcome
+  FingerprintSweepOutcome,
+  SweepFailureKind,
+  UpstreamStatusClass
 } from "./fingerprint-discovery";
 export * from "./character-connections";
 export {
