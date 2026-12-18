@@ -9,17 +9,17 @@ import {
   RANKINGS_FAILURE_CLASS_FIELDS,
   RANKINGS_FAILURE_TOTAL_FIELD,
   countRankingsLimitation,
-  countThrownRankingsLookup
+  countThrownRankingsLookup,
+  rankingsFailureCounts
 } from "./rankings-failure-counts";
 
 type Limitation = Extract<MythicBossRankingsResult, { kind: "limitation" }>;
 
 const classSum = (totals: Readonly<Record<string, unknown>>) =>
-  RANKINGS_FAILURE_CLASS_FIELDS.reduce(
-    (sum, field) =>
-      sum + (typeof totals[field] === "number" ? (totals[field] as number) : 0),
-    0
-  );
+  RANKINGS_FAILURE_CLASS_FIELDS.reduce((sum, field) => {
+    const value = totals[field];
+    return sum + (typeof value === "number" ? value : 0);
+  }, 0);
 
 describe("rankings failure counts (#892)", () => {
   const codes: readonly RankingsFailureCode[] = [
@@ -99,5 +99,32 @@ describe("rankings failure counts (#892)", () => {
       new Error("https://raider.io/PRIVATE_GUILD PRIVATE_BODY")
     );
     expect(JSON.stringify(scope.totals())).not.toMatch(/PRIVATE_|https:/);
+  });
+});
+
+describe("rankingsFailureCounts (#892)", () => {
+  it("reads every class off a scope's totals, zero where none was counted", () => {
+    const scope = createMeasurementScope();
+    countRankingsLimitation(scope, {
+      kind: "limitation",
+      code: "unavailable",
+      failureCode: "http_5xx"
+    });
+    countThrownRankingsLookup(scope, new Error("boom"));
+    const counts = rankingsFailureCounts(scope.totals());
+    expect(counts).toEqual({
+      total: 2,
+      notFound: 0,
+      http4xx: 0,
+      http5xx: 1,
+      timeout: 0,
+      network: 0,
+      schema: 0,
+      throttled: 0,
+      private: 0,
+      thrown: 1
+    });
+    const { total, ...classes } = counts;
+    expect(Object.values(classes).reduce((a, b) => a + b, 0)).toBe(total);
   });
 });

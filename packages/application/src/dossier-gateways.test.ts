@@ -181,9 +181,7 @@ describe("rankings failure attribution", () => {
       raiderIoRankingsFailures: 1,
       raiderIoRankingsFailureThrown: 1
     });
-    expect(scope.totals()).not.toHaveProperty(
-      "raiderIoRankingsFailureNetwork"
-    );
+    expect(scope.totals()).not.toHaveProperty("raiderIoRankingsFailureNetwork");
     expect(JSON.stringify([result, scope.totals()])).not.toMatch(
       /PRIVATE_|https:/
     );

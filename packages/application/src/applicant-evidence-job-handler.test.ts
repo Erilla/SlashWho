@@ -5985,6 +5985,80 @@ describe("applicant evidence job handler", () => {
         }
       );
 
+      it("counts each failed rank lookup by class on the run cost (#892)", async () => {
+        const evidence = store();
+        trackRankPhase(evidence);
+        const getMythicBossRankings = vi.fn(
+          async (request: { guild?: { name: string } }) =>
+            request.guild?.name === "Gone"
+              ? {
+                  kind: "limitation" as const,
+                  code: "not_found" as const,
+                  guildNotFound: true as const,
+                  failureCode: "not_found" as const
+                }
+              : request.guild?.name === "Down"
+                ? {
+                    kind: "limitation" as const,
+                    code: "unavailable" as const,
+                    failureCode: "http_5xx" as const
+                  }
+                : { kind: "rankings" as const, rows: [] }
+        );
+        await terminalHandler(
+          evidence,
+          response([
+            rankedKill("Gone", 1),
+            rankedKill("Down", 2),
+            rankedKill("Fine", 3)
+          ]),
+          {},
+          { raiderio: { getMythicBossRankings } }
+        ).execute(run.id);
+        expect(getMythicBossRankings).toHaveBeenCalledTimes(3);
+        expect(evidence.costs.at(-1)?.raiderIoRankingsFailures).toEqual({
+          total: 2,
+          notFound: 1,
+          http4xx: 0,
+          http5xx: 1,
+          timeout: 0,
+          network: 0,
+          schema: 0,
+          throttled: 0,
+          private: 0,
+          thrown: 0
+        });
+      });
+
+      it("counts a thrown rank lookup as thrown, and a clean run as zero (#892)", async () => {
+        const thrown = store();
+        trackRankPhase(thrown);
+        await terminalHandler(
+          thrown,
+          response([rankedKill("Broken", 1)]),
+          {},
+          {
+            raiderio: {
+              getMythicBossRankings: vi.fn(async () => {
+                throw new Error("https://raider.io/PRIVATE_GUILD PRIVATE_BODY");
+              })
+            }
+          }
+        ).execute(run.id);
+        expect(thrown.costs.at(-1)?.raiderIoRankingsFailures).toMatchObject({
+          total: 1,
+          thrown: 1,
+          network: 0
+        });
+        expect(JSON.stringify(thrown.costs)).not.toMatch(/PRIVATE_/);
+
+        const clean = store();
+        await terminalHandler(clean, response([])).execute(run.id);
+        expect(clean.costs.at(-1)?.raiderIoRankingsFailures).toMatchObject({
+          total: 0
+        });
+      });
+
       it("publishes complete evidence when the Raider.IO ranking cap limits its phase", async () => {
         // Accepted exception for #846: ranking coverage is a bounded
         // enrichment phase. Its cap stays on the phase ledger and does not

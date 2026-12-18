@@ -188,6 +188,11 @@ import {
   rankingRequestKey
 } from "./historic-world-rank";
 import { createWarcraftLogsCollectionPlan } from "./warcraftlogs-collection-plan";
+import {
+  countRankingsLimitation,
+  countThrownRankingsLookup,
+  rankingsFailureCounts
+} from "./rankings-failure-counts";
 
 export type ApplicantEvidenceRun = Readonly<{
   id: string;
@@ -1323,6 +1328,9 @@ export function createApplicantEvidenceJobHandler(
             raiderIoLoggedEncounters: requests("raiderIoLoggedEncounter"),
             blizzardAchievements: requests("blizzardAchievements")
           },
+          // Counted on every attempt from #892 on, so a zero is an attempt
+          // whose rankings lookups all answered, or that made none.
+          raiderIoRankingsFailures: rankingsFailureCounts(totals),
           recovery: {
             raiderIoOutcome: record.raiderIoHistoricOutcome,
             raiderIoMs:
@@ -2329,16 +2337,21 @@ export function createApplicantEvidenceJobHandler(
                   limiter.run(async () => {
                     if (abandoned) throw new Error("rank_lookup_abandoned");
                     try {
-                      return {
-                        key,
-                        result: await options.raiderio!.getMythicBossRankings(
+                      const result =
+                        await options.raiderio!.getMythicBossRankings(
                           request,
                           activeContext.signal,
                           () => scope.increment("raiderIoRankingsRequests")
-                        )
-                      };
+                        );
+                      // Counted as each lookup settles, so one that throws
+                      // later does not lose the earlier ones (#892).
+                      if (result.kind === "limitation")
+                        countRankingsLimitation(scope, result);
+                      return { key, result };
                     } catch (error) {
                       abandoned = true;
+                      if (!activeContext.signal.aborted)
+                        countThrownRankingsLookup(scope, error);
                       throw error;
                     }
                   })

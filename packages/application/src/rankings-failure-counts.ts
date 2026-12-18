@@ -3,6 +3,8 @@ import type {
   RankingsFailureCode
 } from "@slashwho/raiderio";
 
+import type { RaiderIoRankingsFailureCounts } from "@slashwho/database";
+
 import type { MeasurementScope } from "./measurement";
 
 type Limitation = Extract<MythicBossRankingsResult, { kind: "limitation" }>;
@@ -91,4 +93,30 @@ export function countThrownRankingsLookup(
 
 export function isTimeout(error: unknown): boolean {
   return error instanceof Error && error.name === "TimeoutError";
+}
+
+/**
+ * A scope's rankings failure counts, as the run-cost row stores them. Every
+ * class reads zero when the scope counted none of it: this is only called on
+ * a scope that was counting, so a zero there is a measured zero.
+ */
+export function rankingsFailureCounts(
+  totals: Readonly<Record<string, unknown>>
+): RaiderIoRankingsFailureCounts {
+  const read = (field: string) => {
+    const value = totals[field];
+    return typeof value === "number" ? value : 0;
+  };
+  return {
+    total: read(RANKINGS_FAILURE_TOTAL_FIELD),
+    notFound: read(failureCodeFields.not_found),
+    http4xx: read(failureCodeFields.http_4xx),
+    http5xx: read(failureCodeFields.http_5xx),
+    timeout: read(failureCodeFields.timeout),
+    network: read(failureCodeFields.network),
+    schema: read(failureCodeFields.schema),
+    throttled: read(failureCodeFields.throttled),
+    private: read(failureCodeFields.private),
+    thrown: read(THROWN_FIELD)
+  };
 }
