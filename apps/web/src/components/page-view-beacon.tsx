@@ -21,10 +21,28 @@ export function resetPageViewBeacon(): void {
   reported = false;
 }
 
+function isPrerendering(): boolean {
+  return (document as { prerendering?: boolean }).prerendering === true;
+}
+
 function report(page: PageViewPage): void {
   if (reported) return;
   const [entry] = performance.getEntriesByType("navigation") as
     PerformanceNavigationTiming[] | [];
+  // The document's one navigation entry belongs to the page it was loaded
+  // on. A beacon reached by a soft navigation from a page without one, such
+  // as /account or a 404, would otherwise report that page's load under its
+  // own name; a speculative prerender is not a view at all. Neither is
+  // reported, and nor is anything later in this document. Only the path is
+  // compared: dossier section navigation changes the hash and search alone.
+  if (
+    entry !== undefined &&
+    (isPrerendering() ||
+      new URL(entry.name).pathname !== window.location.pathname)
+  ) {
+    reported = true;
+    return;
+  }
   const timings = navigationTimings(entry);
   if (timings === null) return;
   reported = true;
