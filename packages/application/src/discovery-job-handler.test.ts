@@ -3386,9 +3386,10 @@ describe("discovery job handler", () => {
     });
     await harness.handler.execute(harness.runId);
     const release = vi.spyOn(harness.repositories.fingerprintSweeps, "release");
-    harness.repositories.snapshots.amendAndFinishFingerprintSweep = async () => {
-      throw new Error("discovery_run_not_found");
-    };
+    harness.repositories.snapshots.amendAndFinishFingerprintSweep =
+      async () => {
+        throw new Error("discovery_run_not_found");
+      };
     const events: Record<string, unknown>[] = [];
     const handler = handlerFor(harness.repositories, new MutableGateway(), {
       blizzardGateway: harness.blizzardGateway,

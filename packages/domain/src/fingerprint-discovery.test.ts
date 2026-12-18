@@ -481,21 +481,18 @@ describe("discoverFingerprintMatches", () => {
         "forbidden",
         "4xx"
       ]
-    ])(
-      "classifies %s",
-      async (_label, failure, code, failureKind, status) => {
-        const outcome = await sweepThrowing(
-          Object.assign(new Error("blizzard_upstream"), failure)
-        );
-        expect(outcome).toMatchObject({
-          kind: "failure",
-          code,
-          failure: failureKind,
-          status
-        });
-        expect(outcome).not.toHaveProperty("cause");
-      }
-    );
+    ])("classifies %s", async (_label, failure, code, failureKind, status) => {
+      const outcome = await sweepThrowing(
+        Object.assign(new Error("blizzard_upstream"), failure)
+      );
+      expect(outcome).toMatchObject({
+        kind: "failure",
+        code,
+        failure: failureKind,
+        status
+      });
+      expect(outcome).not.toHaveProperty("cause");
+    });
 
     it("tells a fault outside the upstream path apart, keeping it as the cause", async () => {
       // A database throw from recordRequest lands in the sweep's catch too.
