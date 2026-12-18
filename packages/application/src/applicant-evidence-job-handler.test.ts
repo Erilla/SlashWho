@@ -3517,6 +3517,8 @@ describe("applicant evidence job handler", () => {
               raiderIoLoggedEncounters: 0,
               blizzardAchievements: 0
             },
+            // No Raider.IO client, so no rank lookup was counted (#892).
+            raiderIoRankingsFailures: null,
             // No Raider.IO client, so recovery never ran: null, not zero.
             recovery: {
               raiderIoOutcome: null,
@@ -6052,8 +6054,15 @@ describe("applicant evidence job handler", () => {
         });
         expect(JSON.stringify(thrown.costs)).not.toMatch(/PRIVATE_/);
 
+        // A run that reached the phase with nothing to look up measured zero
+        // failures; one with no Raider.IO client counted nothing (null).
         const clean = store();
-        await terminalHandler(clean, response([])).execute(run.id);
+        await terminalHandler(
+          clean,
+          response([]),
+          {},
+          { raiderio: { getMythicBossRankings: vi.fn() } }
+        ).execute(run.id);
         expect(clean.costs.at(-1)?.raiderIoRankingsFailures).toMatchObject({
           total: 0
         });

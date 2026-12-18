@@ -791,6 +791,11 @@ type AttemptState = {
   tierSearchRaidId?: string | undefined;
   tierSearchResult?: WarcraftLogsTierSearchOutcome;
   tierSearchStarved: boolean;
+  /**
+   * Whether the attempt reached the `raiderio_rankings` phase, so its
+   * failure counts are a measurement rather than null (#892).
+   */
+  rankingsCounted: boolean;
   /** Whether the attempt got as far as spending the allowance. */
   collectionBegan: boolean;
   /**
@@ -1328,9 +1333,12 @@ export function createApplicantEvidenceJobHandler(
             raiderIoLoggedEncounters: requests("raiderIoLoggedEncounter"),
             blizzardAchievements: requests("blizzardAchievements")
           },
-          // Counted on every attempt from #892 on, so a zero is an attempt
-          // whose rankings lookups all answered, or that made none.
-          raiderIoRankingsFailures: rankingsFailureCounts(totals),
+          // Null when the attempt never reached the rankings phase (no
+          // Raider.IO client, a tier search, or an earlier failure); a zero
+          // is an attempt whose lookups all answered, or that needed none.
+          raiderIoRankingsFailures: state.rankingsCounted
+            ? rankingsFailureCounts(totals)
+            : null,
           recovery: {
             raiderIoOutcome: record.raiderIoHistoricOutcome,
             raiderIoMs:
@@ -1414,6 +1422,7 @@ export function createApplicantEvidenceJobHandler(
         record,
         monotonic,
         tierSearchStarved: false,
+        rankingsCounted: false,
         collectionBegan: false,
         credentials: "own"
       };
@@ -2287,6 +2296,7 @@ export function createApplicantEvidenceJobHandler(
           ? response.parsedFightUrls.filter((url) => allKills.has(url))
           : response.parsedFightUrls;
         if (options.raiderio && !targeted) {
+          state.rankingsCounted = true;
           // A kill's world rank is fixed once found, and publishing keeps a
           // stored rank whatever a new lookup returns, so a kill the last
           // published run already ranked is not worth a request. A stored

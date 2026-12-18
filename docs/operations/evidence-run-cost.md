@@ -827,8 +827,10 @@ on the web's `http_request` record for a dossier read's own lookups. The
 first-kill ranking lookups of the logged-encounter phase (#732) are not
 counted here.
 
-**Null is a row recorded before #892**, not a zero: a zero is an attempt whose
-lookups all answered, or that made none.
+**Null is not a zero.** It is a row recorded before #892, or an attempt that
+never reached the rankings phase: no Raider.IO client, a tier search, or a
+failure earlier in the run. A zero is an attempt whose lookups all answered,
+or that had none to make.
 
 ```sql
 SELECT count(*) AS attempts,
