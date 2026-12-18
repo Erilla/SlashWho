@@ -7976,11 +7976,8 @@ describe("searching one tier from the dossier", () => {
       warcraftLogs: {
         getFirstKillReports: serviceSearch,
         ...openGate
-      } as unknown as Pick<
-        WarcraftLogsGateway,
-        "getFirstKillReports" | "getRateLimit"
-      >,
-      createWarcraftLogsGateway: createWarcraftLogsGateway as never,
+      },
+      createWarcraftLogsGateway: createWarcraftLogsGateway,
       decryptionKey: encryptionKey,
       raiderio: {
         getMythicBossRankings: vi.fn(),
