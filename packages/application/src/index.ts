@@ -161,6 +161,7 @@ export type {
   WorkWindow
 } from "./work-usage";
 export { BLIZZARD_FAST_CALL_MS, createMeasurementScope } from "./measurement";
+export { RANKINGS_FAILURE_FIELDS } from "./rankings-failure-counts";
 export type { MeasurementScope, MeasurementScopeOptions } from "./measurement";
 export {
   attributeThrottlesTo,

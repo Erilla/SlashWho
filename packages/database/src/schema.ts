@@ -1477,6 +1477,35 @@ export const characterEvidenceRunCosts = pgTable(
      */
     raiderIoHistoricRequests: integer("raiderio_historic_requests"),
     raiderIoRankingsRequests: integer("raiderio_rankings_requests"),
+    /**
+     * Why the attempt's Raider.IO rankings lookups failed (#892): the total
+     * and one count per closed class, which partition it. Null on a row
+     * recorded before #892, never a zero: those failures were not counted.
+     */
+    raiderIoRankingsFailures: integer("raiderio_rankings_failures"),
+    raiderIoRankingsFailureNotFound: integer(
+      "raiderio_rankings_failure_not_found"
+    ),
+    raiderIoRankingsFailureHttp4xx: integer(
+      "raiderio_rankings_failure_http_4xx"
+    ),
+    raiderIoRankingsFailureHttp5xx: integer(
+      "raiderio_rankings_failure_http_5xx"
+    ),
+    raiderIoRankingsFailureTimeout: integer(
+      "raiderio_rankings_failure_timeout"
+    ),
+    raiderIoRankingsFailureNetwork: integer(
+      "raiderio_rankings_failure_network"
+    ),
+    raiderIoRankingsFailureSchema: integer("raiderio_rankings_failure_schema"),
+    raiderIoRankingsFailureThrottled: integer(
+      "raiderio_rankings_failure_throttled"
+    ),
+    raiderIoRankingsFailurePrivate: integer(
+      "raiderio_rankings_failure_private"
+    ),
+    raiderIoRankingsFailureThrown: integer("raiderio_rankings_failure_thrown"),
     /** Raider.IO logged-encounter reads (#732). Zero on a run that read none. */
     raiderIoLoggedEncounterRequests: integer(
       "raiderio_logged_encounter_requests"

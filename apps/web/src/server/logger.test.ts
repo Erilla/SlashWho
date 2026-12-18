@@ -6,6 +6,7 @@ import {
   CACHE_FAILURE_FIELDS,
   DB_POOL_EXHAUSTED_FIELD,
   DB_POOL_WAIT_FIELDS,
+  RANKINGS_FAILURE_FIELDS,
   throttleFields,
   timeoutFields,
   WORK_USAGE_FIELDS
@@ -67,6 +68,7 @@ const expectedPerformanceFields = [
   "raiderIoRankingsMs",
   "raiderIoRankingsCalls",
   "raiderIoRankingsMaxCallMs",
+  "raiderIoRankingsFailures",
   "raiderIoRankingsFailureNotFound",
   "raiderIoRankingsFailureHttp4xx",
   "raiderIoRankingsFailureHttp5xx",
@@ -75,6 +77,7 @@ const expectedPerformanceFields = [
   "raiderIoRankingsFailureSchema",
   "raiderIoRankingsFailureThrottled",
   "raiderIoRankingsFailurePrivate",
+  "raiderIoRankingsFailureThrown",
   "raiderIoRankingPhysicalCalls",
   "raiderIoCharacterMs",
   "raiderIoCharacterCalls",
@@ -174,6 +177,12 @@ it("allowlists every pool checkout field under the name the request scope record
   ).toEqual([]);
 });
 
+it("allows every rankings failure field the gateway can count (#892)", () => {
+  expect(
+    RANKINGS_FAILURE_FIELDS.filter((field) => !allowedFields.has(field))
+  ).toEqual([]);
+});
+
 it("serializes closed rankings failures on http_request without lookup or response data", async () => {
   const output = new PassThrough();
   let captured = "";
@@ -207,7 +216,8 @@ it("serializes closed rankings failures on http_request without lookup or respon
   expect(record).toMatchObject({
     event: "http_request",
     endpoint: "dossier",
-    raiderIoRankingsFailureNetwork: 1
+    raiderIoRankingsFailures: 1,
+    raiderIoRankingsFailureThrown: 1
   });
   expect(captured).not.toMatch(/PRIVATE_|https:/);
 });
