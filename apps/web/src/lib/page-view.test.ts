@@ -51,7 +51,8 @@ describe("parsePageView (#860)", () => {
   });
 
   it("rejects a missing timing", () => {
-    const { loadMs: _loadMs, ...missing } = valid;
+    const missing: Partial<typeof valid> = { ...valid };
+    delete missing.loadMs;
     expect(parsePageView(missing)).toBeNull();
   });
 
@@ -61,9 +62,12 @@ describe("parsePageView (#860)", () => {
     expect(parsePageView({ ...valid, path: "/dossiers/eu/x/y" })).toBeNull();
   });
 
-  it.each([null, [], "dossier", 3])("rejects a non-object body (%s)", (body) => {
-    expect(parsePageView(body)).toBeNull();
-  });
+  it.each([null, [], "dossier", 3])(
+    "rejects a non-object body (%s)",
+    (body) => {
+      expect(parsePageView(body)).toBeNull();
+    }
+  );
 });
 
 describe("navigationTimings (#860)", () => {

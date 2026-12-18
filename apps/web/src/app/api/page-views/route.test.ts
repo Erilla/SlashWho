@@ -80,7 +80,7 @@ describe("page views route (#860)", () => {
 
     expect(response.status).toBe(400);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    const record = info.mock.calls[0]![0] as unknown as Record<string, unknown>;
+    const record = info.mock.calls[0]![0];
     expect(record).toMatchObject({
       event: "http_request",
       endpoint: "page_view",
@@ -94,9 +94,7 @@ describe("page views route (#860)", () => {
   it("refuses a declared oversized body without reading it", async () => {
     const info = vi.spyOn(webLogger, "info").mockImplementation(() => {});
 
-    const response = await POST(
-      request(valid, { "content-length": "100000" })
-    );
+    const response = await POST(request(valid, { "content-length": "100000" }));
 
     expect(response.status).toBe(400);
     expect(info.mock.calls[0]![0]).toMatchObject({ reason: "too_large" });

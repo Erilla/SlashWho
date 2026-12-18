@@ -24,8 +24,7 @@ export function resetPageViewBeacon(): void {
 function report(page: PageViewPage): void {
   if (reported) return;
   const [entry] = performance.getEntriesByType("navigation") as
-    | PerformanceNavigationTiming[]
-    | [];
+    PerformanceNavigationTiming[] | [];
   const timings = navigationTimings(entry);
   if (timings === null) return;
   reported = true;
