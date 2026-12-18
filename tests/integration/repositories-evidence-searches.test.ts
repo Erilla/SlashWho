@@ -1917,8 +1917,54 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the nine queries the document describes", () => {
-        expect(queries).toHaveLength(9);
+      it("finds exactly the ten queries the document describes", () => {
+        expect(queries).toHaveLength(10);
+      });
+
+      it("breaks down rankings failures by class, leaving out uncounted rows (#892)", async () => {
+        const uncounted = await reserveRun(rootKey, new Date());
+        await repositories.evidence.recordRunCost(cost(uncounted));
+        await pool.query(
+          `UPDATE character_evidence_runs SET status = 'failed' WHERE id = $1`,
+          [uncounted]
+        );
+        const counted = await reserveRun(rootKey, new Date());
+        await repositories.evidence.recordRunCost(
+          cost(counted, {
+            requests: { ...cost(counted).requests, raiderIoRankings: 6 },
+            raiderIoRankingsFailures: {
+              total: 3,
+              notFound: 1,
+              http4xx: 0,
+              http5xx: 1,
+              timeout: 0,
+              network: 0,
+              schema: 0,
+              throttled: 0,
+              private: 0,
+              thrown: 1
+            }
+          })
+        );
+
+        const result = await pool.query(queries[5] as string);
+
+        expect(result.rows).toEqual([
+          {
+            attempts: "1",
+            requests: "6",
+            failures: "3",
+            not_found: "1",
+            private: "0",
+            schema: "0",
+            throttled: "0",
+            http_4xx: "0",
+            http_5xx: "1",
+            timeout: "0",
+            network: "0",
+            thrown: "1"
+          }
+        ]);
       });
 
       it("says which searches the queue is working for", async () => {
@@ -1936,7 +1982,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           });
         }
 
-        const result = await pool.query(queries[8] as string);
+        const result = await pool.query(queries[9] as string);
 
         // The alt's run is counted under the search that queued it.
         expect(result.rows).toEqual([
@@ -1953,7 +1999,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await reserveRun(rootKey, new Date());
         await reserveRun(altKey, new Date());
 
-        const result = await pool.query(queries[6] as string);
+        const result = await pool.query(queries[7] as string);
 
         expect(result.rows).toEqual([{ origin: "dossier_read", runs: "2" }]);
       });
@@ -1968,7 +2014,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           cost(unmeasured, { origin: "refresh", pointsSpent: null })
         );
 
-        const result = await pool.query(queries[7] as string);
+        const result = await pool.query(queries[8] as string);
 
         expect(result.rows).toEqual([
           {
@@ -1998,7 +2044,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           })
         );
 
-        const result = await pool.query(queries[5] as string);
+        const result = await pool.query(queries[6] as string);
 
         expect(result.rows).toEqual([
           expect.objectContaining({
