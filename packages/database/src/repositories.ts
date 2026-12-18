@@ -437,6 +437,26 @@ export interface CharacterEvidenceRun {
  */
 export type EvidenceRunMode = "full" | "tier_search";
 
+/**
+ * The Warcraft Logs key a reserved run carries: a visitor's header key,
+ * encrypted, or a reference to an account's saved key; never both. Null or
+ * absent is the service's own key.
+ */
+export type EvidenceRunCredentials =
+  | {
+      wclClientIdEncrypted: string;
+      wclClientSecretEncrypted: string;
+      accountId?: never;
+      credentialVersion?: never;
+    }
+  | {
+      accountId: string;
+      credentialVersion: number;
+      wclClientIdEncrypted?: never;
+      wclClientSecretEncrypted?: never;
+    }
+  | null;
+
 export type { EvidenceRunOrigin, EvidenceRunRequestOrigin };
 
 /**
@@ -1242,21 +1262,7 @@ export interface EvidenceRepository {
        * flight is joined as it is.
        */
       lightRefresh?: boolean;
-      credentials?:
-        | {
-            wclClientIdEncrypted: string;
-            wclClientSecretEncrypted: string;
-            accountId?: never;
-            credentialVersion?: never;
-          }
-        | {
-            accountId: string;
-            credentialVersion: number;
-            wclClientIdEncrypted?: never;
-            wclClientSecretEncrypted?: never;
-          }
-        | null
-        | undefined;
+      credentials?: EvidenceRunCredentials | undefined;
       /**
        * The web request that asked for this run (#866), recorded like
        * `origin`: on a run this call creates, never on one it joins. Null or
@@ -1302,7 +1308,8 @@ export interface EvidenceRepository {
     at: Date;
     searchedSince: Date;
     phasePlan?: readonly string[];
-    credentials?: { accountId: string; credentialVersion: number } | undefined;
+    /** See `reserve`. */
+    credentials?: EvidenceRunCredentials | undefined;
     /** See `reserve`. */
     correlationId?: string | null | undefined;
   }): Promise<TierSearchReservationResult>;

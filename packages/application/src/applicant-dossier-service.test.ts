@@ -32,6 +32,26 @@ import { createSearchService } from "./search-service";
 import { groupReadFromMocks } from "./test-support/group-read-from-mocks";
 
 const encryptionKey = Buffer.alloc(32, "k");
+
+/** A reserved run's key is the visitor's pair, encrypted, and never plain. */
+function expectVisitorCiphertext(credentials: unknown): void {
+  const pair = credentials as {
+    wclClientIdEncrypted?: string;
+    wclClientSecretEncrypted?: string;
+    accountId?: string;
+  } | null;
+  if (!pair?.wclClientIdEncrypted || !pair.wclClientSecretEncrypted)
+    throw new Error("expected encrypted visitor credentials");
+  expect(pair.accountId).toBeUndefined();
+  expect(JSON.stringify(pair)).not.toContain("visitor-id");
+  expect(JSON.stringify(pair)).not.toContain("visitor-secret");
+  expect(decryptCredential(pair.wclClientIdEncrypted, encryptionKey)).toBe(
+    "visitor-id"
+  );
+  expect(decryptCredential(pair.wclClientSecretEncrypted, encryptionKey)).toBe(
+    "visitor-secret"
+  );
+}
 const root = { region: "eu", realm: "silvermoon", name: "ryii" } as const;
 const alt = { region: "eu", realm: "silvermoon", name: "ryalts" } as const;
 const third = { region: "eu", realm: "silvermoon", name: "third" } as const;
@@ -4568,6 +4588,52 @@ describe("manually connected characters", () => {
     );
   });
 
+  it("encrypts a signed-out visitor's Warcraft Logs key into the refresh it reserves (#855)", async () => {
+    // Break caught: a visitor's refresh reserved its run with no key, so the
+    // worker spent the service's allowance and costed the run 'own'.
+    const { dossiers, repositories } = fixture();
+    Object.assign(repositories.evidence, {
+      listStatus: vi.fn().mockResolvedValue([])
+    });
+
+    await dossiers.refreshCharacter(alt, undefined, {
+      wclCredentials: { clientId: "visitor-id", clientSecret: "visitor-secret" }
+    });
+
+    const [input] = vi.mocked(repositories.evidence.reserve).mock.calls[0]!;
+    expectVisitorCiphertext(input.credentials);
+  });
+
+  it("reserves a refresh with the account's key reference alone, never its header key too (#855)", async () => {
+    const { dossiers, repositories } = fixture();
+    Object.assign(repositories.evidence, {
+      listStatus: vi.fn().mockResolvedValue([])
+    });
+
+    await dossiers.refreshCharacter(alt, undefined, {
+      wclCredentials: { clientId: "account-id", clientSecret: "account-key" },
+      wclCredentialRef: { accountId: "alice", credentialVersion: 2 }
+    });
+
+    const [input] = vi.mocked(repositories.evidence.reserve).mock.calls[0]!;
+    expect(input.credentials).toEqual({
+      accountId: "alice",
+      credentialVersion: 2
+    });
+  });
+
+  it("reserves a refresh with no key when none is supplied", async () => {
+    const { dossiers, repositories } = fixture();
+    Object.assign(repositories.evidence, {
+      listStatus: vi.fn().mockResolvedValue([])
+    });
+
+    await dossiers.refreshCharacter(alt);
+
+    const [input] = vi.mocked(repositories.evidence.reserve).mock.calls[0]!;
+    expect(input.credentials ?? null).toBeNull();
+  });
+
   it("records the dossier root on every character's run, not the character's own key", async () => {
     // Break caught: the monitor could not say which search queued an alt's
     // collection, because the run named only the alt.
@@ -5054,6 +5120,39 @@ describe("applicant dossier tier search across characters", () => {
     if (result.kind !== "searched") throw new Error("expected_searched");
     expect(result.characters.map((item) => item.key)).toEqual([root]);
     expect(reserveTierSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("encrypts a signed-out visitor's Warcraft Logs key into every character's search (#855)", async () => {
+    // Break caught: a visitor's tier search reserved its runs with no key, so
+    // the worker spent the service's allowance and costed the press 'own'.
+    const { dossiers, repositories } = fixture({ snapshot: threeCharacters() });
+    const reserveTierSearch = withTierSearchStore(repositories);
+
+    await dossiers.searchTier(root, eternalPalace, undefined, {
+      wclCredentials: { clientId: "visitor-id", clientSecret: "visitor-secret" }
+    });
+
+    const credentials = reserveTierSearch.mock.calls.map(
+      ([input]) => (input as { credentials?: unknown }).credentials
+    );
+    expect(credentials).toHaveLength(3);
+    for (const pair of credentials) expectVisitorCiphertext(pair);
+  });
+
+  it("reserves a search with the account's key reference alone, never its header key too (#855)", async () => {
+    const { dossiers, repositories } = fixture({ snapshot: null });
+    const reserveTierSearch = withTierSearchStore(repositories);
+
+    await dossiers.searchTier(root, eternalPalace, undefined, {
+      wclCredentials: { clientId: "account-id", clientSecret: "account-key" },
+      wclCredentialRef: { accountId: "alice", credentialVersion: 2 }
+    });
+
+    expect(
+      reserveTierSearch.mock.calls.map(
+        ([input]) => (input as { credentials?: unknown }).credentials
+      )
+    ).toEqual([{ accountId: "alice", credentialVersion: 2 }]);
   });
 
   it("shows every included character's search of a tier, past the display cap", async () => {

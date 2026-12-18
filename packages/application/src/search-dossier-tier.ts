@@ -2,7 +2,11 @@ import type {
   DossierTierSearchOutcome,
   DossierTierSearchResponse
 } from "@slashwho/contracts";
-import type { DiscoveryQueue, Repositories } from "@slashwho/database";
+import type {
+  DiscoveryQueue,
+  EvidenceRunCredentials,
+  Repositories
+} from "@slashwho/database";
 import { canonicalCharacterId, type CharacterKey } from "@slashwho/domain";
 
 import type { MeasurementScope } from "./measurement";
@@ -64,7 +68,7 @@ export async function searchDossierTier(options: {
     DiscoveryQueue,
     "enqueueCharacterEvidence" | "promoteCharacterEvidence"
   >;
-  credentials?: { accountId: string; credentialVersion: number } | undefined;
+  credentials?: EvidenceRunCredentials | undefined;
   scope?: MeasurementScope;
   limit?: number;
 }): Promise<SearchDossierTierResult> {

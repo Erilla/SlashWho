@@ -2,6 +2,7 @@ import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
   CharacterEvidenceRun,
   DiscoveryQueue,
+  EvidenceRunCredentials,
   Repositories
 } from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
@@ -58,7 +59,8 @@ export async function searchCharacterTier(options: {
     DiscoveryQueue,
     "enqueueCharacterEvidence" | "promoteCharacterEvidence"
   >;
-  credentials?: { accountId: string; credentialVersion: number } | undefined;
+  /** The run's Warcraft Logs key; see `EvidenceRunCredentials`. */
+  credentials?: EvidenceRunCredentials | undefined;
   scope?: MeasurementScope;
 }): Promise<SearchCharacterTierResult> {
   if (tierSearchWindow(options.raidId, options.at) === null) {
