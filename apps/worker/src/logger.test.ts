@@ -846,6 +846,35 @@ describe("worker logger", () => {
     });
   });
 
+  it("keeps every discovery_run failure-cause field (#882)", () => {
+    // Break caught: a failed cycle's cause is only useful if every field of it
+    // survives the allowlist; continuationDelayMs is the one new name, and the
+    // measurement pattern does not admit it.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => void lines.push(line)
+    });
+    const record = {
+      event: "discovery_run",
+      runId: "00000000-0000-4000-8000-000000000001",
+      outcome: "continuation_retrying",
+      limitationCode: "upstream_unavailable",
+      failure: "non_upstream",
+      status: "none",
+      errorName: "Error",
+      errorCode: "57P01",
+      continuationDelayMs: 120_000
+    };
+
+    logger.warn(record);
+
+    expect(JSON.parse(lines[0]!)).toEqual({
+      level: 40,
+      time: expect.any(Number),
+      ...record
+    });
+  });
+
   it("keeps every discovery_run usage field (#878)", () => {
     // Break caught: the record spreads the job tracker's fields, and the
     // measurement pattern admits none of them, so a name missing here would
