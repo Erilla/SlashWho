@@ -421,8 +421,11 @@ export function createDiscoveryRunRepositories(
       },
 
       async listRecent(limit) {
-        // Each run's latest admission says why its reservation was released;
-        // one pass over the admissions of the listed runs, not one per run.
+        // Each run's latest reserved admission says why its reservation was
+        // released; one pass over the admissions of the listed runs, not one
+        // per run. An inner join: a failed continuation queues its next
+        // cycle's admission, unreserved, straight after the release, and the
+        // newest admission of a retrying chain would otherwise always be that.
         const result = await pool.query<
           RunRow & {
             fingerprint_release_reason: FingerprintReleaseReason | null;
@@ -437,7 +440,7 @@ export function createDiscoveryRunRepositories(
              SELECT DISTINCT ON (admission.discovery_run_id)
                admission.discovery_run_id, reservation.release_reason
              FROM fingerprint_sweep_admissions admission
-             LEFT JOIN fingerprint_sweep_reservations reservation
+             JOIN fingerprint_sweep_reservations reservation
                ON reservation.admission_id = admission.id
              WHERE admission.discovery_run_id IN (SELECT id FROM recent)
              ORDER BY admission.discovery_run_id, admission.queue_order DESC

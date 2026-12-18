@@ -737,6 +737,24 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         fingerprintDurationMs: 0
       };
 
+      /**
+       * Puts a failure outcome's closed cause on the record (#882): the kind
+       * and status class, and for our own fault its bounded error fields.
+       */
+      const recordCause = (failed: {
+        failure?: SweepFailureKind;
+        status?: UpstreamStatusClass;
+        cause?: unknown;
+      }) => {
+        if (failed.failure === undefined) return;
+        record.failure = failed.failure;
+        record.status = failed.status ?? "none";
+        if (failed.failure === "non_upstream") {
+          ({ errorName: record.errorName, errorCode: record.errorCode } =
+            errorFields(failed.cause));
+        }
+      };
+
       // Hoisted out of the try so the outer catch can tell a continuation from
       // an ordinary delivery: an unexpected throw mid-chain must re-enqueue,
       // not end the chain with the cursor still set.
@@ -1038,14 +1056,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                 );
 
                 if (sweep.kind === "failure") {
-                  record.failure = sweep.failure;
-                  record.status = sweep.status;
-                  if (sweep.failure === "non_upstream") {
-                    ({
-                      errorName: record.errorName,
-                      errorCode: record.errorCode
-                    } = errorFields(sweep.cause));
-                  }
+                  recordCause(sweep);
                   await releaseReservation("sweep_failed");
                   if (resume) {
                     // A continuation must never reach the run-retry machinery
@@ -1349,6 +1360,9 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
           }
         }
 
+        // A sweep failure already recorded its cause above; a discovery failure
+        // records its own here (#882).
+        recordCause(outcome);
         if (!outcome.retryable) {
           record.outcome = outcome.code;
           if (outcome.code === "character_not_found") {

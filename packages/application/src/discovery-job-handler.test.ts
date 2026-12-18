@@ -3379,6 +3379,74 @@ describe("discovery job handler", () => {
     );
   });
 
+  it("names why a Raider.IO discovery failed on the retry branch (#882)", async () => {
+    // Break caught: this branch kept only the limitation, and discovery's
+    // catch also covers our own database calls, so a suppression lookup that
+    // failed was logged at info as an upstream outage.
+    const logs = async (setup: (repositories: Repositories) => void) => {
+      const repositories = createMemoryRepositories();
+      const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+      setup(repositories);
+      const events: Record<string, unknown>[] = [];
+      await handlerFor(repositories, new MutableGateway(), {
+        logger: recordingLogger((event) => events.push(event))
+      })
+        .execute(run.id, delivery())
+        .catch(() => undefined);
+      return events.filter((event) => event.event === "discovery_run");
+    };
+
+    const ours = await logs((repositories) => {
+      repositories.suppressions.isActive = async () => {
+        throw Object.assign(new Error("terminating connection"), {
+          code: "57P01"
+        });
+      };
+    });
+    expect(ours).toEqual([
+      expect.objectContaining({
+        outcome: "retrying",
+        limitationCode: "upstream_unavailable",
+        failure: "non_upstream",
+        status: "none",
+        errorName: "Error",
+        errorCode: "57P01"
+      })
+    ]);
+    expect(ours.map(levelOf)).toEqual(["warn"]);
+    expect(JSON.stringify(ours)).not.toMatch(/terminating/);
+  });
+
+  it("names an upstream 5xx on a Raider.IO discovery retry (#882)", async () => {
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const gateway = new MutableGateway();
+    gateway.getCharacter = async () => {
+      throw Object.assign(new Error("raiderio_transient"), {
+        kind: "transient",
+        status: 502
+      });
+    };
+    const events: Record<string, unknown>[] = [];
+    await handlerFor(repositories, gateway, {
+      logger: recordingLogger((event) => events.push(event))
+    })
+      .execute(run.id, delivery())
+      .catch(() => undefined);
+
+    const runs = events.filter((event) => event.event === "discovery_run");
+    expect(runs).toEqual([
+      expect.objectContaining({
+        outcome: "retrying",
+        limitationCode: "upstream_unavailable",
+        failure: "transient",
+        status: "5xx"
+      })
+    ]);
+    expect(runs[0]).not.toHaveProperty("errorName");
+    expect(runs.map(levelOf)).toEqual(["warn"]);
+  });
+
   it("keeps an unexpected continuation error's cause and backoff (#882)", async () => {
     const harness = handlerHarness({
       roster: rosterOf(400),

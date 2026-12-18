@@ -8,14 +8,15 @@ import { describe, expect, it } from "vitest";
 // release path fails here rather than writing a null reason, or a code the
 // column's CHECK refuses at runtime.
 const source = new URL("./", import.meta.url);
-const statements = readdirSync(source)
+const statements = readdirSync(source, { recursive: true, encoding: "utf8" })
   .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
   .flatMap((name) =>
     (readFileSync(new URL(name, source), "utf8").match(/`[^`]*`/g) ?? [])
       .filter(
         (sql) =>
-          /UPDATE\s+fingerprint_sweep_reservations/.test(sql) &&
-          /SET[\s\S]*released_at\s*=/.test(sql)
+          /UPDATE\s+(?:"?public"?\.)?"?fingerprint_sweep_reservations\b/.test(
+            sql
+          ) && /SET[\s\S]*"?released_at"?\s*=/.test(sql)
       )
       .map((sql) => ({ name, sql }))
   );

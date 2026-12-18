@@ -204,7 +204,9 @@ describe("tournament profile discovery", () => {
     expect(await discoverCharacter(retail, gateway(root), options)).toEqual({
       kind: "failure",
       code: "upstream_schema_changed",
-      retryable: false
+      retryable: false,
+      failure: "schema_drift",
+      status: "none"
     });
   });
 });
