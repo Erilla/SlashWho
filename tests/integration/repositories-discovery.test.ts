@@ -1,3 +1,4 @@
+import { fingerprintReleaseReasons } from "@slashwho/contracts";
 import type { CharacterKey } from "@slashwho/domain";
 import type { Pool } from "pg";
 import {
@@ -1727,6 +1728,13 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
         [admitted.reservationId]
       )
     ).rejects.toMatchObject({ code: "23514" });
+    // The column's CHECK and the contract's closed set must agree.
+    for (const reason of fingerprintReleaseReasons) {
+      await pool.query(
+        "UPDATE fingerprint_sweep_reservations SET release_reason = $2 WHERE id = $1",
+        [admitted.reservationId, reason]
+      );
+    }
 
     await expect(
       repositories.fingerprintSweeps.admitWaiting(

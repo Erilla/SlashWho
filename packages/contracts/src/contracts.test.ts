@@ -631,7 +631,8 @@ it("defines a strict operator collection monitor without internal run fields", (
         requestedAt: "2026-09-20T09:00:00.000Z",
         startedAt: "2026-09-20T09:00:01.000Z",
         completedAt: "2026-09-20T09:05:00.000Z",
-        errorCode: "upstream_unavailable"
+        errorCode: "upstream_unavailable",
+        fingerprintReleaseReason: "sweep_failed"
       }
     ]
   };
@@ -666,6 +667,18 @@ it("defines a strict operator collection monitor without internal run fields", (
         {
           ...response.discoveryRuns[0],
           snapshotId: "private-snapshot"
+        }
+      ]
+    })
+  ).toThrow();
+  // A release reason is a closed code, never free text (#882).
+  expect(() =>
+    collectionMonitorResponseSchema.parse({
+      ...response,
+      discoveryRuns: [
+        {
+          ...response.discoveryRuns[0],
+          fingerprintReleaseReason: "Fakename#1234"
         }
       ]
     })

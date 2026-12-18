@@ -2,6 +2,7 @@ import type {
   DiscoveryRunStatus,
   EvidenceRunOrigin,
   EvidenceRunRequestOrigin,
+  FingerprintReleaseReason,
   PublicErrorCode,
   SnapshotState
 } from "@slashwho/contracts";
@@ -1677,27 +1678,7 @@ export type FingerprintAdmissionDispatch =
   | { kind: "not_due" }
   | { kind: "settled" };
 
-/**
- * Why a fingerprint reservation was released without finishing (#882). The
- * worker's own release paths, then the database's: `cycle_ended` is a held
- * reservation the next continuation cleared, `delivery_consumed` one whose
- * fenced delivery was consumed, `delivery_abandoned` one whose admission was
- * retired after its job ended. A closed set; the column checks it.
- */
-export const fingerprintReleaseReasons = [
-  "sweep_failed",
-  "lifetime_exceeded",
-  "superseded",
-  "no_progress",
-  "error",
-  "cancelled",
-  "cycle_ended",
-  "delivery_consumed",
-  "delivery_abandoned"
-] as const;
-
-export type FingerprintReleaseReason =
-  (typeof fingerprintReleaseReasons)[number];
+export type { FingerprintReleaseReason };
 
 export interface FingerprintSweepRepository {
   requestAdmission(input: {

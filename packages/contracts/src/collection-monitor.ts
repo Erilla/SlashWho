@@ -75,6 +75,31 @@ export const collectionMonitorFailedRunSchema = z
   })
   .strict();
 
+/**
+ * Why a fingerprint reservation was released without finishing (#882). The
+ * worker's own release paths, then the database's: `cycle_ended` is a held
+ * reservation the next continuation cleared, `delivery_consumed` one whose
+ * fenced delivery was consumed, `delivery_abandoned` one whose admission was
+ * retired after its job ended. A closed set, checked by the column too.
+ */
+export const fingerprintReleaseReasons = [
+  "sweep_failed",
+  "lifetime_exceeded",
+  "superseded",
+  "no_progress",
+  "error",
+  "cancelled",
+  "cycle_ended",
+  "delivery_consumed",
+  "delivery_abandoned"
+] as const;
+
+export const fingerprintReleaseReasonSchema = z.enum(fingerprintReleaseReasons);
+
+export type FingerprintReleaseReason = z.infer<
+  typeof fingerprintReleaseReasonSchema
+>;
+
 export const collectionMonitorDiscoveryRunSchema = z
   .object({
     character: characterKeySchema,
@@ -89,7 +114,7 @@ export const collectionMonitorDiscoveryRunSchema = z
      * finishing (#882): a closed code, or null when it finished, is still
      * held, or none was reserved.
      */
-    fingerprintReleaseReason: z.string().min(1).nullable()
+    fingerprintReleaseReason: fingerprintReleaseReasonSchema.nullable()
   })
   .strict();
 
