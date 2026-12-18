@@ -27,16 +27,16 @@ export async function POST(
     const { principal } = accountAuth
       ? await accountAuth.authenticate(request, scope)
       : { principal: null };
-    const overrides =
-      principal?.kind === "account"
-        ? await resolveCredentialOverrides(
-            request,
-            principal,
-            accountCredentials,
-            loadWebConfig(),
-            scope
-          )
-        : undefined;
+    // Every caller's keys, as the dossier read resolves them: a signed-in
+    // account's saved key, otherwise the visitor's browser-held one (#855),
+    // which the service stores on the run only encrypted.
+    const overrides = await resolveCredentialOverrides(
+      request,
+      principal,
+      accountCredentials,
+      loadWebConfig(),
+      scope
+    );
     const result = await dossiers.refreshCharacter(
       character.key,
       scope,

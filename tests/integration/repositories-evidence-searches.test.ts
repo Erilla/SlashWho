@@ -12,6 +12,10 @@ import {
   startRepositoryDatabase
 } from "./repository-fixtures";
 import type { TestRepositories } from "./test-repositories";
+import {
+  decryptCredential,
+  encryptCredential
+} from "../../packages/application/src/credential-encryption";
 
 /**
  * The fenced SQL blocks in an operations document, in order. The queries in
@@ -118,6 +122,101 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       await expect(
         repositories.evidence.listPhases!(reservation.run.id)
       ).resolves.toEqual([expect.objectContaining({ id: "publication" })]);
+    });
+
+    describe("a visitor's Warcraft Logs key (#855)", () => {
+      const encryptionKey = Buffer.alloc(32, "v");
+      const visitorKey = () => ({
+        wclClientIdEncrypted: encryptCredential("visitor-id", encryptionKey),
+        wclClientSecretEncrypted: encryptCredential(
+          "visitor-secret",
+          encryptionKey
+        )
+      });
+      /** Every column of the run, as stored. */
+      async function storedRow(id: string): Promise<Record<string, unknown>> {
+        const result = await pool.query<{ row: Record<string, unknown> }>(
+          "SELECT to_jsonb(run) AS row FROM character_evidence_runs run WHERE id = $1",
+          [id]
+        );
+        return result.rows[0]!.row;
+      }
+      async function reserveWithVisitorKey(raidId: string) {
+        const reservation = await repositories.evidence.reserveTierSearch({
+          key: rootKey,
+          raidId,
+          at: searchedAt,
+          searchedSince: dayBefore,
+          credentials: visitorKey()
+        });
+        if (reservation.kind !== "reserved")
+          throw new Error("tier_search_not_reserved");
+        return reservation.run.id;
+      }
+
+      it("stores it on the search only as ciphertext that decrypts back to it", async () => {
+        // Break caught: tier search stored only an account's reference, so a
+        // visitor's key never reached the worker.
+        await publishEvidence(rootKey, new Date("2026-09-22T12:00:00.000Z"));
+
+        const runId = await reserveWithVisitorKey(tier);
+
+        const row = await storedRow(runId);
+        expect(JSON.stringify(row)).not.toContain("visitor-id");
+        expect(JSON.stringify(row)).not.toContain("visitor-secret");
+        expect(row.account_credential_owner_id).toBeNull();
+        expect(
+          decryptCredential(String(row.wcl_client_id_encrypted), encryptionKey)
+        ).toBe("visitor-id");
+        expect(
+          decryptCredential(
+            String(row.wcl_client_secret_encrypted),
+            encryptionKey
+          )
+        ).toBe("visitor-secret");
+        await expect(
+          repositories.evidence.claim(runId, 1)
+        ).resolves.toMatchObject({ mode: "tier_search" });
+      });
+
+      it("clears it when the search publishes", async () => {
+        await publishEvidence(rootKey, new Date("2026-09-22T12:00:00.000Z"));
+        const runId = await reserveWithVisitorKey(tier);
+        await repositories.evidence.claim(runId, 1);
+
+        await repositories.evidence.publish(runId, {
+          state: "complete",
+          limitationCode: null,
+          parseLimitationCode: null,
+          kills: [],
+          wipes: [],
+          tierBests: [],
+          completedAt: searchedAt
+        });
+
+        await expect(storedRow(runId)).resolves.toMatchObject({
+          status: "complete",
+          wcl_client_id_encrypted: null,
+          wcl_client_secret_encrypted: null
+        });
+      });
+
+      it("clears it when the search fails or is abandoned", async () => {
+        await publishEvidence(rootKey, new Date("2026-09-22T12:00:00.000Z"));
+        const failed = await reserveWithVisitorKey(tier);
+        await repositories.evidence.claim(failed, 1);
+        await repositories.evidence.fail(failed, "unavailable");
+        const abandoned = await reserveWithVisitorKey("1181");
+        await repositories.evidence.releaseAbandoned([abandoned]);
+
+        for (const runId of [failed, abandoned]) {
+          await expect(storedRow(runId)).resolves.toMatchObject({
+            status: "failed",
+            wcl_client_id_encrypted: null,
+            wcl_client_secret_encrypted: null
+          });
+        }
+      });
     });
 
     it("joins nothing while any run for the character is in flight", async () => {

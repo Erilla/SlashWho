@@ -7951,6 +7951,57 @@ describe("searching one tier from the dossier", () => {
     });
   });
 
+  it("spends a visitor's own allowance on a search reserved with their key (#855)", async () => {
+    // Break caught: a tier search reserved with a visitor's key could still
+    // be run on the service's gateway, spending its allowance as 'own'.
+    const evidence = withStoredTier(
+      store({
+        ...tierRun,
+        wclClientIdEncrypted: encryptCredential("visitor-id", encryptionKey),
+        wclClientSecretEncrypted: encryptCredential(
+          "visitor-secret",
+          encryptionKey
+        )
+      })
+    );
+    const serviceSearch = vi.fn(evidenceFound);
+    const visitorSearch = vi.fn(evidenceFound);
+    const createWarcraftLogsGateway = vi.fn(() => ({
+      ...openGate,
+      getFirstKillReports: visitorSearch
+    }));
+
+    await handlerFor({
+      evidence,
+      warcraftLogs: {
+        getFirstKillReports: serviceSearch,
+        ...openGate
+      },
+      createWarcraftLogsGateway: createWarcraftLogsGateway,
+      decryptionKey: encryptionKey,
+      raiderio: {
+        getMythicBossRankings: vi.fn(),
+        getHistoricMythicKills: vi.fn(async () => ({
+          kind: "evidence",
+          kills: [verifiedAzshara]
+        }))
+      } as never,
+      tierSearchRequestCap: 60,
+      pointsReserve: 0
+    }).execute(run.id);
+
+    expect(createWarcraftLogsGateway).toHaveBeenCalledWith({
+      clientId: "visitor-id",
+      clientSecret: "visitor-secret"
+    });
+    expect(serviceSearch).not.toHaveBeenCalled();
+    expect(visitorSearch).toHaveBeenCalled();
+    expect(evidence.costs.at(-1)).toMatchObject({
+      mode: "tier_search",
+      credentials: "visitor"
+    });
+  });
+
   it("passes a saved ranked cursor into the tier search and publishes its successor", async () => {
     const evidence = withStoredTier(store(tierRun));
     const cursor = {

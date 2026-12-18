@@ -104,6 +104,7 @@ export type {
   EvidenceRunCost,
   RaiderIoRankingsFailureCounts,
   EvidenceReservationResult,
+  EvidenceRunCredentials,
   EvidenceRunMode,
   EvidenceRunOrigin,
   EvidenceRunRequestOrigin,

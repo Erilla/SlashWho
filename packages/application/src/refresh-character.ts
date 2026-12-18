@@ -2,6 +2,7 @@ import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
   Repositories,
   DiscoveryQueue,
+  EvidenceRunCredentials,
   EvidenceRunRequestOrigin
 } from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
@@ -94,7 +95,8 @@ export async function refreshCharacter(options: {
   cooldownMs: number;
   repositories: Pick<Repositories, "evidence">;
   queue: Pick<DiscoveryQueue, "enqueueCharacterEvidence">;
-  credentials?: { accountId: string; credentialVersion: number } | undefined;
+  /** The run's Warcraft Logs key; see `EvidenceRunCredentials`. */
+  credentials?: EvidenceRunCredentials | undefined;
   /**
    * Refresh is the one path a reader can trigger collection from, so its
    * database work is measured like every other endpoint's rather than leaving

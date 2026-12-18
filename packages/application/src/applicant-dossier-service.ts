@@ -17,6 +17,7 @@ import type {
   EvidenceReservationResult,
   CompletedCharacterEvidence,
   CompletedEvidenceSelection,
+  EvidenceRunCredentials,
   EvidenceRunPhase,
   EvidenceRunProgress,
   GroupRead,
@@ -502,6 +503,31 @@ type GatherEvidenceOptions = {
   attributeTo?: CharacterKey;
 };
 
+/**
+ * The Warcraft Logs key a reserved run carries to the worker. An account's
+ * saved key travels by reference alone, and wins over the header copy the
+ * same request resolved. A visitor's header key is stored only encrypted,
+ * and the columns are cleared when the run publishes, fails or is abandoned.
+ * Never logged: the plaintext exists only in the request's memory.
+ */
+function evidenceRunCredentials(
+  overrides:
+    | Pick<DossierGatewayOverrides, "wclCredentials" | "wclCredentialRef">
+    | undefined,
+  encryptionKey: Buffer
+): EvidenceRunCredentials {
+  if (overrides?.wclCredentialRef) return overrides.wclCredentialRef;
+  const supplied = overrides?.wclCredentials;
+  if (!supplied) return null;
+  return {
+    wclClientIdEncrypted: encryptCredential(supplied.clientId, encryptionKey),
+    wclClientSecretEncrypted: encryptCredential(
+      supplied.clientSecret,
+      encryptionKey
+    )
+  };
+}
+
 type ScheduledEvidence = {
   reservation: EvidenceReservationResult<
     CompletedCharacterEvidence | CompletedEvidenceSelection
@@ -524,20 +550,7 @@ async function scheduleCharacterEvidence(
     freshnessCutoff: options.freshnessCutoff,
     at: new Date(),
     correlationId,
-    credentials:
-      options.wclCredentialRef ??
-      (options.wclCredentials
-        ? {
-            wclClientIdEncrypted: encryptCredential(
-              options.wclCredentials.clientId,
-              options.encryptionKey
-            ),
-            wclClientSecretEncrypted: encryptCredential(
-              options.wclCredentials.clientSecret,
-              options.encryptionKey
-            )
-          }
-        : null),
+    credentials: evidenceRunCredentials(options, options.encryptionKey),
     phasePlan: fullEvidencePhasePlan()
   };
   const reservation = store.reserveForScheduling
@@ -2403,7 +2416,10 @@ export function createApplicantDossierService(options: {
       // argument a caller could pass to turn it into a rebuild.
       return requestCollection(key, scope, {
         origin: "refresh",
-        credentials: overrides?.wclCredentialRef,
+        credentials: evidenceRunCredentials(
+          overrides,
+          options.evidenceJobCredentialEncryptionKey
+        ),
         ...(beforeReserve ? { beforeReserve } : {})
       });
     },
@@ -2427,9 +2443,12 @@ export function createApplicantDossierService(options: {
         at: new Date(),
         repositories: options.repositories,
         queue: options.queue,
-        ...(overrides?.wclCredentialRef
-          ? { credentials: overrides.wclCredentialRef }
-          : {}),
+        // Encrypted once per press: every character's run carries the same
+        // ciphertext, and each is cleared with its own run.
+        credentials: evidenceRunCredentials(
+          overrides,
+          options.evidenceJobCredentialEncryptionKey
+        ),
         ...(scope ? { scope } : {})
       });
     },

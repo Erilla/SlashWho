@@ -605,8 +605,9 @@ export function createEvidenceRepositories(
           const inserted = await client.query<EvidenceRunRow>(
             `INSERT INTO character_evidence_runs
                (region, realm_slug, normalized_name, mode, tier_search_raid_id, created_at, account_credential_owner_id, account_credential_version, origin,
-                root_region, root_realm_slug, root_normalized_name, correlation_id)
-             VALUES ($1, $2, $3, 'tier_search', $4, $5, $6, $7, 'tier_search', $8, $9, $10, $11)
+                root_region, root_realm_slug, root_normalized_name, correlation_id,
+                wcl_client_id_encrypted, wcl_client_secret_encrypted)
+             VALUES ($1, $2, $3, 'tier_search', $4, $5, $6, $7, 'tier_search', $8, $9, $10, $11, $12, $13)
              RETURNING ${columns}`,
             [
               key.region,
@@ -619,7 +620,9 @@ export function createEvidenceRepositories(
               root?.region ?? null,
               root?.realm ?? null,
               root?.name ?? null,
-              runCorrelationId(correlationId)
+              runCorrelationId(correlationId),
+              credentials?.wclClientIdEncrypted ?? null,
+              credentials?.wclClientSecretEncrypted ?? null
             ]
           );
           const run = mapEvidenceRun(one(inserted));
