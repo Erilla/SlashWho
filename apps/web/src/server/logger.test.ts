@@ -50,7 +50,13 @@ const baseFields = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
-  "reason"
+  "reason",
+  // web_request_error (#860): pinned, and written through this logger, by
+  // request-errors.test.ts.
+  "digest",
+  "routerKind",
+  "routeType",
+  "routePath"
 ]);
 
 // An explicit, independent literal of every performance field the brief
@@ -152,7 +158,12 @@ const expectedPerformanceFields = [
   "dbPoolWaitCalls",
   "dbPoolWaitingPeak",
   "dbPoolTotalPeak",
-  "wclLookupOutcome"
+  "wclLookupOutcome",
+  // page_view (#860): the closed page literal and navigation timings.
+  "pageType",
+  "navTtfbMs",
+  "navDomContentLoadedMs",
+  "navLoadMs"
 ];
 
 it("allowlists the pool exhaustion counter under the name the request scope counts", () => {
@@ -286,7 +297,8 @@ it("keeps every allowlisted performance field, with its exact value, through ser
     "dbRosterMaxCallName",
     "wclLookupOutcome",
     "readKind",
-    "readTrigger"
+    "readTrigger",
+    "pageType"
   ]);
   const record: Record<string, unknown> = {
     event: "http_request",
