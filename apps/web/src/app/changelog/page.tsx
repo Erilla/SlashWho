@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { PageViewBeacon } from "../../components/page-view-beacon";
+
 import {
   loadCachedDeploymentChangelog,
   type ChangelogResult
@@ -44,6 +46,7 @@ export default async function ChangelogPage() {
 
   return (
     <main className="page-shell document-page changelog-page">
+      <PageViewBeacon page="changelog" />
       <h1>Deployment changelog</h1>
       {changelog.kind === "unavailable" ? (
         <section className="empty-state">

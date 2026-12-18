@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
 
+import { PageViewBeacon } from "../../../../../components/page-view-beacon";
 import { EarlyDossierReadScript } from "../../../../../components/early-dossier-read-script";
 import { parseCharacterRoute } from "../../../../../lib/character-route";
 import { dossierApiPath } from "../../../../../lib/dossier-api";
@@ -59,6 +60,7 @@ export default async function DossierPage({
         initialDossier={null}
         jobId={jobId}
       />
+      <PageViewBeacon page="dossier" />
     </>
   );
 }

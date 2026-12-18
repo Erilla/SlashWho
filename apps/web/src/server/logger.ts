@@ -176,7 +176,21 @@ const allowlist = new Set([
   "reason",
   // A Warcraft Logs character-ID lookup's outcome (#894): a member of the
   // closed `WclLookupOutcome` set, never the ID or the upstream's answer.
-  "wclLookupOutcome"
+  "wclLookupOutcome",
+  // web_request_error (#860): Next's digest (its identifier head only), the
+  // router and route type as closed literals, and the route template --
+  // never the requested path. Pinned by the request-errors test.
+  "digest",
+  "routerKind",
+  "routeType",
+  "routePath",
+  // http_request for endpoint page_view (#860): the closed page literal the
+  // page mounted its beacon with, and the navigation's whole-millisecond
+  // timings as the browser reported them.
+  "pageType",
+  "navTtfbMs",
+  "navDomContentLoadedMs",
+  "navLoadMs"
 ]);
 
 // Exported so the logger test can assert every listed field actually

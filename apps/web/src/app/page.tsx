@@ -1,4 +1,5 @@
 import { Logo } from "../components/logo";
+import { PageViewBeacon } from "../components/page-view-beacon";
 import { RecentDossierSearches } from "../components/recent-dossier-searches";
 
 export default function Home() {
@@ -11,6 +12,7 @@ export default function Home() {
         </h1>
         <RecentDossierSearches />
       </section>
+      <PageViewBeacon page="landing" />
     </main>
   );
 }

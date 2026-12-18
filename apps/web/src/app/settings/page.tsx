@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { PageViewBeacon } from "../../components/page-view-beacon";
 import { accountSessionChangedEvent } from "../../lib/account-session-events";
 
 import {
@@ -328,6 +329,7 @@ export default function SettingsPage() {
 
   return (
     <main className="page-shell document-page settings-page">
+      <PageViewBeacon page="settings" />
       <h1>Your API keys</h1>
       {loading || sessionStatus === "checking" ? (
         <p role="status">Loading key settings…</p>
