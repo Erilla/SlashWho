@@ -271,40 +271,48 @@ function statusClass(status: number | undefined): UpstreamStatusClass {
   return "none";
 }
 
-function failureOutcome(error: unknown): FingerprintSweepOutcome {
+/**
+ * Names why a read failed, as a closed kind and status class (#882). Never the
+ * message, URL or body: a thrown value outside the upstream path is only
+ * `non_upstream`, and the caller names it with its own bounded error fields.
+ */
+export function failureCause(error: unknown): Readonly<{
+  failure: SweepFailureKind;
+  status: UpstreamStatusClass;
+}> {
   if (!isUpstreamFailure(error)) {
-    return {
-      kind: "failure",
-      code: "upstream_unavailable",
-      retryable: true,
-      failure: "non_upstream",
-      status: "none",
-      cause: error
-    };
+    return { failure: "non_upstream", status: "none" };
   }
+  switch (error.kind) {
+    case "schema_drift":
+      return { failure: "schema_drift", status: "none" };
+    // A refusal or a missing resource is an HTTP 4xx answer by definition.
+    case "not_found":
+    case "forbidden":
+      return { failure: error.kind, status: "4xx" };
+    case "transient":
+      return {
+        failure: error.failureCode === "timeout" ? "timeout" : "transient",
+        status: statusClass(error.status)
+      };
+  }
+}
 
-  if (error.kind === "schema_drift") {
+function failureOutcome(error: unknown): FingerprintSweepOutcome {
+  const cause = failureCause(error);
+
+  if (cause.failure === "schema_drift") {
     return {
       kind: "failure",
       code: "upstream_schema_changed",
       retryable: false,
-      failure: "schema_drift",
-      status: "none"
-    };
-  }
-
-  if (error.kind !== "transient") {
-    // A refusal or a missing resource is an HTTP 4xx answer by definition.
-    return {
-      kind: "failure",
-      code: "upstream_unavailable",
-      retryable: true,
-      failure: error.kind,
-      status: "4xx"
+      ...cause
     };
   }
 
   const retryAfterMs =
+    isUpstreamFailure(error) &&
+    error.kind === "transient" &&
     error.retryAfterMs !== undefined &&
     Number.isFinite(error.retryAfterMs) &&
     error.retryAfterMs >= 0
@@ -316,8 +324,8 @@ function failureOutcome(error: unknown): FingerprintSweepOutcome {
     code: "upstream_unavailable",
     retryable: true,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
-    failure: error.failureCode === "timeout" ? "timeout" : "transient",
-    status: statusClass(error.status)
+    ...cause,
+    ...(cause.failure === "non_upstream" ? { cause: error } : {})
   };
 }
 

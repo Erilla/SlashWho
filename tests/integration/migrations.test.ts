@@ -242,7 +242,8 @@ describe("database migrations", () => {
       { idx: 75, tag: "0076_evidence_run_points_reset" },
       { idx: 76, tag: "0077_character_groups_phase_3" },
       { idx: 77, tag: "0078_applicant_parser_recovery" },
-      { idx: 78, tag: "0079_run_correlation_id" }
+      { idx: 78, tag: "0079_run_correlation_id" },
+      { idx: 79, tag: "0080_fingerprint_release_reason" }
     ]);
   });
 

@@ -7,6 +7,7 @@ export type {
   RosterProfileResolutionRepository
 } from "./roster-profile-resolutions";
 export { StaleFingerprintDeliveryError } from "./fingerprint-delivery-error";
+export { fingerprintReleaseReasons } from "./repositories";
 export {
   DatabasePoolExhaustedError,
   createExhaustionAwarePool,
@@ -118,6 +119,7 @@ export type {
   FingerprintAdmission,
   FingerprintAdmissionDispatch,
   FingerprintSweepCursor,
+  FingerprintReleaseReason,
   FingerprintSweepRepository,
   NegativeCacheEntry,
   NegativeCacheRepository,

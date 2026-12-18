@@ -5,6 +5,7 @@ import type {
   JobTelemetry,
   ObservationWriteInput,
   CharacterGroupMerge,
+  FingerprintReleaseReason,
   Repositories
 } from "@slashwho/database";
 import type {
@@ -17,10 +18,13 @@ import {
   deduplicateCharacters,
   discoverCharacter,
   discoverFingerprintMatches,
+  failureCause,
   type CharacterGuild,
   type CharacterKey,
   type DiscoveryOutcome,
-  type RaiderIoGateway
+  type RaiderIoGateway,
+  type SweepFailureKind,
+  type UpstreamStatusClass
 } from "@slashwho/domain";
 
 import { bestEffort } from "./best-effort";
@@ -289,6 +293,16 @@ type DiscoveryRunRecord = {
    */
   errorName?: string;
   errorCode?: string | null;
+  /**
+   * Why the attempt or cycle failed, as a closed kind, beside `outcome`, which
+   * stays the chain's decision (#882). Upstream kinds come from the client;
+   * `non_upstream` is our own code, named further by `errorName`/`errorCode`.
+   */
+  failure?: SweepFailureKind;
+  /** The failed upstream read's HTTP status class: `4xx`, `5xx` or `none`. */
+  status?: UpstreamStatusClass;
+  /** The backoff a re-enqueued continuation waits before its next cycle. */
+  continuationDelayMs?: number;
 } & Partial<
   Omit<WorkUsage, "overlapping"> & {
     /**
@@ -751,12 +765,12 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
           );
         if (failures >= MAX_CONTINUATION_NON_PROGRESS_CYCLES) return false;
         const at = now();
+        const delayMs = continuationRetryDelayMs(failures, retryAfterMs);
         await repositories.fingerprintSweeps.requeueContinuation(runId, {
           at,
-          notBefore: new Date(
-            at.getTime() + continuationRetryDelayMs(failures, retryAfterMs)
-          )
+          notBefore: new Date(at.getTime() + delayMs)
         });
+        record.continuationDelayMs = delayMs;
         await options.enqueueFingerprintAdmission?.(runId);
         return true;
       };
@@ -960,11 +974,14 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                   }
                 });
               }
-              const releaseReservation = async () => {
+              const releaseReservation = async (
+                reason: FingerprintReleaseReason
+              ) => {
                 if (!reservationActive) return;
                 await repositories.fingerprintSweeps.release(
                   admission.reservationId,
-                  now()
+                  now(),
+                  reason
                 );
                 reservationActive = false;
               };
@@ -1021,7 +1038,15 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                 );
 
                 if (sweep.kind === "failure") {
-                  await releaseReservation();
+                  record.failure = sweep.failure;
+                  record.status = sweep.status;
+                  if (sweep.failure === "non_upstream") {
+                    ({
+                      errorName: record.errorName,
+                      errorCode: record.errorCode
+                    } = errorFields(sweep.cause));
+                  }
+                  await releaseReservation("sweep_failed");
                   if (resume) {
                     // A continuation must never reach the run-retry machinery
                     // below: `markRetrying` and `fail` both assume an active
@@ -1080,7 +1105,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                   const fingerprintPersistenceTime = now();
                   if (!withinJobLifetime(fingerprintPersistenceTime)) {
                     record.outcome = "lifetime_exceeded";
-                    await releaseReservation();
+                    await releaseReservation("lifetime_exceeded");
                     await repositories.runs.fail(runId, "upstream_unavailable");
                     return;
                   }
@@ -1119,7 +1144,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                     // No cursor progress means there is no amendment to publish.
                     // Record the bounded retry while this cycle still owns its
                     // admission, before publication could consume it.
-                    await releaseReservation();
+                    await releaseReservation("no_progress");
                     record.outcome = (await continueWithoutProgress())
                       ? "continuation_retrying"
                       : "continuation_abandoned";
@@ -1171,7 +1196,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                       // reservation and discard this cycle without
                       // re-enqueuing, exactly as a superseded continuation
                       // should end.
-                      await releaseReservation();
+                      await releaseReservation("superseded");
                       record.outcome = "continuation_superseded";
                       return;
                     }
@@ -1260,7 +1285,9 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
               } catch (error) {
                 if (error instanceof StaleFingerprintDeliveryError) throw error;
                 try {
-                  await releaseReservation();
+                  await releaseReservation(
+                    context.signal.aborted ? "cancelled" : "error"
+                  );
                 } catch (releaseError) {
                   throw fingerprintReleaseRetryableError(releaseError);
                 }
@@ -1338,6 +1365,9 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
           return;
         }
 
+        // `outcome` becomes the retry decision below; the code that caused it
+        // stays as the limitation (#882).
+        record.limitationCode = outcome.code;
         const failureTime = now();
         const exponentialDelay =
           baseRetryDelayMs *
@@ -1376,6 +1406,8 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         record.outcome = "unexpected_error";
         ({ errorName: record.errorName, errorCode: record.errorCode } =
           errorFields(error));
+        ({ failure: record.failure, status: record.status } =
+          failureCause(error));
 
         const current = await repositories.runs.find(runId);
         if (current?.status === "complete" || current?.status === "failed") {
@@ -1426,7 +1458,8 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
             Object.assign(record, figures, { overlappingJobs: overlapping });
           }
           const line = { ...record, ...scope.totals() };
-          if (record.errorName === undefined) options.logger.info(line);
+          if (record.errorName === undefined && record.failure === undefined)
+            options.logger.info(line);
           else options.logger.warn(line);
         }
         if (pendingWrite) {

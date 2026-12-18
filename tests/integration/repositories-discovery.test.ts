@@ -1704,7 +1704,24 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
       repositories.fingerprintSweeps.requestAdmission(waiting)
     ).resolves.toMatchObject({ kind: "waiting" });
 
-    await repositories.fingerprintSweeps.release(admitted.reservationId, at);
+    await repositories.fingerprintSweeps.release(
+      admitted.reservationId,
+      at,
+      "sweep_failed"
+    );
+    // #882: a released row says why, and the column takes only a closed code.
+    await expect(
+      pool.query(
+        "SELECT release_reason FROM fingerprint_sweep_reservations WHERE id = $1",
+        [admitted.reservationId]
+      )
+    ).resolves.toMatchObject({ rows: [{ release_reason: "sweep_failed" }] });
+    await expect(
+      pool.query(
+        "UPDATE fingerprint_sweep_reservations SET release_reason = 'Fakename#1234' WHERE id = $1",
+        [admitted.reservationId]
+      )
+    ).rejects.toMatchObject({ code: "23514" });
 
     await expect(
       repositories.fingerprintSweeps.admitWaiting(
@@ -1718,6 +1735,37 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
         at: new Date("2026-08-10T12:01:00.000Z")
       })
     ).resolves.toMatchObject({ kind: "admitted", requestCap: 3 });
+  });
+
+  it("records a held reservation the next continuation clears as cycle_ended (#882)", async () => {
+    await pool.query(`TRUNCATE TABLE
+      fingerprint_sweep_reservations,
+      fingerprint_sweep_admissions,
+      fingerprint_sweep_states
+      CASCADE`);
+    const at = new Date("2026-08-10T12:00:00.000Z");
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const admitted = await repositories.fingerprintSweeps.requestAdmission({
+      runId: run.id,
+      key: rootKey,
+      requestCap: 3,
+      hourlyBudget: 5,
+      cadenceCutoff: new Date("2026-08-03T12:00:00.000Z"),
+      at
+    });
+    if (admitted.kind !== "admitted") throw new Error("sweep_not_admitted");
+
+    await repositories.fingerprintSweeps.requeueContinuation(run.id, {
+      at,
+      notBefore: at
+    });
+
+    await expect(
+      pool.query(
+        "SELECT release_reason FROM fingerprint_sweep_reservations WHERE id = $1",
+        [admitted.reservationId]
+      )
+    ).resolves.toMatchObject({ rows: [{ release_reason: "cycle_ended" }] });
   });
 
   it("keeps an admitted sweep dispatch-pending until its discovery job is durably enqueued", async () => {
@@ -1776,7 +1824,11 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
       3,
       at
     );
-    await repositories.fingerprintSweeps.release(admitted.reservationId, at);
+    await repositories.fingerprintSweeps.release(
+      admitted.reservationId,
+      at,
+      "sweep_failed"
+    );
 
     await expect(
       repositories.fingerprintSweeps.requestAdmission({
@@ -1822,7 +1874,8 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
     );
     await repositories.fingerprintSweeps.release(
       admitted.reservationId,
-      lastRequestedAt
+      lastRequestedAt,
+      "sweep_failed"
     );
     await repositories.runs.fail(sweptRun.id, "upstream_unavailable");
 
@@ -1886,7 +1939,8 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
     );
     await repositories.fingerprintSweeps.release(
       admitted.reservationId,
-      usedAt
+      usedAt,
+      "sweep_failed"
     );
     await repositories.runs.fail(firstRun.id, "upstream_unavailable");
 

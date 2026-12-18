@@ -554,6 +554,13 @@
       "when": 1792530000000,
       "tag": "0079_run_correlation_id",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1792616400000,
+      "tag": "0080_fingerprint_release_reason",
+      "breakpoints": true
     }
   ]
 }

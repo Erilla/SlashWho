@@ -393,7 +393,11 @@ describe("fingerprint continuation retry", () => {
          AND reservation.released_at IS NULL`,
       [chain.run.id]
     );
-    await chain.repositories.fingerprintSweeps.release(rows[0]!.id, new Date());
+    await chain.repositories.fingerprintSweeps.release(
+      rows[0]!.id,
+      new Date(),
+      "sweep_failed"
+    );
     await expect(
       chain.repositories.fingerprintSweeps.admitWaiting(
         chain.run.id,
