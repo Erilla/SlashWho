@@ -822,7 +822,7 @@ export async function drainApplicantIntents(input: {
     WarcraftLogsGateway,
     "resolveCharacterById" | "getRateLimit"
   >;
-  /** Told of each deferral an error caused, for logging; it must not throw. */
+  /** Told of each deferral an error caused, for logging; a throw is ignored. */
   onDeferralError?: (reason: DrainDeferralReason, error: unknown) => void;
 }): Promise<{
   admitted: number;
@@ -941,7 +941,11 @@ export async function drainApplicantIntents(input: {
       deferred++;
       deferredReasons[reason]++;
       if (reason === "error") cause = { error };
-      if (cause) input.onDeferralError?.(reason, cause.error);
+      try {
+        if (cause) input.onDeferralError?.(reason, cause.error);
+      } catch {
+        // Reporting a deferral must not stop the intent being put back.
+      }
       await input.pool.query(
         "UPDATE applicant_source_intents SET state = 'pending', claimed_until = NULL, retry_after = now() + make_interval(secs => $2::integer) WHERE sequence = $1 AND state = 'claimed'",
         [

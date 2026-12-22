@@ -690,18 +690,17 @@ function bestEffortPhaseLedger(
   ledger: PhaseLedger,
   onFailure: () => void
 ): PhaseLedger {
-  // A failed write leaves its phase where it was, so later moves can be
-  // refused as invalid. Those follow from the first failure and are not
-  // failures of their own (#872).
-  let derailed = false;
   // The evidence publication remains the source of truth for the run.
   const attempt = (work: () => Promise<void>) =>
     bestEffort(work, (error) => {
+      // A refused move is not counted (#872): no write was lost. The ledger
+      // refuses one after an earlier write failed, which is counted itself,
+      // and whenever a retry or a former name's scan returns to a phase
+      // already skipped, cancelled or failed.
       const refused =
         error instanceof Error &&
         error.message === "evidence_phase_transition_invalid";
-      if (!refused || !derailed) onFailure();
-      derailed = true;
+      if (!refused) onFailure();
     });
   return {
     seed: () => attempt(() => ledger.seed()),

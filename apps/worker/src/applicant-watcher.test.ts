@@ -326,6 +326,16 @@ describe("drainApplicantIntents stopReason (#873)", () => {
       }
     );
 
+    it("still puts the intent back when the observer throws", async () => {
+      const result = await drain({}, 1, {
+        ...reserving("reserved"),
+        onDeferralError: () => {
+          throw new Error("observer_failed");
+        }
+      });
+      expect(result.deferredReasons).toEqual({ ...none, raiderio_failed: 1 });
+    });
+
     it("counts no reason for a drain that defers nothing", async () => {
       const result = await drain({ earlierState: "done" });
       expect(result.deferred).toBe(0);

@@ -8924,6 +8924,77 @@ describe("counting swallowed best-effort failures (#872)", () => {
     expectBestEffort(logged, { phase_ledger: 1 });
   });
 
+  it("does not count moves refused because of an earlier attempt's state", async () => {
+    // Break caught: a deploy leaves the active phase `cancelled`, which the
+    // ledger never reopens, so every retry after a deploy would read as a
+    // failure. A write lost during such a retry is still one.
+    const cancelledStore = () => {
+      const evidence = phasedStore();
+      const list = evidence.listPhases!;
+      evidence.listPhases = async (id) =>
+        (await list(id)).map((phase) =>
+          phase.id === "warcraft_logs_history"
+            ? { ...phase, state: "cancelled" as const }
+            : phase
+        );
+      return evidence;
+    };
+    const healthy = build(cancelledStore());
+    await healthy.handler.execute(run.id);
+    expectBestEffort(healthy.logged, {});
+
+    const failing = cancelledStore();
+    let writes = 0;
+    failing.recordPhaseTransitions = async () => {
+      if (++writes === 1) throw new Error("PRIVATE");
+    };
+    const lost = build(failing);
+    await lost.handler.execute(run.id);
+    expectBestEffort(lost.logged, { phase_ledger: 1 });
+  });
+
+  it("does not count a skipped phase that a former name's scan revisits", async () => {
+    // Break caught: the ledger never reopens a phase it skipped, so a healthy
+    // run over two names would read as a failure though every write landed.
+    const evidence = phasedStore();
+    const former = {
+      region: "eu",
+      realm: "old-realm",
+      name: "former"
+    } as const;
+    evidence.historicAliases = async () => [former];
+    const { handler, logged } = build(
+      evidence,
+      {},
+      {
+        getFirstKillReports: vi.fn(
+          async (
+            requested: { name: string },
+            options: { onRequest?: (request: unknown) => void }
+          ) => {
+            for (const query of requested.name === former.name
+              ? ["zone_rankings"]
+              : ["history_scan", "ranking_identities"])
+              options.onRequest?.({ query, limited: false, durationMs: 0 });
+            return {
+              kind: "evidence",
+              parsedFightUrls: [],
+              kills: [],
+              wipes: [],
+              tierBests: [],
+              troubledRaidIds: { parses: [], tierBests: [] }
+            };
+          }
+        )
+      }
+    );
+
+    await handler.execute(run.id);
+
+    expect(evidence.published).toHaveLength(1);
+    expectBestEffort(logged, {});
+  });
+
   it("counts nothing for a run that was cancelled", async () => {
     // Break caught: a deploy aborts the run, every step then fails because of
     // it, and each deploy would read as a burst of lost cache writes.
