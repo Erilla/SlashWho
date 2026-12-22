@@ -6,6 +6,7 @@ import {
 import { afterEach, beforeEach, expect, it, type Mock, vi } from "vitest";
 
 import { allowedFields, createWebLogger } from "./logger";
+import { shareWebPool, WEB_POOL_COUNT_FIELDS } from "./pool-counts";
 import { PROCESS_STATS_INTERVAL_MS, startProcessStats } from "./process-stats";
 
 const stats: ProcessStats = {
@@ -59,6 +60,35 @@ it("writes one process_stats record a minute (#877)", () => {
   vi.advanceTimersByTime(PROCESS_STATS_INTERVAL_MS);
   expect(logger.info).toHaveBeenCalledTimes(2);
   expect(sampler.sample).toHaveBeenCalledTimes(2);
+});
+
+it("adds the web pool's counts once there is a pool (#823)", () => {
+  // Break caught: counts missing from the record, or a pool that does not
+  // exist yet reported as an empty one.
+  const lines: string[] = [];
+  const logger = createWebLogger({ write: (line: string) => lines.push(line) });
+  stop = startProcessStats(logger, { sampler: fakeSampler });
+  try {
+    vi.advanceTimersByTime(PROCESS_STATS_INTERVAL_MS);
+    shareWebPool({ totalCount: 2, idleCount: 1, waitingCount: 0 });
+    vi.advanceTimersByTime(PROCESS_STATS_INTERVAL_MS);
+  } finally {
+    shareWebPool(undefined);
+  }
+
+  const [before, after] = lines.map(
+    (line) => JSON.parse(line) as Record<string, unknown>
+  );
+  for (const field of WEB_POOL_COUNT_FIELDS)
+    expect(before).not.toHaveProperty(field);
+  expect(after).toMatchObject({
+    event: "process_stats",
+    ...stats,
+    dbPoolTotal: 2,
+    dbPoolIdle: 1,
+    dbPoolWaiting: 0
+  });
+  expect(after).not.toHaveProperty("droppedFields");
 });
 
 it("never holds the process open, and stops its timer and histogram", () => {
