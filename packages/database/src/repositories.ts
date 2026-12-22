@@ -352,7 +352,20 @@ export interface RecentDossierSearchRepository {
   listRecent(limit: number): Promise<readonly RecentDossierSearch[]>;
 }
 
+/** One slot of a caller's allowance, for the hashed bucket alone. */
+export type CallerCharge = Readonly<{
+  callerBucketHash: string;
+  limit: number;
+  expiresAt: Date;
+}>;
+
 export interface RateLimitRepository {
+  /** Whether a slot is left, without taking it. Holds nothing for later. */
+  check(
+    callerBucketHash: string,
+    limit: number,
+    at?: Date
+  ): Promise<{ allowed: boolean; retryAt: Date | null }>;
   reserve(
     callerBucketHash: string,
     limit: number,
@@ -496,7 +509,9 @@ export type TierSearchReservationResult =
   | { kind: "reserved"; run: CharacterEvidenceRun }
   | { kind: "active"; run: CharacterEvidenceRun }
   | { kind: "recent"; run: CharacterEvidenceRun }
-  | { kind: "no_evidence" };
+  | { kind: "no_evidence" }
+  /** The caller has no slot left for `charge`, so nothing was reserved. */
+  | { kind: "rate_limited"; retryAt: Date };
 
 /**
  * The deliberately narrow evidence-run projection available to the operator
@@ -1312,6 +1327,11 @@ export interface EvidenceRepository {
     credentials?: EvidenceRunCredentials | undefined;
     /** See `reserve`. */
     correlationId?: string | null | undefined;
+    /**
+     * The caller's slot this run costs (#852), taken in the transaction that
+     * creates it, so only an answer of `reserved` is ever charged.
+     */
+    charge?: CallerCharge | undefined;
   }): Promise<TierSearchReservationResult>;
   find(id: string): Promise<CharacterEvidenceRun | null>;
   claim(id: string, attempt: number): Promise<CharacterEvidenceRun | null>;

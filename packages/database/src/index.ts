@@ -144,6 +144,7 @@ export type {
   RaiderIoLoggedEncounterRole,
   RaiderIoLoggedEncounterUnavailableCode,
   RaiderIoLoggedEncounterUnavailableInput,
+  CallerCharge,
   RateLimitRepository,
   RecentDossierSearch,
   RecentDossierSearchRepository,

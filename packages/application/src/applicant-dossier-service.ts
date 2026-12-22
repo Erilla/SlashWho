@@ -12,6 +12,7 @@ import { logFailure, type StructuredLogger } from "./log-levels";
 import { currentCorrelationId } from "./throttle-attribution";
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
+  CallerCharge,
   CharacterGroupMerge,
   DiscoveryQueue,
   EvidenceReservationResult,
@@ -310,7 +311,9 @@ export interface ApplicantDossierService {
     key: CharacterKey,
     raidId: string,
     scope?: MeasurementScope,
-    overrides?: DossierGatewayOverrides
+    overrides?: DossierGatewayOverrides,
+    /** The caller's slot the press costs if it creates a run (#852). */
+    charge?: CallerCharge
   ): Promise<SearchDossierTierResult>;
   /** Backend-only progress projection for the dossier and operator monitor. */
   readEvidencePhases?(runId: string): Promise<readonly EvidenceRunPhase[]>;
@@ -2424,7 +2427,7 @@ export function createApplicantDossierService(options: {
       });
     },
 
-    async searchTier(key, raidId, scope, overrides) {
+    async searchTier(key, raidId, scope, overrides, charge) {
       // The same characters the dossier researches, before its display cap:
       // a character the list has no room for still has gaps to fill.
       const resolved = await resolveSubjects(
@@ -2449,6 +2452,7 @@ export function createApplicantDossierService(options: {
           overrides,
           options.evidenceJobCredentialEncryptionKey
         ),
+        charge,
         ...(scope ? { scope } : {})
       });
     },

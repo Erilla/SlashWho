@@ -3,6 +3,7 @@ import type {
   DossierTierSearchResponse
 } from "@slashwho/contracts";
 import type {
+  CallerCharge,
   DiscoveryQueue,
   EvidenceRunCredentials,
   Repositories
@@ -10,6 +11,7 @@ import type {
 import { canonicalCharacterId, type CharacterKey } from "@slashwho/domain";
 
 import type { MeasurementScope } from "./measurement";
+import { retryAfterSeconds } from "./rate-limit";
 import {
   searchCharacterTier,
   type SearchCharacterTierResult
@@ -28,7 +30,10 @@ import { tierSearchWindow, type TierSearchSubject } from "./tier-search";
 export const DOSSIER_TIER_SEARCH_CHARACTER_LIMIT = 50;
 
 export type DossierTierSearchCharacterOutcome =
-  | Exclude<SearchCharacterTierResult, { kind: "unknown_tier" }>
+  | Exclude<
+      SearchCharacterTierResult,
+      { kind: "unknown_tier" | "rate_limited" }
+    >
   /** Beyond the most one press may queue, so nothing was reserved. */
   | Readonly<{ kind: "over_limit" }>
   /** The reservation or the queue failed for this character alone. */
@@ -42,6 +47,8 @@ export type DossierTierSearchCharacterResult = Readonly<{
 
 export type SearchDossierTierResult =
   | Readonly<{ kind: "unknown_tier" }>
+  /** The caller has no tier search left, so the press queued nothing. */
+  | Readonly<{ kind: "rate_limited"; retryAfterSeconds: number }>
   | Readonly<{
       kind: "searched";
       characters: readonly DossierTierSearchCharacterResult[];
@@ -56,6 +63,9 @@ export type SearchDossierTierResult =
  * cooling down or already collecting never stops the others being queued.
  * The caller passes only included characters; a character merged under
  * several names is searched once, under the name the dossier shows.
+ *
+ * A press costs one slot of `charge`, taken when it creates its first run
+ * (#852), and none when it creates no run.
  */
 export async function searchDossierTier(options: {
   /** The dossier the search was pressed on. */
@@ -69,6 +79,8 @@ export async function searchDossierTier(options: {
     "enqueueCharacterEvidence" | "promoteCharacterEvidence"
   >;
   credentials?: EvidenceRunCredentials | undefined;
+  /** The caller's slot, from `authorizeTierSearch`. */
+  charge?: CallerCharge | undefined;
   scope?: MeasurementScope;
   limit?: number;
 }): Promise<SearchDossierTierResult> {
@@ -91,8 +103,11 @@ export async function searchDossierTier(options: {
   // Searches this press queued or tried to queue. Refusals cost no request
   // cap, so they take no place (#494 review).
   let attempted = 0;
+  // Dropped once a run exists, so the press is never charged twice.
+  let charge = options.charge;
   // One at a time: each reservation takes the character's lock, and a press
-  // is bounded by `limit`, so there is nothing to gain from racing them.
+  // is bounded by `limit`, so there is nothing to gain from racing them. The
+  // single charge depends on it too.
   for (const subject of distinct) {
     const base = { key: subject.key, displayName: subject.displayName };
     if (attempted >= limit) {
@@ -108,10 +123,22 @@ export async function searchDossierTier(options: {
         repositories: options.repositories,
         queue: options.queue,
         ...(options.credentials ? { credentials: options.credentials } : {}),
+        ...(charge ? { charge } : {}),
+        onReserved: () => {
+          charge = undefined;
+        },
         ...(options.scope ? { scope: options.scope } : {})
       });
       // The window was checked above, so no character can answer this.
       if (outcome.kind === "unknown_tier") return outcome;
+      // Only an uncharged press can meet this, so nothing is queued yet, and
+      // every later character would answer the same.
+      if (outcome.kind === "rate_limited") {
+        return {
+          kind: "rate_limited",
+          retryAfterSeconds: retryAfterSeconds(outcome.retryAt, options.at)
+        };
+      }
       if (outcome.kind === "queued") attempted += 1;
       characters.push({ ...base, outcome });
     } catch (error) {

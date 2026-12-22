@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const searchCalls: { key: unknown; raidId: unknown; overrides?: unknown }[] =
   [];
+const charges: unknown[] = [];
+const charge = {
+  callerBucketHash: "tier-search:hash",
+  limit: 6,
+  expiresAt: new Date("2026-09-23T13:00:00.000Z")
+};
 let signedInAccount: string | null = null;
 let passwordChangeRequired = false;
 const ryun = { region: "eu", realm: "silvermoon", name: "ryun" } as const;
@@ -16,16 +22,18 @@ const searched = (...outcomes: readonly unknown[]) => ({
   }))
 });
 let result: unknown = searched({ kind: "queued" });
-let authorization: unknown = { allowed: true };
+let authorization: unknown = { allowed: true, charge };
 
 const dossiers = {
   async searchTier(
     key: unknown,
     raidId: unknown,
     _scope?: unknown,
-    overrides?: unknown
+    overrides?: unknown,
+    slot?: unknown
   ) {
     searchCalls.push({ key, raidId, overrides });
+    charges.push(slot);
     return result;
   }
 };
@@ -108,7 +116,8 @@ describe("dossier tier search route", () => {
   beforeEach(() => {
     searchCalls.length = 0;
     result = searched({ kind: "queued" });
-    authorization = { allowed: true };
+    charges.length = 0;
+    authorization = { allowed: true, charge };
     signedInAccount = null;
     passwordChangeRequired = false;
   });
@@ -174,6 +183,19 @@ describe("dossier tier search route", () => {
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("120");
     expect(searchCalls).toEqual([]);
+  });
+
+  it("refuses a press that lost its last slot to another, with the retry time", async () => {
+    // Break caught (#852): the slot is taken after the first check, so the
+    // press itself can find none left.
+    result = { kind: "rate_limited", retryAfterSeconds: 1_200 };
+
+    const response = await POST(request(), context());
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("1200");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(charges).toEqual([charge]);
   });
 
   it("says when a recently searched tier may be searched again", async () => {

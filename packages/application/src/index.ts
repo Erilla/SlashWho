@@ -220,6 +220,7 @@ export type {
   CreateSearchCommand,
   CreateSearchResult,
   PublicReadAuthorizationResult,
+  TierSearchAuthorizationResult,
   SearchService
 } from "./search-service";
 export {

@@ -22,7 +22,8 @@ function respond(body: DossierTierSearchResponse, status = 200): Response {
 /**
  * Queues one explicit search of a tier (#435) for every included character of
  * the dossier (#449). Open to any visitor, like refresh, and limited twice:
- * per caller here, and per tier and character where each search is reserved.
+ * per caller, and per tier and character where each search is reserved. A
+ * press spends the caller's allowance only when it creates a run (#852).
  * It never searches more than the one tier it names.
  */
 export async function POST(
@@ -45,10 +46,11 @@ export async function POST(
     }
     const { dossiers, searches, accountAuth, accountCredentials } =
       await getContainer();
-    const denied = publicReadAuthorizationResponse(
-      await searches.authorizeTierSearch(request.headers, scope)
+    const admission = await searches.authorizeTierSearch(
+      request.headers,
+      scope
     );
-    if (denied) return denied;
+    if (!admission.allowed) return publicReadAuthorizationResponse(admission)!;
     const { principal } = accountAuth
       ? await accountAuth.authenticate(request, scope)
       : { principal: null };
@@ -66,9 +68,16 @@ export async function POST(
       character.key,
       raidId,
       scope,
-      overrides
+      overrides,
+      admission.charge
     );
     if (result.kind === "unknown_tier") return apiError("tier_not_found");
+    // Another press took the last slot between the check and this one's run.
+    if (result.kind === "rate_limited") {
+      return apiError("rate_limited", {
+        retryAfterSeconds: result.retryAfterSeconds
+      });
+    }
     // Accepted when any character's search was queued now. A press that
     // queued none is refused only when nothing is in flight or searched to
     // show for it: every character busy, or with nothing to add to. One whose

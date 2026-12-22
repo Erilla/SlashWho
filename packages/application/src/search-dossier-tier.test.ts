@@ -1,3 +1,4 @@
+import type { CallerCharge } from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
 import { supportedRaidCatalogue } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
@@ -31,7 +32,8 @@ type Reservation =
   | { kind: "reserved" }
   | { kind: "active"; mode: string; raidId: string | null; status: string }
   | { kind: "recent"; status: string; createdAt: Date }
-  | { kind: "no_evidence" };
+  | { kind: "no_evidence" }
+  | { kind: "rate_limited"; retryAt: Date };
 
 /**
  * A store that answers each character's reservation as its own, so one
@@ -40,7 +42,14 @@ type Reservation =
 function harness(reservations: Readonly<Record<string, Reservation>>) {
   let runs = 0;
   const reserveTierSearch = vi.fn(
-    async ({ key, raidId }: { key: CharacterKey; raidId: string }) => {
+    async ({
+      key,
+      raidId
+    }: {
+      key: CharacterKey;
+      raidId: string;
+      charge?: unknown;
+    }) => {
       const reservation = reservations[key.name] ?? { kind: "reserved" };
       const run = (overrides: Record<string, unknown>) => ({
         id: `run-${key.name}`,
@@ -74,6 +83,8 @@ function harness(reservations: Readonly<Record<string, Reservation>>) {
           };
         case "no_evidence":
           return { kind: "no_evidence" };
+        case "rate_limited":
+          return reservation;
       }
     }
   );
@@ -91,7 +102,7 @@ function harness(reservations: Readonly<Record<string, Reservation>>) {
         displayName: string;
         aliases?: readonly CharacterKey[];
       }[],
-      options: { raidId?: string; limit?: number } = {}
+      options: { raidId?: string; limit?: number; charge?: CallerCharge } = {}
     ) =>
       searchDossierTier({
         root: ryii,
@@ -102,6 +113,7 @@ function harness(reservations: Readonly<Record<string, Reservation>>) {
           evidence: { reserveTierSearch, markEnqueued } as never
         },
         queue: { enqueueCharacterEvidence, promoteCharacterEvidence: vi.fn() },
+        charge: options.charge,
         ...(options.limit === undefined ? {} : { limit: options.limit })
       })
   };
@@ -336,6 +348,63 @@ describe("searching a dossier tier for every character", () => {
       test.search([subject(ryii)], { raidId: "not-a-raid" })
     ).resolves.toEqual({ kind: "unknown_tier" });
     expect(test.reserveTierSearch).not.toHaveBeenCalled();
+  });
+
+  describe("the caller's slot (#852)", () => {
+    const charge: CallerCharge = {
+      callerBucketHash: "tier-search:hash",
+      limit: 6,
+      expiresAt: new Date(at.getTime() + 60 * 60 * 1_000)
+    };
+    const charges = (test: ReturnType<typeof harness>) =>
+      test.reserveTierSearch.mock.calls.map(([input]) => input.charge);
+
+    it("is offered until a character's run takes it, then never again", async () => {
+      const test = harness({ fresh: { kind: "no_evidence" } });
+
+      await test.search(
+        [subject(fresh), subject(ryii), subject(alt), subject(cooling)],
+        { charge }
+      );
+
+      expect(charges(test)).toEqual([charge, charge, undefined, undefined]);
+    });
+
+    it("is spent by a run the queue then failed", async () => {
+      const test = harness({});
+      test.enqueueCharacterEvidence.mockRejectedValueOnce(
+        new Error("queue_down")
+      );
+
+      await test.search([subject(ryii), subject(alt)], { charge });
+
+      expect(charges(test)).toEqual([charge, undefined]);
+    });
+
+    it("is still owed after a reservation that failed", async () => {
+      const test = harness({});
+      test.reserveTierSearch.mockRejectedValueOnce(new Error("db_down"));
+
+      await test.search([subject(ryii), subject(alt)], { charge });
+
+      expect(charges(test)).toEqual([charge, charge]);
+    });
+
+    it("stops the press when none is left, and says when one frees up", async () => {
+      const test = harness({
+        fresh: { kind: "no_evidence" },
+        ryii: {
+          kind: "rate_limited",
+          retryAt: new Date(at.getTime() + 90_500)
+        }
+      });
+
+      await expect(
+        test.search([subject(fresh), subject(ryii), subject(alt)], { charge })
+      ).resolves.toEqual({ kind: "rate_limited", retryAfterSeconds: 91 });
+      expect(test.reserveTierSearch).toHaveBeenCalledTimes(2);
+      expect(test.enqueueCharacterEvidence).not.toHaveBeenCalled();
+    });
   });
 });
 
