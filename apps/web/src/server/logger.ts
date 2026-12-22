@@ -49,6 +49,11 @@ const allowlist = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
+  // The web pool's open, idle and queued counts on the same record (#823);
+  // absent until the container has built the pool.
+  "dbPoolTotal",
+  "dbPoolIdle",
+  "dbPoolWaiting",
   // http_request (#878): the process's CPU time and the main loop's busy
   // time and longest hold-up over the request, beside the three above, and
   // the peak of other requests in flight meanwhile, which says whether those

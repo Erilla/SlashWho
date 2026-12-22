@@ -25,6 +25,9 @@ import {
   defaultWebContainerDependencies,
   sharedContainerSlot,
   WEB_POOL_CONNECTION_TIMEOUT_MS,
+  WEB_POOL_IDLE_TIMEOUT_MS,
+  WEB_POOL_KEEPALIVE_DELAY_MS,
+  WEB_POOL_MIN,
   webPoolConfig,
   webQueueOptions,
   type WebContainer
@@ -36,6 +39,7 @@ import {
   operatorCredential,
   operatorMutation
 } from "./operator-auth-test-fixture";
+import { webPoolCounts } from "./pool-counts";
 
 // Mocked so the upstream_throttle test below can assert against a plain
 // spy instead of parsing pino's serialized output; production code is
@@ -52,9 +56,40 @@ it("bounds the web pool by the connection budget and its checkout wait", () => {
     connectionString: "postgres://db",
     application_name: "slashwho-web",
     max: WEB_POOL_MAX,
-    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS,
+    min: WEB_POOL_MIN,
+    idleTimeoutMillis: WEB_POOL_IDLE_TIMEOUT_MS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: WEB_POOL_KEEPALIVE_DELAY_MS
   });
   expect(WEB_POOL_CONNECTION_TIMEOUT_MS).toBe(5_000);
+});
+
+it("keeps some web connections warm, inside the pool's budgeted size (#823)", () => {
+  // Break caught: pg-pool's defaults, a minimum of 0 and a 10 s idle timeout,
+  // empty the pool between visits, so the next request opens a connection.
+  expect(WEB_POOL_MIN).toBe(2);
+  expect(WEB_POOL_MIN).toBeLessThan(WEB_POOL_MAX);
+  expect(WEB_POOL_IDLE_TIMEOUT_MS).toBe(300_000);
+  // A delay of 0 leaves the operating system's own, two hours on Linux.
+  expect(WEB_POOL_KEEPALIVE_DELAY_MS).toBe(60_000);
+});
+
+it("publishes the web pool's counts for the process record (#823)", async () => {
+  // Break caught: a pool the process record cannot see leaves the warm
+  // connections unprovable from the logs.
+  const pool = createWebPool("postgres://db");
+  const counts = vi.spyOn(pool, "totalCount", "get").mockReturnValue(3);
+  try {
+    expect(webPoolCounts()).toEqual({
+      dbPoolTotal: 3,
+      dbPoolIdle: 0,
+      dbPoolWaiting: 0
+    });
+  } finally {
+    counts.mockRestore();
+    await pool.end();
+  }
 });
 
 it("names the web's pg-boss apart from its pool (#897)", () => {
