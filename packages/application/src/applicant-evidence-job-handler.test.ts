@@ -6726,9 +6726,11 @@ describe("applicant evidence job handler", () => {
 
     function loggedHandler(
       evidence: ReturnType<typeof loggedStore>,
-      raiderio: ReturnType<typeof raiderIo>
+      raiderio: ReturnType<typeof raiderIo>,
+      overrides: Partial<ApplicantEvidenceJobHandlerOptions> = {}
     ) {
       return handlerFor({
+        ...overrides,
         evidence,
         warcraftLogs: {
           getFirstKillReports: vi.fn(async () => noKills),
@@ -7480,6 +7482,72 @@ describe("applicant evidence job handler", () => {
           state: "skipped"
         });
       });
+
+      it.each<
+        [
+          string,
+          Record<string, number>,
+          (evidence: ReturnType<typeof settledStore>) => void,
+          Parameters<typeof raiderIo>[0]
+        ]
+      >([
+        ["nothing", {}, () => undefined, {}],
+        [
+          "the read tiers",
+          { tier_reads: 1 },
+          (evidence) => {
+            evidence.raiderIoTierReads = async () => {
+              throw new Error("PRIVATE");
+            };
+          },
+          {}
+        ],
+        [
+          "the tier marks",
+          { tier_marks: 1 },
+          (evidence) => {
+            evidence.markRaiderIoTierReads = async () => {
+              throw new Error("PRIVATE");
+            };
+          },
+          {}
+        ],
+        // The unread store also fails the phase that needed it: one failure.
+        [
+          "the stored first kills",
+          { first_kills_read: 1 },
+          (evidence) => {
+            evidence.storedRaiderIoFirstKills = async () => {
+              throw new Error("PRIVATE");
+            };
+          },
+          {}
+        ],
+        [
+          "the first-kills phase itself",
+          { first_kills: 1 },
+          (evidence) => {
+            evidence.raiderIoLoggedEncounters = async () => {
+              throw new Error("PRIVATE");
+            };
+          },
+          {}
+        ]
+      ])(
+        "counts one failure at one stage when it is %s (#872)",
+        async (_name, counted, fail, overrides) => {
+          const evidence = settledStore();
+          fail(evidence);
+          const logged: Record<string, unknown>[] = [];
+
+          await loggedHandler(evidence, raiderIo(overrides), {
+            logger: recordingLogger((record) => logged.push(record))
+          }).execute(run.id);
+
+          expect(evidence.published).toHaveLength(1);
+          expectBestEffort(logged, counted);
+        }
+      );
 
       it("records the phase as limited when the stored first kills cannot be read", async () => {
         const evidence = settledStore();
@@ -8654,5 +8722,251 @@ describe("searching one tier from the dossier", () => {
       recoveredKills: null,
       recoveredWipes: null
     });
+  });
+});
+
+/** The one `evidence_job` record's non-zero stages, and the sum of them. */
+function expectBestEffort(
+  logged: readonly Record<string, unknown>[],
+  counted: Record<string, number>
+) {
+  const record = evidenceJobs(logged).at(-1)!;
+  const failures = record.bestEffortFailures as Record<string, number>;
+  expect(
+    Object.fromEntries(Object.entries(failures).filter(([, count]) => count))
+  ).toEqual(counted);
+  expect(record.bestEffortFailureTotal).toBe(
+    Object.values(counted).reduce((sum, count) => sum + count, 0)
+  );
+  expect(JSON.stringify(record)).not.toContain("PRIVATE");
+}
+
+function evidenceJobs(logged: readonly Record<string, unknown>[]) {
+  return logged.filter((record) => record.event === "evidence_job");
+}
+
+describe("counting swallowed best-effort failures (#872)", () => {
+  const azsharaKill = {
+    raidSlug: "the-eternal-palace",
+    bossSlug: "queen-azshara",
+    firstDefeated: "2020-01-21T19:34:00.000Z",
+    guild: { name: "SeriouslyCasual", realm: "silvermoon", region: "eu" }
+  };
+  const boom = async (): Promise<never> => {
+    throw new Error("PRIVATE");
+  };
+  const identity = {
+    kind: "identity" as const,
+    key,
+    displayName: "Rinn",
+    characterId: 40989140
+  };
+
+  function phasedStore() {
+    const evidence = store();
+    evidence.listPhases = async () =>
+      fullEvidencePhasePlan().map((id, ordinal) => ({
+        id,
+        ordinal,
+        state: "pending" as const,
+        startedAt: null,
+        completedAt: null,
+        limitationCode: null
+      }));
+    evidence.recordPhaseTransitions = async () => undefined;
+    evidence.recordWarcraftLogsCharacterId = async () => undefined;
+    evidence.emptyAttendanceSearches = async () => [];
+    evidence.recordEmptyAttendanceSearches = async () => undefined;
+    return evidence;
+  }
+
+  function build(
+    evidence: ReturnType<typeof store>,
+    overrides: Record<string, unknown> = {},
+    warcraftLogs: Record<string, unknown> = {}
+  ) {
+    const logged: Record<string, unknown>[] = [];
+    const handler = handlerFor({
+      evidence,
+      logger: recordingLogger((record) => logged.push(record)),
+      pointsReserve: 0,
+      raiderio: {
+        getMythicBossRankings: vi.fn(),
+        getHistoricMythicKills: vi.fn(async () => ({
+          kind: "evidence",
+          kills: [azsharaKill]
+        }))
+      },
+      blizzard: { getCompletedAchievements: vi.fn(async () => []) },
+      warcraftLogs: {
+        ...openGate,
+        resolveCharacter: vi.fn(async () => identity),
+        getFirstKillReports: vi.fn(async () => ({
+          kind: "evidence",
+          parsedFightUrls: [],
+          kills: [],
+          wipes: [],
+          tierBests: [],
+          troubledRaidIds: { parses: [], tierBests: [] },
+          attendanceSearchedEmpty: [
+            { at: azsharaKill.firstDefeated, guild: azsharaKill.guild }
+          ]
+        })),
+        ...warcraftLogs
+      },
+      ...overrides
+    } as unknown as Parameters<typeof handlerFor>[0]);
+    return { handler, logged };
+  }
+
+  it.each<
+    [
+      string,
+      Record<string, number>,
+      (evidence: ReturnType<typeof store>) => void,
+      Record<string, unknown>?,
+      Record<string, unknown>?
+    ]
+  >([
+    // Also shows a healthy run's own phase moves are never refused.
+    ["nothing", {}, () => undefined],
+    [
+      "the phase list",
+      { list_phases: 1 },
+      (evidence) => void (evidence.listPhases = boom)
+    ],
+    [
+      "a corrupt phase projection",
+      { phase_ledger: 1 },
+      (evidence) => {
+        const list = evidence.listPhases!;
+        evidence.listPhases = async (id) => {
+          const phases = await list(id);
+          return [...phases, phases[0]!];
+        };
+      }
+    ],
+    [
+      "the character id write",
+      { wcl_character_id: 1 },
+      (evidence) => void (evidence.recordWarcraftLogsCharacterId = boom)
+    ],
+    [
+      "the empty search read",
+      { empty_searches_read: 1 },
+      (evidence) => void (evidence.emptyAttendanceSearches = boom)
+    ],
+    [
+      "the empty search write",
+      { empty_searches_write: 1 },
+      (evidence) => void (evidence.recordEmptyAttendanceSearches = boom)
+    ],
+    [
+      "the identity lookup",
+      { wcl_identity: 1 },
+      () => undefined,
+      {},
+      { resolveCharacter: boom }
+    ],
+    [
+      "the achievements read",
+      { blizzard_achievements: 1 },
+      () => undefined,
+      { blizzard: { getCompletedAchievements: boom } }
+    ]
+  ])(
+    "counts one failure at one stage when it is %s",
+    async (_name, counted, fail, overrides, warcraftLogs) => {
+      const evidence = phasedStore();
+      fail(evidence);
+      const { handler, logged } = build(evidence, overrides, warcraftLogs);
+
+      await handler.execute(run.id);
+
+      expect(evidence.published[0]?.result.state).toBe("complete");
+      expect(evidence.failed).toEqual([]);
+      expectBestEffort(logged, counted);
+    }
+  );
+
+  it("counts a failed closing allowance read", async () => {
+    const evidence = phasedStore();
+    let reads = 0;
+    const { handler, logged } = build(
+      evidence,
+      {},
+      {
+        getRateLimit: async () =>
+          ++reads === 1 ? openGate.getRateLimit() : boom()
+      }
+    );
+
+    await handler.execute(run.id);
+
+    expect(evidence.published).toHaveLength(1);
+    expectBestEffort(logged, { closing_allowance: 1 });
+  });
+
+  it("counts one lost phase write once, not the moves it then blocks", async () => {
+    // Break caught: a lost write leaves the phase where it was, so the ledger
+    // refuses later moves, and one failure would read as several.
+    const evidence = phasedStore();
+    let writes = 0;
+    evidence.recordPhaseTransitions = async () => {
+      if (++writes === 2) throw new Error("PRIVATE");
+    };
+    const { handler, logged } = build(evidence);
+
+    await handler.execute(run.id);
+
+    expect(writes).toBeGreaterThan(2);
+    expect(evidence.published[0]?.result.state).toBe("complete");
+    expectBestEffort(logged, { phase_ledger: 1 });
+  });
+
+  it("counts nothing for a run that was cancelled", async () => {
+    // Break caught: a deploy aborts the run, every step then fails because of
+    // it, and each deploy would read as a burst of lost cache writes.
+    const evidence = phasedStore();
+    const controller = new AbortController();
+    const abortThenFail = async (): Promise<never> => {
+      controller.abort();
+      throw new Error("PRIVATE");
+    };
+    evidence.recordWarcraftLogsCharacterId = abortThenFail;
+    evidence.recordPhaseTransitions = async () => {
+      if (controller.signal.aborted) throw new Error("PRIVATE");
+    };
+    const { handler, logged } = build(evidence);
+
+    await handler
+      .execute(
+        { runId: run.id },
+        { attempt: 1, maxAttempts: 5, signal: controller.signal }
+      )
+      .catch(() => undefined);
+
+    expect(evidenceJobs(logged).at(-1)?.outcome).toBe("cancelled");
+    expectBestEffort(logged, {});
+  });
+
+  it("starts every attempt from zero", async () => {
+    const evidence = phasedStore();
+    evidence.listPhases = boom;
+    const { handler, logged } = build(evidence);
+    const context = (attempt: number) => ({
+      attempt,
+      maxAttempts: 5,
+      signal: new AbortController().signal
+    });
+
+    await handler.execute({ runId: run.id }, context(1));
+    expectBestEffort(logged, { list_phases: 1 });
+    evidence.staged.clear();
+    evidence.listPhases = phasedStore().listPhases!;
+    await handler.execute({ runId: run.id }, context(2));
+
+    expect(evidenceJobs(logged)).toHaveLength(2);
+    expectBestEffort(logged, {});
   });
 });

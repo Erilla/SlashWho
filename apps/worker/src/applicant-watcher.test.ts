@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import type { DiscoveryQueue, Repositories } from "@slashwho/database";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   drainApplicantIntents,
   isApplicantPollDue,
@@ -101,6 +101,7 @@ describe("drainApplicantIntents stopReason (#873)", () => {
     claimed?: boolean;
     earlierState?: "done";
     spentToday?: number;
+    identity?: string;
   };
 
   /**
@@ -118,7 +119,8 @@ describe("drainApplicantIntents stopReason (#873)", () => {
               : [
                   {
                     sequence: 1,
-                    identity: 'character:["eu","example","aria"]',
+                    identity:
+                      script.identity ?? 'character:["eu","example","aria"]',
                     observed_at: new Date(0),
                     attempts: 0
                   }
@@ -145,7 +147,11 @@ describe("drainApplicantIntents stopReason (#873)", () => {
     return { query: answer, connect: async () => client } as unknown as Pool;
   }
 
-  async function drain(script: Script, perTick = 2) {
+  async function drain(
+    script: Script,
+    perTick = 2,
+    overrides: Partial<Parameters<typeof drainApplicantIntents>[0]> = {}
+  ) {
     return drainApplicantIntents({
       pool: scriptedPool(script),
       config: {
@@ -179,7 +185,8 @@ describe("drainApplicantIntents stopReason (#873)", () => {
                 pointsSpentThisHour: 0,
                 pointsResetInSeconds: 3600
               }
-      }
+      },
+      ...overrides
     });
   }
 
@@ -205,5 +212,124 @@ describe("drainApplicantIntents stopReason (#873)", () => {
     expect(result.stopReason).toBe(stopReason);
     expect(result.pointsBlocked).toBe(stopReason === "points");
     expect(result.admitted).toBe(0);
+  });
+
+  describe("deferredReasons (#872)", () => {
+    const none = {
+      identity_unavailable: 0,
+      reservation_refused: 0,
+      raiderio_failed: 0,
+      queue_failed: 0,
+      error: 0
+    };
+    const allowance = async () => ({
+      kind: "rate_limit" as const,
+      limitPerHour: 18_000,
+      pointsSpentThisHour: 0,
+      pointsResetInSeconds: 3600
+    });
+    const reserving = (kind: string, enqueueFails = false) => ({
+      repositories: {
+        suppressions: { isActive: async () => false },
+        searchReservations: {
+          reserve: async () => ({ kind, run: { id: "run" } }),
+          cancel: async () => undefined,
+          markEnqueued: async () => undefined
+        }
+      } as unknown as Repositories,
+      queue: {
+        enqueue: async () => {
+          if (enqueueFails) throw new RangeError("queue_down");
+          return "job";
+        }
+      } as unknown as DiscoveryQueue
+    });
+
+    // Break caught: every deferral was one count, so an outage looked the
+    // same as a character Warcraft Logs simply could not name.
+    it.each<
+      [
+        keyof typeof none,
+        string | null,
+        Script,
+        Partial<Parameters<typeof drainApplicantIntents>[0]>
+      ]
+    >([
+      [
+        "identity_unavailable",
+        null,
+        { identity: "warcraftlogs_id:42" },
+        {
+          warcraftlogs: {
+            getRateLimit: allowance,
+            resolveCharacterById: async () => ({
+              kind: "limitation",
+              code: "unavailable"
+            })
+          }
+        }
+      ],
+      ["reservation_refused", null, {}, reserving("not_due")],
+      [
+        "raiderio_failed",
+        "TypeError",
+        {},
+        {
+          ...reserving("reserved"),
+          raiderio: {
+            getCharacter: async () => {
+              throw new TypeError("raiderio_down");
+            }
+          }
+        }
+      ],
+      [
+        "queue_failed",
+        "RangeError",
+        {},
+        {
+          ...reserving("reserved", true),
+          raiderio: { getCharacter: async () => ({}) as never }
+        }
+      ],
+      [
+        "error",
+        "SyntaxError",
+        { identity: "warcraftlogs_id:42" },
+        {
+          warcraftlogs: {
+            getRateLimit: allowance,
+            resolveCharacterById: async () => {
+              throw new SyntaxError("broken");
+            }
+          }
+        }
+      ]
+    ])(
+      "counts %s and reports the error behind it (%s)",
+      async (reason, errorName, script, overrides) => {
+        const onDeferralError = vi.fn();
+        const result = await drain(script, 2, {
+          ...overrides,
+          onDeferralError
+        });
+
+        expect(result.deferred).toBe(2);
+        expect(result.admitted).toBe(0);
+        expect(result.deferredReasons).toEqual({ ...none, [reason]: 2 });
+        expect(
+          onDeferralError.mock.calls.map(([why, error]) => [
+            why,
+            (error as Error).name
+          ])
+        ).toEqual(errorName ? Array(2).fill([reason, errorName]) : []);
+      }
+    );
+
+    it("counts no reason for a drain that defers nothing", async () => {
+      const result = await drain({ earlierState: "done" });
+      expect(result.deferred).toBe(0);
+      expect(result.deferredReasons).toEqual(none);
+    });
   });
 });

@@ -3,6 +3,10 @@ import type { DiscoveryQueue, Repositories } from "@slashwho/database";
 import type { CharacterKey, RaiderIoGateway } from "@slashwho/domain";
 import { fullEvidencePhasePlan } from "./evidence-phase-ledger";
 
+/** Why a collection could not be started, behind `unavailable` (#872). */
+export type ApplicantCollectionUnavailableReason =
+  "reservation_refused" | "raiderio_failed" | "queue_failed";
+
 /** The fixed cutoff makes replay of one source intent idempotent after a crash. */
 export async function startApplicantCollection(input: {
   key: CharacterKey;
@@ -18,8 +22,27 @@ export async function startApplicantCollection(input: {
     "enqueue" | "enqueueCharacterEvidence" | "promoteCharacterEvidence"
   >;
   raiderio: Pick<RaiderIoGateway, "getCharacter">;
+  /**
+   * Told why the result is `unavailable`, with the error when one caused it.
+   * For counting only: what it does, throwing included, changes nothing.
+   */
+  onUnavailable?: (
+    reason: ApplicantCollectionUnavailableReason,
+    error?: unknown
+  ) => void;
 }): Promise<"started" | "reused" | "suppressed" | "unavailable"> {
   const { key, repositories, queue } = input;
+  const unavailable = (
+    reason: ApplicantCollectionUnavailableReason,
+    error?: unknown
+  ): "unavailable" => {
+    try {
+      input.onUnavailable?.(reason, error);
+    } catch {
+      // The observer's own failure is not the collection's.
+    }
+    return "unavailable";
+  };
   if (await repositories.suppressions.isActive(key, new Date()))
     return "suppressed";
   const discovery = await repositories.searchReservations.reserve({
@@ -39,13 +62,13 @@ export async function startApplicantCollection(input: {
     discovery.kind === "negative" ||
     discovery.kind === "not_due"
   )
-    return "unavailable";
+    return unavailable("reservation_refused");
   if (discovery.kind === "reserved") {
     try {
       await input.raiderio.getCharacter(key);
-    } catch {
+    } catch (error) {
       await repositories.searchReservations.cancel(discovery.run.id);
-      return "unavailable";
+      return unavailable("raiderio_failed", error);
     }
     try {
       const queueJobId = await queue.enqueue({
@@ -57,9 +80,9 @@ export async function startApplicantCollection(input: {
         discovery.run.id,
         queueJobId
       );
-    } catch {
+    } catch (error) {
       // Pending search recovery can dispatch this reservation after a queue failure.
-      return "unavailable";
+      return unavailable("queue_failed", error);
     }
   }
   if (
