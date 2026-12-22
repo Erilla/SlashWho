@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { CharacterKey } from "./character-key";
 import {
@@ -903,13 +903,214 @@ describe("discoverFingerprintMatches", () => {
       });
 
       expect(outstanding).toBe(0);
-      expect(outcome).toEqual({
-        kind: "failure",
-        code: "upstream_schema_changed",
-        retryable: false,
-        failure: "schema_drift",
-        status: "none"
+      expect(outcome).toMatchObject({
+        kind: "capped",
+        characters: [{ key: { name: "c-0" } }],
+        resumeAfter: JSON.stringify(["eu", "silvermoon", "c-0"]),
+        readFailure: { failure: "schema_drift", status: "none" }
       });
+    });
+  });
+
+  describe("when one read fails (#798)", () => {
+    const names = Array.from(
+      { length: 300 },
+      (_, index) => `c-${String(index).padStart(3, "0")}`
+    );
+    const failing = names[150]!;
+    const cursorAt = (name: string) =>
+      JSON.stringify(["eu", "silvermoon", name]);
+    const unavailable = { kind: "transient", status: 503 };
+
+    /** 300 matching candidates; `fail` may throw for a candidate's nth read. */
+    function sweep(
+      fail: (name: string, attempt: number) => void,
+      overrides: Partial<Parameters<typeof discoverFingerprintMatches>[2]> = {}
+    ) {
+      const reads: string[] = [];
+      const gateway = gatewayFor(
+        names.map((name) =>
+          candidate({ region: "eu", realm: "silvermoon", name })
+        ),
+        {}
+      );
+      gateway.getAchievementFingerprint = async (key) => {
+        if (key.name === root.name) return fingerprint(200);
+        reads.push(key.name);
+        const attempt = reads.filter((name) => name === key.name).length;
+        await Promise.resolve();
+        fail(key.name, attempt);
+        return fingerprint(200);
+      };
+      const outcome = discoverFingerprintMatches(root, gateway, {
+        ...options,
+        requestCap: 1_000,
+        isSuppressed: async () => false,
+        readConcurrency: 8,
+        retryDelayMs: () => 0,
+        ...overrides
+      });
+      return { reads, outcome };
+    }
+
+    it("retries a transient candidate read once and carries on, counting the retry", async () => {
+      const { reads, outcome } = sweep((name, attempt) => {
+        if (name === failing && attempt === 1) throw unavailable;
+      });
+      const result = await outcome;
+      expect(result).toMatchObject({ kind: "matched", requestsUsed: 303 });
+      expect(
+        result.kind === "matched" && result.characters.map((c) => c.key.name)
+      ).toEqual(names);
+      expect(reads.filter((name) => name === failing)).toHaveLength(2);
+    });
+
+    it.each([
+      ["a 5xx", unavailable, "transient", "5xx", 2],
+      ["a network error", { kind: "transient" }, "transient", "none", 2],
+      [
+        "a timeout",
+        { kind: "transient", failureCode: "timeout" },
+        "timeout",
+        "none",
+        2
+      ],
+      // Repeating a malformed body would not mend it.
+      ["a malformed body", { kind: "schema_drift" }, "schema_drift", "none", 1]
+    ])(
+      "keeps only the unbroken run of reads before %s that persists",
+      async (_label, thrown, failure, status, attempts) => {
+        const { reads, outcome } = sweep((name) => {
+          if (name === failing) throw thrown;
+        });
+        const result = await outcome;
+        expect(result).toMatchObject({
+          kind: "capped",
+          resumeAfter: cursorAt(names[149]!),
+          readFailure: { failure, status }
+        });
+        // Reads after it completed too, but keeping them would skip it.
+        expect(reads).toContain(names[151]);
+        expect(
+          result.kind === "capped" && result.characters.map((c) => c.key.name)
+        ).toEqual(names.slice(0, 150));
+        expect(reads.filter((name) => name === failing)).toHaveLength(attempts);
+      }
+    );
+
+    it.each([
+      ["a 429", { kind: "transient", status: 429 }, {}],
+      [
+        "a Retry-After",
+        { kind: "transient", status: 503, retryAfterMs: 30_000 },
+        { retryAfterMs: 30_000 }
+      ]
+    ])(
+      "never retries %s, and fails the cycle so it backs off",
+      async (_label, thrown, extra) => {
+        const { reads, outcome } = sweep((name) => {
+          if (name === failing) throw thrown;
+        });
+        expect(await outcome).toMatchObject({
+          kind: "failure",
+          retryable: true,
+          ...extra
+        });
+        expect(reads.filter((name) => name === failing)).toHaveLength(1);
+      }
+    );
+
+    it("backs off when a throttle lands beside an earlier isolated failure", async () => {
+      // Break caught: the earlier failure alone would end the cycle as capped
+      // and send the next one straight back into the rate limit.
+      const { outcome } = sweep((name) => {
+        if (name === failing) throw unavailable;
+        if (name === names[152]) {
+          throw { kind: "transient", status: 429, retryAfterMs: 30_000 };
+        }
+      });
+      expect(await outcome).toMatchObject({
+        kind: "failure",
+        retryAfterMs: 30_000,
+        status: "4xx"
+      });
+    });
+
+    it("reports a failure, not a cap, when the read at the cursor keeps failing", async () => {
+      // Break caught: a capped cycle that kept nothing would look like
+      // progress and the chain would never give up.
+      const { outcome } = sweep(
+        (name) => {
+          if (name === failing) throw { kind: "transient", status: 403 };
+        },
+        { resumeAfter: cursorAt(names[149]!) }
+      );
+      expect(await outcome).toMatchObject({
+        kind: "failure",
+        failure: "transient",
+        status: "4xx"
+      });
+    });
+
+    it("reports the original failure when the cap leaves no room for the retry", async () => {
+      // Break caught: a first cycle that kept nothing would publish as capped
+      // with no cursor, so nothing would ever continue it.
+      const { reads, outcome } = sweep(
+        (name) => {
+          if (name === names[0]) throw unavailable;
+        },
+        { requestCap: 10 }
+      );
+      expect(await outcome).toMatchObject({ kind: "failure", status: "5xx" });
+      expect(reads).toHaveLength(8);
+    });
+
+    it("keeps a fault of our own a failure", async () => {
+      const { outcome } = sweep((name) => {
+        if (name === failing) throw new Error("connection terminated");
+      });
+      expect(await outcome).toMatchObject({
+        kind: "failure",
+        failure: "non_upstream"
+      });
+    });
+
+    it("makes no retry once the job is aborted, even mid-delay", async () => {
+      const aborted = new AbortController();
+      const reason = new DOMException("drain timeout", "AbortError");
+      const { reads, outcome } = sweep(
+        (name) => {
+          if (name === failing) throw unavailable;
+        },
+        {
+          signal: aborted.signal,
+          retryDelayMs: () => {
+            queueMicrotask(() => aborted.abort(reason));
+            return 60_000;
+          }
+        }
+      );
+      await expect(outcome).rejects.toBe(reason);
+      expect(reads.filter((name) => name === failing)).toHaveLength(1);
+    });
+
+    it("retries the roster and root reads too", async () => {
+      const gateway = gatewayFor([], { [keyId(root)]: fingerprint(200) });
+      const roster = vi
+        .spyOn(gateway, "getGuildRoster")
+        .mockRejectedValueOnce(unavailable);
+      const fingerprintRead = vi
+        .spyOn(gateway, "getAchievementFingerprint")
+        .mockRejectedValueOnce(unavailable);
+      expect(
+        await discoverFingerprintMatches(root, gateway, {
+          ...options,
+          requestCap: 10,
+          retryDelayMs: () => 0
+        })
+      ).toMatchObject({ kind: "matched", requestsUsed: 4 });
+      expect(roster).toHaveBeenCalledTimes(2);
+      expect(fingerprintRead).toHaveBeenCalledTimes(2);
     });
   });
 });

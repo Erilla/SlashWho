@@ -282,6 +282,66 @@ describe("fingerprint continuation retry", () => {
     await expectResumesFromCursor(chain, failedAt, 2 * minutes);
   });
 
+  it("admits the next cycle at once after one read fails twice, keeping the reads before it (#798)", async () => {
+    // Break caught: one failed read discarded its cycle and held the chain
+    // for two minutes before sweeping the same candidates again.
+    const chain = await admittedContinuation();
+    const { repositories, upstream, outcomes, run, cursor, cycleOneReads } =
+      chain;
+    const failing = roster[cycleOneReads.length + 1]!.key.name;
+    const read = upstream.gateway.getAchievementFingerprint;
+    let attempts = 0;
+    const flaky: BlizzardGateway = {
+      ...upstream.gateway,
+      async getAchievementFingerprint(key, signal, onProfileRequest) {
+        if (key.name !== failing) return read(key, signal, onProfileRequest);
+        attempts += 1;
+        await onProfileRequest?.();
+        throw Object.assign(new Error("transient"), {
+          kind: "transient",
+          status: 503
+        });
+      }
+    };
+
+    const failedAt = Date.now();
+    await handler(repositories, flaky, outcomes).execute(
+      run.id,
+      undefined,
+      continuation(run.id)
+    );
+
+    expect(outcomes.at(-1)).toBe("snapshot");
+    expect(attempts).toBe(2);
+    const kept = roster[cycleOneReads.length]!.key.name;
+    expect(upstream.state.reads).toEqual([kept]);
+    const next = await repositories.fingerprintSweeps.getResumeState(rootKey);
+    expect(next?.resumeAfter).not.toBe(cursor?.resumeAfter);
+    expect(next?.resumeAfter).toContain(`"${kept}"`);
+    await expect(
+      repositories.snapshots.getCurrent(rootKey)
+    ).resolves.toMatchObject({ limitationCode: "fingerprint_sweep_capped" });
+    // Roster, root, the kept candidate, and the failed one twice.
+    const { rows } = await postgres.pool.query(
+      `SELECT used_count, limitation_code, release_reason
+       FROM fingerprint_sweep_reservations ORDER BY admitted_at DESC LIMIT 1`
+    );
+    expect(rows[0]).toEqual({
+      used_count: 5,
+      limitation_code: "fingerprint_sweep_capped",
+      release_reason: null
+    });
+
+    await expectAdmittedOnlyAfter(chain, failedAt, 0);
+    upstream.state.reads.length = 0;
+    await handler(repositories, upstream.gateway, outcomes).execute(
+      run.id,
+      undefined,
+      continuation(run.id)
+    );
+    expect(upstream.state.reads[0]).toBe(failing);
+  });
+
   it("waits out a Retry-After longer than the back-off", async () => {
     const chain = await admittedContinuation();
     chain.upstream.state.failing = true;

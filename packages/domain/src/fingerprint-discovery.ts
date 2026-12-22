@@ -77,6 +77,15 @@ export type FingerprintSweepOutcome =
        * chain's seal must not retract links a capped cycle's skip never read.
        */
       skippedHistoricalGuilds?: number;
+      /**
+       * Why the candidate read after `resumeAfter` failed, when that is what
+       * ended the sweep rather than its budget (#798). Always beside a
+       * `resumeAfter`: a sweep that kept nothing is a `failure`.
+       */
+      readFailure?: Readonly<{
+        failure: SweepFailureKind;
+        status: UpstreamStatusClass;
+      }>;
     }
   | {
       kind: "failure";
@@ -118,6 +127,8 @@ export type DiscoverFingerprintMatchesOptions = {
    * which every caller of the same credentials shares.
    */
   readConcurrency?: number;
+  /** How long to wait before a failed read's one retry. Jittered by default. */
+  retryDelayMs?: () => number;
 };
 
 type CandidateResult =
@@ -142,6 +153,43 @@ function isCapReached(error: unknown): boolean {
     "kind" in error &&
     error.kind === "fingerprint_cap_reached"
   );
+}
+
+/** Whether the upstream asked us to back off, by status or by `Retry-After`. */
+function isThrottled(error: unknown): boolean {
+  return (
+    isUpstreamFailure(error) &&
+    error.kind === "transient" &&
+    (error.status === 429 || error.retryAfterMs !== undefined)
+  );
+}
+
+function isWorthRetrying(error: unknown): boolean {
+  return (
+    isUpstreamFailure(error) &&
+    error.kind === "transient" &&
+    !isThrottled(error)
+  );
+}
+
+function defaultRetryDelayMs(): number {
+  return 250 + Math.random() * 500;
+}
+
+/** Waits, or rejects with the signal's reason as soon as it aborts. */
+async function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isCharacterKey(value: unknown): value is CharacterKey {
@@ -297,6 +345,7 @@ export async function discoverFingerprintMatches(
   const matches: DiscoveredCharacter[] = [];
   let lastSweptId: string | undefined;
   let skippedHistoricalGuilds = 0;
+  let readFailure: ReturnType<typeof failureCause> | undefined;
 
   function throwIfAborted(): void {
     options.signal?.throwIfAborted();
@@ -318,6 +367,40 @@ export async function discoverFingerprintMatches(
     return result;
   }
 
+  /**
+   * A request whose transient failure is retried once (#798). The retry is a
+   * request like any other, so it is counted here and reserved by the gateway.
+   * One the budget has no room for leaves the original failure standing: a
+   * sweep that kept nothing must fail rather than cap without a cursor.
+   */
+  async function read<T>(
+    operation: () => Promise<T>,
+    mayRetry: () => boolean = () => true
+  ): Promise<T | typeof budgetExhausted> {
+    try {
+      return await request(operation);
+    } catch (error) {
+      if (!isWorthRetrying(error) || !mayRetry()) throw error;
+      await abortableDelay(
+        (options.retryDelayMs ?? defaultRetryDelayMs)(),
+        options.signal
+      );
+      if (!mayRetry()) throw error;
+
+      let retried: T | typeof budgetExhausted;
+      try {
+        retried = await request(operation);
+      } catch (retryError) {
+        if (!isCapReached(retryError)) throw retryError;
+        // Refused before anything was spent.
+        requestsUsed -= 1;
+        throw error;
+      }
+      if (retried === budgetExhausted) throw error;
+      return retried;
+    }
+  }
+
   try {
     // Blizzard holds no current profile for plenty of characters Raider.IO
     // knows, and answers 404. That makes this root unsweepable rather than the
@@ -325,9 +408,7 @@ export async function discoverFingerprintMatches(
     // publish instead of stranding the run on a retry that cannot succeed.
     let roster: readonly FingerprintCandidate[] | typeof budgetExhausted;
     try {
-      roster = await request(() =>
-        gateway.getGuildRoster(root, options.signal)
-      );
+      roster = await read(() => gateway.getGuildRoster(root, options.signal));
     } catch (error) {
       if (isNotFound(error)) {
         return {
@@ -346,7 +427,7 @@ export async function discoverFingerprintMatches(
 
     let rootFingerprint: ReadonlyMap<number, number> | typeof budgetExhausted;
     try {
-      rootFingerprint = await request(() =>
+      rootFingerprint = await read(() =>
         gateway.getAchievementFingerprint(root, options.signal)
       );
     } catch (error) {
@@ -376,7 +457,7 @@ export async function discoverFingerprintMatches(
       seenGuilds.add(guildId);
 
       try {
-        const historicalRoster = await request(() =>
+        const historicalRoster = await read(() =>
           gateway.getGuildRosterByIdentity(guild, options.signal)
         );
         if (historicalRoster === budgetExhausted) break;
@@ -462,12 +543,17 @@ export async function discoverFingerprintMatches(
 
     function readCandidate(index: number): Promise<void> {
       const { candidate, id } = eligible[index]!;
-      // `request` runs synchronously up to the gateway call, so reads reach
+      // `read` runs synchronously up to the gateway call, so reads reach
       // the gateway, and so reserve budget, strictly in candidate order. A
       // budget that ends mid-window therefore ends at one candidate: every
       // earlier read has its request and every later one is refused.
-      return request(() =>
-        gateway.getAchievementFingerprint(candidate.key, options.signal)
+      return read(
+        () => gateway.getAchievementFingerprint(candidate.key, options.signal),
+        // Once throttled, or once an earlier candidate has failed for good, a
+        // retry could not change what this sweep keeps.
+        () =>
+          failure === undefined ||
+          (!isThrottled(failure.error) && index < failure.index)
       ).then(
         async (candidateFingerprint) => {
           if (candidateFingerprint === budgetExhausted) {
@@ -539,8 +625,15 @@ export async function discoverFingerprintMatches(
           .catch((error: unknown) => {
             stopped = true;
             // The earliest candidate's failure wins, so the outcome does not
-            // depend on which of several failing reads answered first.
-            if (failure === undefined || index < failure.index) {
+            // depend on which of several failing reads answered first. A
+            // throttled read outranks them all: the next cycle must back off.
+            const throttled = isThrottled(error);
+            if (
+              failure === undefined ||
+              (throttled === isThrottled(failure.error)
+                ? index < failure.index
+                : throttled)
+            ) {
               failure = { index, error };
             }
           })
@@ -554,7 +647,6 @@ export async function discoverFingerprintMatches(
       // would otherwise race the caller releasing the reservation.
       await Promise.allSettled([...inFlight, ...outstanding]);
     }
-    if (failure !== undefined) throw failure.error;
 
     // The cursor stops at the first candidate whose read never completed, so
     // the next sweep resumes there rather than skipping it.
@@ -563,6 +655,23 @@ export async function discoverFingerprintMatches(
       if (result.kind === "skipped") continue;
       lastSweptId = result.id;
       if (result.match) matches.push(result.match);
+    }
+
+    if (failure !== undefined) {
+      // One failed read ends the sweep where a budget would have, keeping the
+      // reads before it (#798). A sweep that kept nothing, was asked to back
+      // off, or hit a fault of our own still fails, and so still backs off and
+      // counts towards giving up.
+      if (
+        lastSweptId === undefined ||
+        !isUpstreamFailure(failure.error) ||
+        isThrottled(failure.error)
+      ) {
+        throw failure.error;
+      }
+      throwIfAborted();
+      capped = true;
+      readFailure = failureCause(failure.error);
     }
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason;
@@ -584,7 +693,8 @@ export async function discoverFingerprintMatches(
         characters: matches,
         requestsUsed,
         ...(lastSweptId === undefined ? {} : { resumeAfter: lastSweptId }),
-        ...(skippedHistoricalGuilds > 0 ? { skippedHistoricalGuilds } : {})
+        ...(skippedHistoricalGuilds > 0 ? { skippedHistoricalGuilds } : {}),
+        ...(readFailure === undefined ? {} : { readFailure })
       }
     : {
         kind: "matched",

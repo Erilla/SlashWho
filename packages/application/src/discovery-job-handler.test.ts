@@ -3339,6 +3339,127 @@ describe("discovery job handler", () => {
     );
   });
 
+  describe("when one candidate read fails twice (#798)", () => {
+    /** Fails `name`'s candidate reads while `failing`, after charging them. */
+    function failReadsOf(
+      harness: ReturnType<typeof handlerHarness>,
+      name: string
+    ) {
+      const state = { failing: true, attempts: 0 };
+      const gateway = harness.blizzardGateway;
+      const read = gateway.getAchievementFingerprint.bind(gateway);
+      gateway.getAchievementFingerprint = async (key, signal, observer) => {
+        const result = await read(key, signal, observer);
+        if (key.name === name) {
+          state.attempts += 1;
+          if (state.failing) {
+            throw Object.assign(new Error("blizzard_transient"), {
+              kind: "transient",
+              status: 503
+            });
+          }
+        }
+        return result;
+      };
+      return state;
+    }
+
+    it("publishes the reads before it as a capped cycle, and continues at once from it", async () => {
+      // Break caught: one failed read threw away every other read of its cycle
+      // and left the chain idle for two minutes.
+      const roster = rosterOf(20);
+      const harness = handlerHarness({
+        roster,
+        matching: [roster[3]!.key, roster[10]!.key, roster[15]!.key]
+      });
+      const read = failReadsOf(harness, "member010");
+      const release = vi.spyOn(
+        harness.repositories.fingerprintSweeps,
+        "release"
+      );
+      const events: Record<string, unknown>[] = [];
+      const enqueued: string[] = [];
+      const charged = vi.spyOn(
+        harness.repositories.fingerprintSweeps,
+        "recordRequest"
+      );
+      const handler = handlerFor(harness.repositories, new MutableGateway(), {
+        blizzardGateway: harness.blizzardGateway,
+        logger: recordingLogger((event) => events.push(event)),
+        enqueueFingerprintAdmission: async (id) => {
+          enqueued.push(id);
+        }
+      });
+
+      await handler.execute(harness.runId, delivery());
+
+      expect(read.attempts).toBe(2);
+      // Profile, roster and root, ten candidates, and the failed one twice.
+      expect(charged).toHaveBeenCalledTimes(15);
+      const published =
+        await harness.repositories.snapshots.getCurrent(rootKey);
+      expect(published).toMatchObject({
+        state: "partial",
+        limitationCode: "fingerprint_sweep_capped"
+      });
+      const names = published!.characters.map((item) => item.key.name);
+      expect(names).toContain("member003");
+      expect(names).not.toContain("member010");
+      expect(names).not.toContain("member015");
+      expect(events.filter((event) => event.event === "discovery_run")).toEqual(
+        [
+          expect.objectContaining({
+            outcome: "snapshot",
+            state: "partial",
+            failure: "transient",
+            status: "5xx",
+            fingerprintUsedRequests: 15
+          })
+        ]
+      );
+      expect(release).not.toHaveBeenCalled();
+      expect(enqueued).toEqual([harness.runId]);
+      expect(harness.requeuedContinuations).toEqual([]);
+
+      read.failing = false;
+      await handler.execute(harness.runId, undefined, continuation(harness));
+
+      expect(read.attempts).toBe(3);
+      const sealed = await harness.repositories.snapshots.getCurrent(rootKey);
+      expect(sealed?.limitationCode).toBeNull();
+      expect(sealed!.characters.map((item) => item.key.name)).toEqual(
+        expect.arrayContaining(["member003", "member010", "member015"])
+      );
+    });
+
+    it("gives up on a chain whose next candidate never answers", async () => {
+      const harness = handlerHarness({ roster: rosterOf(20) });
+      failReadsOf(harness, "member010");
+      await harness.handler.execute(harness.runId);
+      const cursor =
+        await harness.repositories.fingerprintSweeps.getResumeState(rootKey);
+
+      const outcomes: unknown[] = [];
+      for (let cycle = 0; cycle < 5; cycle += 1) {
+        await harness.handler.execute(
+          harness.runId,
+          undefined,
+          continuation(harness)
+        );
+        outcomes.push(harness.lastOutcome());
+      }
+
+      expect(outcomes).toEqual([
+        ...Array.from({ length: 4 }, () => "continuation_retrying"),
+        "continuation_abandoned"
+      ]);
+      expect(harness.snapshots.amended).toHaveLength(0);
+      await expect(
+        harness.repositories.fingerprintSweeps.getResumeState(rootKey)
+      ).resolves.toMatchObject({ resumeAfter: cursor!.resumeAfter });
+    });
+  });
+
   it("names a fault outside the upstream path on a first-cycle sweep, and keeps the limitation (#882)", async () => {
     const repositories = createMemoryRepositories();
     const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
