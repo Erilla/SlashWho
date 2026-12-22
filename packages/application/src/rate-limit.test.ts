@@ -12,6 +12,7 @@ const now = new Date("2026-08-04T12:00:00.000Z");
 
 function fakeRepository(decision: { allowed: boolean; retryAt: Date | null }) {
   const calls: Parameters<RateLimitRepository["reserve"]>[] = [];
+  const reads: Parameters<RateLimitRepository["reserveRead"]>[] = [];
   const checks: Parameters<RateLimitRepository["check"]>[] = [];
   const repository: RateLimitRepository = {
     async check(...args) {
@@ -22,11 +23,15 @@ function fakeRepository(decision: { allowed: boolean; retryAt: Date | null }) {
       calls.push(args);
       return decision;
     },
+    async reserveRead(...args) {
+      reads.push(args);
+      return decision;
+    },
     async cleanupExpired() {
       return 0;
     }
   };
-  return { repository, calls, checks };
+  return { repository, calls, reads, checks };
 }
 
 describe("rate limiting policy", () => {
@@ -58,9 +63,11 @@ describe("rate limiting policy", () => {
         bucketHash: "private-hmac"
       })
     ).resolves.toEqual({ allowed: true, retryAfterSeconds: null });
-    expect(fake.calls).toEqual([
+    expect(fake.reads).toEqual([
       ["read:private-hmac", 300, new Date("2026-08-04T12:01:00.000Z"), now]
     ]);
+    // Break caught (#790): a read fell back to the five-round-trip charge.
+    expect(fake.calls).toEqual([]);
   });
 
   it("limits tier searches per caller in their own hourly bucket", async () => {
@@ -142,6 +149,7 @@ describe("rate limiting policy", () => {
           now
         ]
       ]);
+      expect(fake.reads).toEqual([]);
     }
   );
 

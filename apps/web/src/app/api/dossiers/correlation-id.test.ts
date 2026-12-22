@@ -112,6 +112,9 @@ const repositories = {
     async reserve() {
       return { allowed: true, retryAt: null };
     },
+    async reserveRead() {
+      return { allowed: true, retryAt: null };
+    },
     async cleanupExpired() {
       return 0;
     }

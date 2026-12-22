@@ -1,7 +1,20 @@
+import type { Pool } from "pg";
 import type { CallerCharge } from "./repositories";
 import { one, type Queryable } from "./sql";
 
 export type CallerBucketDecision = { allowed: boolean; retryAt: Date | null };
+
+function requireLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError("rate_limit_out_of_range");
+  }
+}
+
+function requireFutureExpiry(expiresAt: Date, at: Date): void {
+  if (expiresAt <= at) {
+    throw new RangeError("rate_limit_expiry_out_of_range");
+  }
+}
 
 /**
  * Whether the bucket has a slot left at `at`, and when the oldest live event
@@ -14,9 +27,7 @@ export async function readCallerBucket(
   limit: number,
   at: Date
 ): Promise<CallerBucketDecision> {
-  if (!Number.isInteger(limit) || limit < 1) {
-    throw new RangeError("rate_limit_out_of_range");
-  }
+  requireLimit(limit);
   const usage = one(
     await client.query<{ count: string; retry_at: Date | null }>(
       `SELECT count(*)::text AS count, min(expires_at) AS retry_at
@@ -38,15 +49,17 @@ export async function readCallerBucket(
  * The key and seed are the ones the search reservation uses for its bucket
  * (`bucket:<hash>`, seed 0), so a create and a refresh charging the same
  * bucket cannot both read 59 of 60 and insert.
+ *
+ * `reserve_read_slot` (migration 0082) repeats these steps for public reads.
+ * Change the lock key, the count or the insert in both, or the two stop
+ * sharing one limit.
  */
 export async function chargeCallerBucket(
   client: Queryable,
   { callerBucketHash, limit, expiresAt }: CallerCharge,
   at: Date
 ): Promise<CallerBucketDecision> {
-  if (expiresAt <= at) {
-    throw new RangeError("rate_limit_expiry_out_of_range");
-  }
+  requireFutureExpiry(expiresAt, at);
   await client.query(
     "SELECT pg_advisory_xact_lock(hashtextextended('bucket:' || $1, 0))",
     [callerBucketHash]
@@ -59,4 +72,27 @@ export async function chargeCallerBucket(
     [callerBucketHash, expiresAt]
   );
   return decision;
+}
+
+/**
+ * `chargeCallerBucket` as one statement, for a charge that stands alone: the
+ * database function takes the lock, counts and inserts, so no client is held
+ * between round trips (#790). It must not run inside a wider transaction,
+ * which would hold the bucket's lock until that ended.
+ */
+export async function reserveReadSlot(
+  pool: Pool,
+  { callerBucketHash, limit, expiresAt }: CallerCharge,
+  at: Date
+): Promise<CallerBucketDecision> {
+  requireLimit(limit);
+  requireFutureExpiry(expiresAt, at);
+  const slot = one(
+    await pool.query<{ allowed: boolean; retry_at: Date | null }>(
+      `SELECT slot_allowed AS allowed, slot_retry_at AS retry_at
+         FROM reserve_read_slot($1, $2, $3, $4)`,
+      [callerBucketHash, limit, expiresAt, at]
+    )
+  );
+  return { allowed: slot.allowed, retryAt: slot.retry_at };
 }

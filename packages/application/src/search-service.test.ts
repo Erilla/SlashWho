@@ -366,6 +366,9 @@ function policyFixture(
       async reserve(bucket, limit, expiresAt, at = now) {
         return reserveRate(bucket, options.readLimit ?? limit, expiresAt, at);
       },
+      async reserveRead(bucket, limit, expiresAt, at = now) {
+        return reserveRate(bucket, options.readLimit ?? limit, expiresAt, at);
+      },
       async cleanupExpired() {
         return 0;
       }
@@ -602,12 +605,14 @@ describe("search freshness policy", () => {
       mutation
     );
 
-    for (const scope of [read, mutation]) {
-      expect(scope.totals()).toMatchObject({
-        dbCalls: 1,
-        dbMaxCallName: "rateLimits.reserve"
-      });
-    }
+    expect(read.totals()).toMatchObject({
+      dbCalls: 1,
+      dbMaxCallName: "rateLimits.reserveRead"
+    });
+    expect(mutation.totals()).toMatchObject({
+      dbCalls: 1,
+      dbMaxCallName: "rateLimits.reserve"
+    });
     // The tier allowance is read, and the press charged as a public read.
     expect(tier.totals()).toMatchObject({ dbCalls: 2 });
   });
