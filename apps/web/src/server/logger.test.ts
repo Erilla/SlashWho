@@ -50,6 +50,10 @@ const baseFields = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
+  // Beside them, the web pool's counts (#823), written by the same test.
+  "dbPoolTotal",
+  "dbPoolIdle",
+  "dbPoolWaiting",
   "reason",
   // web_request_error (#860): pinned, and written through this logger, by
   // request-errors.test.ts.

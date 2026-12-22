@@ -47,6 +47,7 @@ import {
   type CollectionMonitorService
 } from "./collection-monitor";
 import { webLogger } from "./logger";
+import { shareWebPool } from "./pool-counts";
 import {
   createCharacterIdResolver,
   type CharacterIdResolver
@@ -69,6 +70,29 @@ type WebPool = {
 export const WEB_POOL_CONNECTION_TIMEOUT_MS = 5_000;
 
 /**
+ * Idle clients the web pool keeps however long the site is quiet (#823), so a
+ * page's first request does not open a connection: account_session's one
+ * query took 23 ms p50 after 15 s idle on test, against 5 ms warm. Two covers
+ * that request and one beside it. pg-pool opens none ahead of need; `min`
+ * only spares that many of the clients already opened from the idle timeout.
+ */
+export const WEB_POOL_MIN = 2;
+/**
+ * How long a client above `WEB_POOL_MIN` stays open unused, up from pg-pool's
+ * 10 s, so a visitor reading one dossier finds the connections it opened
+ * still there for the next. The connection budget already counts the web at
+ * its `max`, so holding them longer takes nothing it had not allowed for.
+ */
+export const WEB_POOL_IDLE_TIMEOUT_MS = 300_000;
+/**
+ * Idle time before TCP probes a connection. A client that idles for hours
+ * could otherwise outlive a peer that vanished without closing it, and hang
+ * the request that used it next. Stated because pg passes 0, which leaves
+ * the operating system's delay: two hours on Linux.
+ */
+export const WEB_POOL_KEEPALIVE_DELAY_MS = 60_000;
+
+/**
  * The web pool's settings. `max` is sized in `@slashwho/database`'s
  * connection budget, against the PostgreSQL connection limit the web shares
  * with the worker and both pg-boss queues, through a deployment overlap.
@@ -78,7 +102,11 @@ export function webPoolConfig(connectionString: string): PoolConfig {
     connectionString,
     application_name: DATABASE_APPLICATION_NAMES.web,
     max: WEB_POOL_MAX,
-    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS
+    connectionTimeoutMillis: WEB_POOL_CONNECTION_TIMEOUT_MS,
+    min: WEB_POOL_MIN,
+    idleTimeoutMillis: WEB_POOL_IDLE_TIMEOUT_MS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: WEB_POOL_KEEPALIVE_DELAY_MS
   };
 }
 
@@ -196,14 +224,17 @@ export type WebContainerDependencies = Readonly<{
  * is charged to its request too, as `dbPoolWait*` (#879). Both go through the
  * process-wide attribution slot, so a pool built by either Next layer's copy
  * of this module reaches the request that is running. A dropped idle
- * connection is logged as `db_pool_error` rather than thrown (#868).
+ * connection is logged as `db_pool_error` rather than thrown (#868), and the
+ * pool's counts go on each `process_stats` record (#823).
  */
 export function createWebPool(connectionString: string): Pool {
-  return createExhaustionAwarePool(webPoolConfig(connectionString), {
+  const pool = createExhaustionAwarePool(webPoolConfig(connectionString), {
     onError: databasePoolErrorLogger(webLogger, DATABASE_APPLICATION_NAMES.web),
     onExhausted: recordDatabasePoolExhaustion,
     onCheckout: recordDatabasePoolCheckout
   });
+  shareWebPool(pool);
+  return pool;
 }
 
 export const defaultWebContainerDependencies: WebContainerDependencies = {

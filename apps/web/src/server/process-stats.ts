@@ -4,6 +4,8 @@ import {
   type StructuredLogger
 } from "@slashwho/application";
 
+import { webPoolCounts } from "./pool-counts";
+
 /** How often the web writes its `process_stats` record (#877). */
 export const PROCESS_STATS_INTERVAL_MS = 60_000;
 
@@ -14,7 +16,8 @@ let running: (() => void) | undefined;
  * utilisation, CPU time and memory since the last one. A request that waited
  * behind another's synchronous dossier assembly charges that wait to
  * whichever await it was in, so its own record can blame PostgreSQL; this
- * record shows the stall itself.
+ * record shows the stall itself. The web pool's counts at that moment go
+ * with it once the container has built the pool (#823).
  *
  * Once per process: a second call returns the first one's stop. The timer is
  * unref'd, so it never holds the process open at shutdown, and the record is
@@ -37,7 +40,7 @@ export function startProcessStats(
     } catch {
       return;
     }
-    logger.info({ event: "process_stats", ...stats });
+    logger.info({ event: "process_stats", ...stats, ...webPoolCounts() });
   }, options.intervalMs ?? PROCESS_STATS_INTERVAL_MS);
   timer.unref();
   const stop = () => {
