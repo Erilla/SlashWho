@@ -1,5 +1,6 @@
 import { type CharacterKey, toRaiderIoUrl } from "@slashwho/domain";
 import type { Pool } from "pg";
+import { chargeCallerBucket, readCallerBucket } from "./caller-bucket";
 import { activeRunSql } from "./discovery-runs";
 import { lockRoot } from "./locks";
 import type { Repositories } from "./repositories";
@@ -309,43 +310,14 @@ export function createSmallStoreRepositories(
     },
 
     rateLimits: {
+      async check(callerBucketHash, limit, at = new Date()) {
+        return readCallerBucket(pool, callerBucketHash, limit, at);
+      },
+
       async reserve(callerBucketHash, limit, expiresAt, at = new Date()) {
-        if (!Number.isInteger(limit) || limit < 1) {
-          throw new RangeError("rate_limit_out_of_range");
-        }
-        if (expiresAt <= at) {
-          throw new RangeError("rate_limit_expiry_out_of_range");
-        }
-        return withTransaction(pool, async (client) => {
-          // The same key and seed the search reservation uses for its bucket
-          // (`bucket:<hash>`, seed 0), so a create and a refresh charging the
-          // same bucket cannot both read 59 of 60 and insert.
-          await client.query(
-            "SELECT pg_advisory_xact_lock(hashtextextended('bucket:' || $1, 0))",
-            [callerBucketHash]
-          );
-          const usage = await client.query<{
-            count: string;
-            retry_at: Date | null;
-          }>(
-            `SELECT count(*)::text AS count, min(expires_at) AS retry_at
-             FROM rate_limit_events
-             WHERE caller_bucket_hash = $1 AND expires_at > $2`,
-            [callerBucketHash, at]
-          );
-          if (Number(one(usage).count) >= limit) {
-            return {
-              allowed: false,
-              retryAt: one(usage).retry_at
-            };
-          }
-          await client.query(
-            `INSERT INTO rate_limit_events (caller_bucket_hash, expires_at)
-             VALUES ($1, $2)`,
-            [callerBucketHash, expiresAt]
-          );
-          return { allowed: true, retryAt: null };
-        });
+        return withTransaction(pool, (client) =>
+          chargeCallerBucket(client, { callerBucketHash, limit, expiresAt }, at)
+        );
       },
 
       async cleanupExpired(at = new Date()) {

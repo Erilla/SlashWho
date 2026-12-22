@@ -12,7 +12,12 @@ const now = new Date("2026-08-04T12:00:00.000Z");
 
 function fakeRepository(decision: { allowed: boolean; retryAt: Date | null }) {
   const calls: Parameters<RateLimitRepository["reserve"]>[] = [];
+  const checks: Parameters<RateLimitRepository["check"]>[] = [];
   const repository: RateLimitRepository = {
+    async check(...args) {
+      checks.push(args);
+      return decision;
+    },
     async reserve(...args) {
       calls.push(args);
       return decision;
@@ -21,7 +26,7 @@ function fakeRepository(decision: { allowed: boolean; retryAt: Date | null }) {
       return 0;
     }
   };
-  return { repository, calls };
+  return { repository, calls, checks };
 }
 
 describe("rate limiting policy", () => {
@@ -68,14 +73,25 @@ describe("rate limiting policy", () => {
       now: () => now
     });
 
-    await limiter.reserveTierSearch({
-      callerClass: "anonymous",
-      bucketHash: "private-hmac"
+    await expect(
+      limiter.checkTierSearch({
+        callerClass: "anonymous",
+        bucketHash: "private-hmac"
+      })
+    ).resolves.toEqual({
+      allowed: true,
+      retryAfterSeconds: null,
+      charge: {
+        callerBucketHash: "tier-search:private-hmac",
+        limit: 6,
+        expiresAt: new Date("2026-08-04T13:00:00.000Z")
+      }
     });
 
-    expect(fake.calls).toEqual([
-      ["tier-search:private-hmac", 6, new Date("2026-08-04T13:00:00.000Z"), now]
-    ]);
+    expect(fake.checks).toEqual([["tier-search:private-hmac", 6, now]]);
+    // Break caught (#852): checking spent the slot, so a press that queued
+    // nothing still cost one.
+    expect(fake.calls).toEqual([]);
   });
 
   it("returns a whole-second Retry-After when a bucket is exhausted", async () => {
