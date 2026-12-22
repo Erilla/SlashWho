@@ -295,7 +295,8 @@ type DiscoveryRunRecord = {
   errorCode?: string | null;
   /**
    * Why the attempt or cycle failed, as a closed kind, beside `outcome`, which
-   * stays the chain's decision (#882). Upstream kinds come from the client;
+   * stays the chain's decision (#882). Beside `snapshot` it is the read that
+   * ended a published cycle early (#798). Upstream kinds come from the client;
    * `non_upstream` is our own code, named further by `errorName`/`errorCode`.
    */
   failure?: SweepFailureKind;
@@ -1074,6 +1075,9 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                   }
                   fingerprintFailure = sweep;
                 } else {
+                  if (sweep.kind === "capped" && sweep.readFailure) {
+                    recordCause(sweep.readFailure);
+                  }
                   // Cycle 1 learned which tournament profiles to leave out;
                   // every later cycle inherits that from the stored cursor.
                   const excludedTournamentCharacters = new Set(
