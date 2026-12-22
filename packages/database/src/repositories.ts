@@ -372,6 +372,13 @@ export interface RateLimitRepository {
     expiresAt: Date,
     at?: Date
   ): Promise<{ allowed: boolean; retryAt: Date | null }>;
+  /** `reserve` in one round trip, for the reads that page polling repeats. */
+  reserveRead(
+    callerBucketHash: string,
+    limit: number,
+    expiresAt: Date,
+    at?: Date
+  ): Promise<{ allowed: boolean; retryAt: Date | null }>;
   cleanupExpired(at?: Date): Promise<number>;
 }
 

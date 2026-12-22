@@ -1,6 +1,10 @@
 import { type CharacterKey, toRaiderIoUrl } from "@slashwho/domain";
 import type { Pool } from "pg";
-import { chargeCallerBucket, readCallerBucket } from "./caller-bucket";
+import {
+  chargeCallerBucket,
+  readCallerBucket,
+  reserveReadSlot
+} from "./caller-bucket";
 import { activeRunSql } from "./discovery-runs";
 import { lockRoot } from "./locks";
 import type { Repositories } from "./repositories";
@@ -317,6 +321,14 @@ export function createSmallStoreRepositories(
       async reserve(callerBucketHash, limit, expiresAt, at = new Date()) {
         return withTransaction(pool, (client) =>
           chargeCallerBucket(client, { callerBucketHash, limit, expiresAt }, at)
+        );
+      },
+
+      async reserveRead(callerBucketHash, limit, expiresAt, at = new Date()) {
+        return reserveReadSlot(
+          pool,
+          { callerBucketHash, limit, expiresAt },
+          at
         );
       },
 

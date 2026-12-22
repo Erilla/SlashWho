@@ -73,7 +73,7 @@ export function createRateLimiter(options: {
       caller: CallerIdentity
     ): Promise<RateLimitDecision> {
       const at = now();
-      const reservation = await options.repository.reserve(
+      const reservation = await options.repository.reserveRead(
         `read:${caller.bucketHash}`,
         options.config.PUBLIC_READS_PER_MINUTE,
         new Date(at.getTime() + 60 * 1_000),
