@@ -116,11 +116,18 @@ const allowlist = new Set([
   "retryReason",
   "stopDisposition",
   "limitationQuery",
+  // evidence_job: swallowed best-effort failures by closed stage, and their
+  // sum (#872). The first is an object of counts whose keys this list does
+  // not check, so the logger test pins them by name.
+  "bestEffortFailures",
+  "bestEffortFailureTotal",
   // The five-minute sweep: queue depths by queue name, and its counts.
   "queues",
   "resumed",
   "released",
   "republished",
+  // Staged collections whose publish failed (#872).
+  "republishFailed",
   // The applicant watcher's poll and drain counts.
   "baseline",
   "rebaselined",
@@ -137,6 +144,9 @@ const allowlist = new Set([
   "admitted",
   "suppressed",
   "deferred",
+  // applicant_sheet_poll and applicant_sheet_drain: counts by closed reason
+  // (#872), nested and pinned by the logger test like bestEffortFailures.
+  "deferredReasons",
   // applicant_sheet_drain: whether the Warcraft Logs allowance paused it,
   // and the closed code of the gate that ended it (#873).
   "pointsBlocked",

@@ -11,11 +11,17 @@ import { PassThrough } from "node:stream";
 import {
   PROCESS_STATS_FIELDS,
   RANKINGS_FAILURE_FIELDS,
-  WORK_USAGE_FIELDS
+  WORK_USAGE_FIELDS,
+  noBestEffortFailures
 } from "@slashwho/application";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 
+import {
+  DRAIN_DEFERRAL_REASONS,
+  POLL_DEFERRAL_REASONS,
+  noDeferrals
+} from "./applicant-deferrals";
 import type {
   ApplicantLinkCounts,
   closeStaleApplicantApplications
@@ -705,6 +711,13 @@ describe("worker logger", () => {
       admitted: 1,
       suppressed: 2,
       deferred: 3,
+      deferredReasons: {
+        identity_unavailable: 1,
+        reservation_refused: 0,
+        raiderio_failed: 2,
+        queue_failed: 0,
+        error: 0
+      },
       pointsBlocked: true,
       stopReason: "points"
     } satisfies Record<
@@ -943,5 +956,75 @@ describe("worker logger", () => {
       time: expect.any(Number),
       ...record
     });
+  });
+
+  it("keeps the best-effort failure and deferral counts, and only those (#872)", () => {
+    // The allowlist checks top-level names only, so whatever these objects
+    // hold is written. Their keys are therefore pinned here as literals, and
+    // the records are built by the code that builds the real ones: a key
+    // added there fails this until it has been reviewed into this list.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => void lines.push(line)
+    });
+
+    logger.info({ event: "evidence_job", ...noBestEffortFailures() });
+    logger.info({
+      event: "applicant_sheet_drain",
+      deferredReasons: noDeferrals(DRAIN_DEFERRAL_REASONS)
+    });
+    logger.info({
+      event: "applicant_sheet_poll",
+      deferredReasons: noDeferrals(POLL_DEFERRAL_REASONS)
+    });
+    logger.info({ event: "evidence_resume_sweep", republishFailed: 1 });
+
+    const line = (record: Record<string, unknown>) => ({
+      level: 30,
+      time: expect.any(Number),
+      ...record
+    });
+    expect(lines.map((entry) => JSON.parse(entry) as unknown)).toEqual([
+      line({
+        event: "evidence_job",
+        bestEffortFailures: {
+          list_phases: 0,
+          phase_ledger: 0,
+          wcl_identity: 0,
+          wcl_character_id: 0,
+          tier_reads: 0,
+          empty_searches_read: 0,
+          empty_searches_write: 0,
+          first_kills_read: 0,
+          first_kills: 0,
+          blizzard_achievements: 0,
+          tier_marks: 0,
+          closing_allowance: 0
+        },
+        bestEffortFailureTotal: 0
+      }),
+      line({
+        event: "applicant_sheet_drain",
+        deferredReasons: {
+          identity_unavailable: 0,
+          reservation_refused: 0,
+          raiderio_failed: 0,
+          queue_failed: 0,
+          error: 0
+        }
+      }),
+      line({
+        event: "applicant_sheet_poll",
+        deferredReasons: {
+          check_limit: 0,
+          resolver_missing: 0,
+          points_blocked: 0,
+          points_low: 0,
+          identity_unavailable: 0,
+          error: 0
+        }
+      }),
+      line({ event: "evidence_resume_sweep", republishFailed: 1 })
+    ]);
   });
 });

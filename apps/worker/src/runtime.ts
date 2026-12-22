@@ -61,6 +61,12 @@ import type { Pool, PoolConfig } from "pg";
 import { notifyGroupMerges, notifyGroupRejoins } from "@slashwho/application";
 
 import { createApplicantSheetClient } from "./applicant-sheet";
+import {
+  POLL_DEFERRAL_REASONS,
+  deferralFailureLog,
+  noDeferrals,
+  type PollDeferralReason
+} from "./applicant-deferrals";
 import { decodeApplicantIdentity } from "./applicant-identity";
 import {
   closeStaleApplicantApplications,
@@ -1107,19 +1113,18 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
   // stopped appearing while no character was ever resumed again.
   let released = 0;
   let republished = 0;
+  let republishFailed = 0;
   try {
-    ({ released, republished } = await recoverAbandonedEvidenceRuns(
-      repositories.evidence,
-      queue,
-      {
+    ({ released, republished, republishFailed } =
+      await recoverAbandonedEvidenceRuns(repositories.evidence, queue, {
         startedBefore: new Date(
           Date.now() - ABANDONED_EVIDENCE_RUN_RETENTION_MS
         ),
         reservedBefore: new Date(Date.now() - ORPHANED_EVIDENCE_RESERVATION_MS),
         settleMs: config.evidenceKillSettleDays * 24 * 60 * 60 * 1000,
-        limit: ABANDONED_EVIDENCE_SCAN_LIMIT
-      }
-    ));
+        limit: ABANDONED_EVIDENCE_SCAN_LIMIT,
+        ...(logger ? { logger } : {})
+      }));
   } catch (error) {
     logFailure(logger, { event: "evidence_recovery_failed" }, error);
   }
@@ -1140,6 +1145,7 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
         event: "evidence_resume_sweep",
         released,
         republished,
+        republishFailed,
         durationMs: elapsedMs(clock, sweepStartedAt)
       },
       error
@@ -1155,6 +1161,7 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
     resumed,
     released,
     republished,
+    republishFailed,
     durationMs: elapsedMs(clock, sweepStartedAt)
   });
 }
@@ -1204,6 +1211,8 @@ function createApplicantSheetTick(
   // minute would spend a point a probe while points are already short.
   const pointsBlockMs = 300_000;
   let pointsBlockedUntil = 0;
+  // Replaced at the start of every tick, so each logs a cause once (#872).
+  let logDeferral = deferralFailureLog(logger);
 
   async function pollSheet(): Promise<void> {
     const pollStartedAt = clock();
@@ -1214,6 +1223,11 @@ function createApplicantSheetTick(
       let numericChecks = 0;
       let numericAllowance: boolean | undefined;
       const resolvedDossiers = new Map<string, string>();
+      const deferredReasons = noDeferrals(POLL_DEFERRAL_REASONS);
+      const defer = (reason: PollDeferralReason): "defer" => {
+        deferredReasons[reason]++;
+        return "defer";
+      };
       const poll = await pollApplicantSheet({
         pool: pool as Pool,
         readRows: () => applicantSheet.readRows(),
@@ -1222,10 +1236,12 @@ function createApplicantSheetTick(
         isSuppressed: async (identity, observedAt) => {
           const decoded = decodeApplicantIdentity(identity);
           if (decoded.kind === "warcraftlogs_id") {
-            if (++numericChecks > 4 || !evidenceGateway.resolveCharacterById)
-              return "defer";
+            if (++numericChecks > 4) return defer("check_limit");
+            if (!evidenceGateway.resolveCharacterById)
+              return defer("resolver_missing");
             try {
-              if (Date.now() < pointsBlockedUntil) return "defer";
+              if (Date.now() < pointsBlockedUntil)
+                return defer("points_blocked");
               if (numericAllowance === undefined) {
                 const allowance = await evidenceGateway.getRateLimit();
                 numericAllowance =
@@ -1235,18 +1251,20 @@ function createApplicantSheetTick(
                 if (!numericAllowance)
                   pointsBlockedUntil = Date.now() + pointsBlockMs;
               }
-              if (!numericAllowance) return "defer";
+              if (!numericAllowance) return defer("points_low");
               const resolved = await evidenceGateway.resolveCharacterById(
                 decoded.id
               );
-              if (resolved.kind !== "identity") return "defer";
+              if (resolved.kind !== "identity")
+                return defer("identity_unavailable");
               resolvedDossiers.set(
                 identity,
                 `/dossiers/${resolved.key.region}/${resolved.key.realm}/${encodeURIComponent(resolved.key.name)}`
               );
               return wasSuppressedAt(pool as Pool, resolved.key, observedAt);
-            } catch {
-              return "defer";
+            } catch (error) {
+              logDeferral("poll", "error", error);
+              return defer("error");
             }
           }
           return wasSuppressedAt(pool as Pool, decoded.key, observedAt);
@@ -1268,6 +1286,7 @@ function createApplicantSheetTick(
         unrecognised: poll.unrecognised,
         recovered: poll.recovered,
         applications: poll.applications,
+        deferredReasons,
         durationMs: elapsedMs(clock, pollStartedAt)
       });
       await announceNewApplicantIntents(
@@ -1355,6 +1374,7 @@ function createApplicantSheetTick(
     // Outside the try, so a tick that fails anywhere -- the due check or the
     // poll's alerts -- still reports how long it ran.
     const tickStartedAt = clock();
+    logDeferral = deferralFailureLog(logger);
     try {
       const due = await pool.query(
         "SELECT last_polled_at FROM applicant_source_state WHERE source = $1",
@@ -1389,7 +1409,9 @@ function createApplicantSheetTick(
             warcraftlogs: {
               getRateLimit: wcl.getRateLimit,
               resolveCharacterById: wcl.resolveCharacterById
-            }
+            },
+            onDeferralError: (reason, error) =>
+              logDeferral("drain", reason, error)
           });
           if (drained.pointsBlocked)
             pointsBlockedUntil = Date.now() + pointsBlockMs;

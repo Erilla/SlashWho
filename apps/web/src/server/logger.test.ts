@@ -427,13 +427,14 @@ it("keeps the measured roster read step as a named call on http_request", () => 
   );
 });
 
-// Job handlers run only in the worker and log through the worker logger, so
-// nothing they measure can reach an `http_request` record. Excluded by file,
-// not by field name, so a new worker counter never tempts anyone into
-// allowlisting a field the web path does not emit.
+// Job handlers and evidence recovery run only in the worker and log through
+// the worker logger, so nothing they measure can reach an `http_request`
+// record. Excluded by file, not by field name, so a new worker counter never
+// tempts anyone into allowlisting a field the web path does not emit.
 const workerOnlySources = new Set([
   "applicant-evidence-job-handler.ts",
-  "discovery-job-handler.ts"
+  "discovery-job-handler.ts",
+  "recover-abandoned-evidence-runs.ts"
 ]);
 
 function measurementSources(directory: string): string[] {

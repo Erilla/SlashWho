@@ -338,7 +338,11 @@ describe("recoverAbandonedEvidenceRuns", () => {
       limit: 50
     });
 
-    expect(result).toEqual({ released: 0, republished: 1 });
+    expect(result).toEqual({
+      released: 0,
+      republished: 1,
+      republishFailed: 0
+    });
     expect(evidence.publish).toHaveBeenCalledWith("run-staged", {
       state: "complete",
       limitationCode: null,
@@ -429,7 +433,11 @@ describe("recoverAbandonedEvidenceRuns", () => {
       limit: 50
     });
 
-    expect(result).toEqual({ released: 1, republished: 0 });
+    expect(result).toEqual({
+      released: 1,
+      republished: 0,
+      republishFailed: 1
+    });
     expect(evidence.releaseAbandoned).toHaveBeenCalledWith(["run-bad-stage"]);
   });
 
@@ -535,7 +543,11 @@ describe("recoverAbandonedEvidenceRuns", () => {
       limit: 50
     });
 
-    expect(result).toEqual({ released: 0, republished: 1 });
+    expect(result).toEqual({
+      released: 0,
+      republished: 1,
+      republishFailed: 0
+    });
     expect(evidence.releaseAbandoned).not.toHaveBeenCalled();
   });
 
@@ -568,7 +580,11 @@ describe("recoverAbandonedEvidenceRuns", () => {
       limit: 50
     });
 
-    expect(result).toEqual({ released: 1, republished: 1 });
+    expect(result).toEqual({
+      released: 1,
+      republished: 1,
+      republishFailed: 0
+    });
     // One batched write for everything with nothing worth keeping.
     expect(evidence.releaseAbandoned).toHaveBeenCalledTimes(1);
     expect(evidence.releaseAbandoned).toHaveBeenCalledWith([
@@ -588,5 +604,106 @@ describe("recoverAbandonedEvidenceRuns", () => {
     });
 
     expect(evidence.stagedCollection).not.toHaveBeenCalled();
+  });
+
+  describe("recording what recovery swallows (#872)", () => {
+    const abandoned = {
+      runId: "run-staged",
+      key,
+      queueJobId: "job-dead",
+      startedAt: new Date("2026-09-18T13:25:00.000Z"),
+      createdAt: new Date("2026-09-18T13:24:00.000Z")
+    };
+    const recover = async (
+      evidence: ReturnType<typeof evidenceFor>,
+      logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    ) => ({
+      logger,
+      result: await recoverAbandonedEvidenceRuns(
+        evidence,
+        queueFor(["job-dead"]),
+        { startedBefore, reservedBefore, settleMs, limit: 50, logger }
+      )
+    });
+
+    it.each([
+      [new Error("character_evidence_publication_invalid"), "Error"],
+      // Only the exact code means the run settled meanwhile.
+      [new Error("character_evidence_run_not_active PRIVATE"), "Error"],
+      [new TypeError("PRIVATE"), "TypeError"]
+    ])(
+      "counts and names a stage that would not publish: %s",
+      async (error, errorName) => {
+        const evidence = evidenceFor([abandoned], { "run-staged": stage() });
+        evidence.publish.mockRejectedValue(error);
+
+        const { result, logger } = await recover(evidence);
+
+        expect(result).toEqual({
+          released: 1,
+          republished: 0,
+          republishFailed: 1
+        });
+        expect(evidence.releaseAbandoned).toHaveBeenCalledWith(["run-staged"]);
+        expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+          event: "evidence_republish_failed",
+          runId: "run-staged",
+          errorName,
+          errorCode: error.message.includes("PRIVATE") ? null : error.message
+        });
+      }
+    );
+
+    it("counts nothing for a run that settled before the publish", async () => {
+      const evidence = evidenceFor([abandoned], { "run-staged": stage() });
+      evidence.publish.mockRejectedValue(
+        new Error("character_evidence_run_not_active")
+      );
+      evidence.releaseAbandoned.mockResolvedValue(0);
+
+      const { result, logger } = await recover(evidence);
+
+      expect(result).toEqual({
+        released: 0,
+        republished: 0,
+        republishFailed: 0
+      });
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it("has already logged the failure when the release then throws", async () => {
+      const evidence = evidenceFor([abandoned], { "run-staged": stage() });
+      evidence.publish.mockRejectedValue(new RangeError("PRIVATE"));
+      evidence.releaseAbandoned.mockRejectedValue(new Error("release_failed"));
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+      await expect(recover(evidence, logger)).rejects.toThrow("release_failed");
+
+      expect(logger.warn).toHaveBeenCalledOnce();
+    });
+
+    it("names a mark that failed after a publication that stands", async () => {
+      const evidence = evidenceFor([abandoned], {
+        "run-staged": stage({
+          kills: [settledKill],
+          troubledRaidIds: { parses: [], tierBests: [] }
+        })
+      });
+      evidence.markTerminalTiers.mockRejectedValue(new Error("PRIVATE"));
+
+      const { result, logger } = await recover(evidence);
+
+      expect(result).toEqual({
+        released: 0,
+        republished: 1,
+        republishFailed: 0
+      });
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+        event: "evidence_recovery_marks_failed",
+        runId: "run-staged",
+        errorName: "Error",
+        errorCode: null
+      });
+    });
   });
 });

@@ -15,6 +15,11 @@ import {
   type ApplicantParserRecovery
 } from "./applicant-candidates";
 import {
+  DRAIN_DEFERRAL_REASONS,
+  noDeferrals,
+  type DrainDeferralReason
+} from "./applicant-deferrals";
+import {
   characterIdentity,
   decodeApplicantIdentity
 } from "./applicant-identity";
@@ -817,10 +822,14 @@ export async function drainApplicantIntents(input: {
     WarcraftLogsGateway,
     "resolveCharacterById" | "getRateLimit"
   >;
+  /** Told of each deferral an error caused, for logging; a throw is ignored. */
+  onDeferralError?: (reason: DrainDeferralReason, error: unknown) => void;
 }): Promise<{
   admitted: number;
   suppressed: number;
   deferred: number;
+  /** Partitions `deferred`. */
+  deferredReasons: Record<DrainDeferralReason, number>;
   pointsBlocked: boolean;
   stopReason: ApplicantDrainStopReason;
 }> {
@@ -828,6 +837,7 @@ export async function drainApplicantIntents(input: {
   let admitted = 0,
     suppressed = 0,
     deferred = 0;
+  const deferredReasons = noDeferrals(DRAIN_DEFERRAL_REASONS);
   let pointsBlocked = false;
   let stopReason: ApplicantDrainStopReason = "per_tick";
   for (let i = 0; i < policy.perTick; i++) {
@@ -876,6 +886,10 @@ export async function drainApplicantIntents(input: {
       stopReason = "empty";
       break;
     }
+    // What the catch below reports: an ordinary deferral names itself first,
+    // so anything else that throws is an error.
+    let reason: DrainDeferralReason = "error";
+    let cause: { error: unknown } | undefined;
     try {
       const identity = decodeApplicantIdentity(intent.identity);
       let key: CharacterKey;
@@ -883,8 +897,10 @@ export async function drainApplicantIntents(input: {
         const resolved = await input.warcraftlogs.resolveCharacterById(
           identity.id
         );
-        if (resolved.kind !== "identity")
+        if (resolved.kind !== "identity") {
+          reason = "identity_unavailable";
           throw new Error("applicant_identity_unavailable");
+        }
         key = resolved.key;
       } else key = identity.key;
       const canonicalIdentity = characterIdentity(key);
@@ -906,7 +922,11 @@ export async function drainApplicantIntents(input: {
         evidenceFreshnessHours: input.config.evidenceFreshnessHours,
         repositories: input.repositories,
         queue: input.queue,
-        raiderio: input.raiderio
+        raiderio: input.raiderio,
+        onUnavailable: (why, error) => {
+          reason = why;
+          if (why !== "reservation_refused") cause = { error };
+        }
       });
       if (outcome === "unavailable")
         throw new Error("applicant_collection_unavailable");
@@ -917,8 +937,15 @@ export async function drainApplicantIntents(input: {
       );
       if (state === "suppressed") suppressed++;
       else admitted++;
-    } catch {
+    } catch (error) {
       deferred++;
+      deferredReasons[reason]++;
+      if (reason === "error") cause = { error };
+      try {
+        if (cause) input.onDeferralError?.(reason, cause.error);
+      } catch {
+        // Reporting a deferral must not stop the intent being put back.
+      }
       await input.pool.query(
         "UPDATE applicant_source_intents SET state = 'pending', claimed_until = NULL, retry_after = now() + make_interval(secs => $2::integer) WHERE sequence = $1 AND state = 'claimed'",
         [
@@ -928,5 +955,12 @@ export async function drainApplicantIntents(input: {
       );
     }
   }
-  return { admitted, suppressed, deferred, pointsBlocked, stopReason };
+  return {
+    admitted,
+    suppressed,
+    deferred,
+    deferredReasons,
+    pointsBlocked,
+    stopReason
+  };
 }

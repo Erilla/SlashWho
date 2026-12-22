@@ -99,6 +99,22 @@ vi.mock("./applicant-watcher", async (importOriginal) => ({
   drainApplicantIntents: vi.fn()
 }));
 
+const noDrainDeferrals = {
+  identity_unavailable: 0,
+  reservation_refused: 0,
+  raiderio_failed: 0,
+  queue_failed: 0,
+  error: 0
+};
+const noPollDeferrals = {
+  check_limit: 0,
+  resolver_missing: 0,
+  points_blocked: 0,
+  points_low: 0,
+  identity_unavailable: 0,
+  error: 0
+};
+
 it("announces newly recorded applicant intents without alerting on baseline or unchanged polls", async () => {
   const notify = vi.fn(async () => undefined);
   const notifier = { notify };
@@ -2839,6 +2855,7 @@ describe("worker runtime", () => {
       resumed: 0,
       released: 1,
       republished: 0,
+      republishFailed: 0,
       durationMs: expect.any(Number)
     });
     await runtime.stop();
@@ -2876,12 +2893,14 @@ describe("worker runtime", () => {
         resumed: 0,
         released: 0,
         republished: 0,
+        republishFailed: 0,
         durationMs: 25
       },
       {
         event: "evidence_resume_sweep",
         released: 0,
         republished: 0,
+        republishFailed: 0,
         durationMs: 25,
         errorName: "TypeError",
         errorCode: null
@@ -3403,6 +3422,7 @@ describe("worker runtime", () => {
       admitted: 1,
       suppressed: 0,
       deferred: 0,
+      deferredReasons: noDrainDeferrals,
       pointsBlocked: false,
       stopReason: "empty"
     });
@@ -3432,6 +3452,7 @@ describe("worker runtime", () => {
         unrecognised: 0,
         recovered: 0,
         applications: { recorded: 3, ambiguous: 1, overCap: 2 },
+        deferredReasons: noPollDeferrals,
         durationMs: 25
       },
       {
@@ -3439,6 +3460,7 @@ describe("worker runtime", () => {
         admitted: 1,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: false,
         stopReason: "empty",
         durationMs: 25
@@ -3469,6 +3491,7 @@ describe("worker runtime", () => {
       admitted: 0,
       suppressed: 0,
       deferred: 0,
+      deferredReasons: noDrainDeferrals,
       pointsBlocked: false,
       stopReason: "empty"
     });
@@ -3564,6 +3587,7 @@ describe("worker runtime", () => {
       admitted: 0,
       suppressed: 0,
       deferred: 0,
+      deferredReasons: noDrainDeferrals,
       pointsBlocked: false,
       stopReason: "empty"
     });
@@ -3607,6 +3631,7 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: true,
         stopReason: "points"
       });
@@ -3834,6 +3859,7 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: false,
         stopReason: "empty"
       });
@@ -3892,6 +3918,7 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: true,
         stopReason: "points"
       });
@@ -3931,6 +3958,7 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: false,
         stopReason: "empty"
       });
@@ -4022,6 +4050,7 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: false,
         stopReason: "empty"
       });
@@ -4065,6 +4094,109 @@ describe("worker runtime", () => {
     }
   });
 
+  it("says why a poll deferred numeric ids, and logs one error per tick (#872)", async () => {
+    // Break caught: the id check turned every error into "defer", so a broken
+    // Warcraft Logs client looked the same as a check left for the next poll.
+    vi.mocked(pollApplicantSheet).mockReset();
+    vi.mocked(drainApplicantIntents).mockReset();
+    try {
+      const decisions: unknown[] = [];
+      vi.mocked(pollApplicantSheet).mockImplementation(async (input) => {
+        for (const id of [1, 2, 3, 4, 5, 6])
+          decisions.push(
+            await input.isSuppressed?.(`warcraftlogs_id:${id}`, new Date())
+          );
+        return {
+          baseline: false,
+          rebaselined: false,
+          created: 0,
+          backlog: 0,
+          invalid: 0,
+          truncated: 0,
+          unrecognised: 0,
+          recovered: 0,
+          newApplicants: [],
+          applications: { recorded: 0, ambiguous: 0, overCap: 0 }
+        };
+      });
+      vi.mocked(drainApplicantIntents).mockImplementation(async (input) => {
+        const error = new TypeError("private-value");
+        input.onDeferralError?.("raiderio_failed", error);
+        input.onDeferralError?.("raiderio_failed", error);
+        return {
+          admitted: 0,
+          suppressed: 0,
+          deferred: 2,
+          deferredReasons: { ...noDrainDeferrals, raiderio_failed: 2 },
+          pointsBlocked: false,
+          stopReason: "per_tick"
+        };
+      });
+      const gateway = applicantGateway();
+      vi.mocked(gateway.getRateLimit).mockResolvedValue({
+        kind: "rate_limit",
+        limitPerHour: 18_000,
+        pointsSpentThisHour: 0,
+        pointsResetInSeconds: 600
+      });
+      vi.mocked(gateway.resolveCharacterById)
+        .mockResolvedValueOnce({ kind: "limitation", code: "unavailable" })
+        .mockRejectedValue(new RangeError("private-value"));
+      const fakes = runtimeFakes();
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const runtime = await createWorkerRuntime(
+        applicantConfig,
+        { ...fakes.dependencies, createEvidenceGateway: () => gateway },
+        logger
+      );
+
+      await fakes.applicantSheetTickHandler?.();
+
+      expect(decisions).toEqual(Array(6).fill("defer"));
+      expect(
+        applicantRecords(logger).find(
+          (record) => record.event === "applicant_sheet_poll"
+        )?.deferredReasons
+      ).toEqual({
+        ...noPollDeferrals,
+        identity_unavailable: 1,
+        error: 3,
+        check_limit: 2
+      });
+      const deferrals = () =>
+        written(logger)
+          .map(({ record }) => record)
+          .filter((record) => record.event === "applicant_intent_deferred");
+      expect(deferrals()).toEqual([
+        {
+          event: "applicant_intent_deferred",
+          stage: "poll",
+          reason: "error",
+          errorName: "RangeError",
+          errorCode: null
+        },
+        {
+          event: "applicant_intent_deferred",
+          stage: "drain",
+          reason: "raiderio_failed",
+          errorName: "TypeError",
+          errorCode: null
+        }
+      ]);
+      expect(JSON.stringify(written(logger))).not.toContain("private-value");
+
+      // Once per tick, not once per process: the drain runs again here.
+      await fakes.applicantSheetTickHandler?.();
+      expect(
+        deferrals().filter((record) => record.stage === "drain")
+      ).toHaveLength(2);
+      await runtime.stop();
+    } finally {
+      vi.mocked(pollApplicantSheet).mockReset();
+      vi.mocked(drainApplicantIntents).mockReset();
+    }
+  });
+
   it("defers a numeric Warcraft Logs id on a low allowance and pauses the drain for five minutes", async () => {
     // Break caught: the poll's own id check set no block, so each minute's
     // poll probed the allowance again and the drain ran straight after it.
@@ -4096,6 +4228,7 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: false,
         stopReason: "empty"
       });
@@ -4177,6 +4310,7 @@ describe("worker runtime", () => {
         admitted: 0,
         suppressed: 0,
         deferred: 0,
+        deferredReasons: noDrainDeferrals,
         pointsBlocked: false,
         stopReason: "empty"
       });
@@ -4240,6 +4374,7 @@ describe("worker runtime", () => {
       resumed: 0,
       released: 0,
       republished: 1,
+      republishFailed: 0,
       durationMs: expect.any(Number)
     });
     expect(fakes.releaseAbandoned).not.toHaveBeenCalled();

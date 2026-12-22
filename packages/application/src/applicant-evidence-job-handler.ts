@@ -44,6 +44,12 @@ import type {
 import { MYTHIC_DIFFICULTY } from "@slashwho/warcraftlogs";
 
 import { bestEffort } from "./best-effort";
+import {
+  countBestEffortFailure,
+  noBestEffortFailures,
+  type BestEffortFailureFields,
+  type BestEffortStage
+} from "./best-effort-failures";
 import { createConcurrencyLimiter } from "./concurrency";
 import { decryptCredential } from "./credential-encryption";
 import { errorFields } from "./error-fields";
@@ -680,9 +686,22 @@ const KILL_SCAN_FRESHNESS_MS = 24 * 60 * 60 * 1000;
 type PhaseLedger = ReturnType<typeof createEvidencePhaseLedger>;
 
 /** Progress is observational; its storage failure cannot change collection. */
-function bestEffortPhaseLedger(ledger: PhaseLedger): PhaseLedger {
+function bestEffortPhaseLedger(
+  ledger: PhaseLedger,
+  onFailure: () => void
+): PhaseLedger {
   // The evidence publication remains the source of truth for the run.
-  const attempt = (work: () => Promise<void>) => bestEffort(work);
+  const attempt = (work: () => Promise<void>) =>
+    bestEffort(work, (error) => {
+      // A refused move is not counted (#872): no write was lost. The ledger
+      // refuses one after an earlier write failed, which is counted itself,
+      // and whenever a retry or a former name's scan returns to a phase
+      // already skipped, cancelled or failed.
+      const refused =
+        error instanceof Error &&
+        error.message === "evidence_phase_transition_invalid";
+      if (!refused) onFailure();
+    });
   return {
     seed: () => attempt(() => ledger.seed()),
     transition: (...args) => attempt(() => ledger.transition(...args)),
@@ -756,7 +775,7 @@ type EvidenceJobRecord = {
   stopDisposition: "published" | "failed" | null;
   limitationQuery: WarcraftLogsQueryType | null;
   durationMs: number;
-};
+} & BestEffortFailureFields;
 
 /**
  * What one attempt has learned about itself so far. The phases of `execute`
@@ -904,7 +923,9 @@ export function createApplicantEvidenceJobHandler(
       // naming the fault, so neither answer displaces the other.
       stopDisposition: null,
       limitationQuery: null,
-      durationMs: 0
+      durationMs: 0,
+      // This attempt's own, so a retry starts from zero (#872).
+      ...noBestEffortFailures()
     };
   }
 
@@ -1082,6 +1103,8 @@ export function createApplicantEvidenceJobHandler(
     openingBudget: WarcraftLogsRateLimit | null
   ): () => Promise<void> {
     const { context, record } = state;
+    const failed = () =>
+      countBestEffortFailure(record, "closing_allowance", context.signal);
     return () =>
       bestEffort(async () => {
         const budgetAfter = await gateway.getRateLimit(context.signal);
@@ -1097,7 +1120,7 @@ export function createApplicantEvidenceJobHandler(
             );
           }
         }
-      });
+      }, failed);
   }
 
   /**
@@ -1426,6 +1449,9 @@ export function createApplicantEvidenceJobHandler(
         collectionBegan: false,
         credentials: "own"
       };
+      // Counts a swallowed failure on this attempt's record (#872).
+      const failedAt = (stage: BestEffortStage) =>
+        countBestEffortFailure(record, stage, activeContext.signal);
       let phaseLedger: PhaseLedger | undefined;
       let phaseWrites = Promise.resolve();
 
@@ -1599,9 +1625,10 @@ export function createApplicantEvidenceJobHandler(
         // This must match reservation exactly. Rebuilding only the WCL subset
         // makes real provider ids unknown to the ledger that owns them.
         const phasePlan = fullEvidencePhasePlan();
-        const reservedPhases = await evidence
-          .listPhases?.(run.id)
-          .catch(() => undefined);
+        const reservedPhases = await evidence.listPhases?.(run.id).catch(() => {
+          failedAt("list_phases");
+          return undefined;
+        });
         const reservedPhaseIds = new Set(
           reservedPhases?.map((phase) => phase.id) ?? []
         );
@@ -1632,11 +1659,13 @@ export function createApplicantEvidenceJobHandler(
                           }))
                         );
                     }
-                  })
+                  }),
+                  () => failedAt("phase_ledger")
                 )
               : undefined;
         } catch {
           // A corrupt progress projection must not discard collected evidence.
+          failedAt("phase_ledger");
           phaseLedger = undefined;
         }
         // Set only when Warcraft Logs resolved the run's own key: reads by
@@ -1674,7 +1703,7 @@ export function createApplicantEvidenceJobHandler(
                     identity.characterId,
                     at
                   )
-                  .catch(() => undefined);
+                  .catch(() => failedAt("wcl_character_id"));
               }
             }
             await phaseLedger?.transition(
@@ -1684,6 +1713,7 @@ export function createApplicantEvidenceJobHandler(
             );
           } catch (error) {
             if (activeContext.signal.aborted) throw error;
+            failedAt("wcl_identity");
             await phaseLedger?.transition(
               "warcraft_logs_identity_resolution",
               "limited",
@@ -1775,7 +1805,10 @@ export function createApplicantEvidenceJobHandler(
                   run.key,
                   raiderIoTierReadSince(run.key, now())
                 ) ?? Promise.resolve([])
-              ).catch(() => [])
+              ).catch(() => {
+                failedAt("tier_reads");
+                return [];
+              })
             : []
         );
         const verified =
@@ -1814,7 +1847,10 @@ export function createApplicantEvidenceJobHandler(
                       run.key,
                       new Date(now().getTime() - EMPTY_SEARCH_RECHECK_MS)
                     )
-                    .catch(() => [])
+                    .catch(() => {
+                      failedAt("empty_searches_read");
+                      return [];
+                    })
                 ).map(emptySearchKey)
               )
             : new Set<string>();
@@ -2437,6 +2473,7 @@ export function createApplicantEvidenceJobHandler(
               (await evidence.storedRaiderIoFirstKills?.(run.key)) ?? [];
           } catch (error) {
             if (activeContext.signal.aborted) throw error;
+            failedAt("first_kills_read");
             published = null;
           }
           // Every stored kill in a raid this run did not ask about, due or
@@ -2522,6 +2559,8 @@ export function createApplicantEvidenceJobHandler(
             raiderIoPhaseRan = true;
           } catch (error) {
             if (activeContext.signal.aborted) throw error;
+            // An unread store is already counted as `first_kills_read`.
+            if (published !== null) failedAt("first_kills");
             // Nothing read here can be trusted to be whole: publish no first
             // kill of this run's own, and hold the run partial so storage
             // carries every stored one forward.
@@ -2566,6 +2605,7 @@ export function createApplicantEvidenceJobHandler(
             await phaseLedger?.transition("blizzard_achievements", "completed");
           } catch (error) {
             if (activeContext.signal.aborted) throw error;
+            failedAt("blizzard_achievements");
             await phaseLedger?.transition(
               "blizzard_achievements",
               "limited",
@@ -2613,7 +2653,7 @@ export function createApplicantEvidenceJobHandler(
               response.attendanceSearchedEmpty,
               now()
             )
-            .catch(() => undefined);
+            .catch(() => failedAt("empty_searches_write"));
         }
         await stageAndPublish(
           {
@@ -2698,7 +2738,7 @@ export function createApplicantEvidenceJobHandler(
         ) {
           await evidence
             .markRaiderIoTierReads?.(run.key, backCatalogue, now())
-            .catch(() => undefined);
+            .catch(() => failedAt("tier_marks"));
         }
 
         // Marked only after publication succeeded. A mark that outlived a

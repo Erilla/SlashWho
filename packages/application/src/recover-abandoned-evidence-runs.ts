@@ -9,6 +9,7 @@ import {
   terminalTiersFromStage,
   type EvidencePublication
 } from "./evidence-publication";
+import { logFailure, type StructuredLogger } from "./log-levels";
 
 /** One evidence run the reservation gate currently counts as active. */
 export type ActiveEvidenceRun = Readonly<{
@@ -74,6 +75,7 @@ export type RecoverAbandonedEvidenceRunsOptions = Readonly<{
    */
   settleMs: number;
   limit: number;
+  logger?: StructuredLogger;
 }>;
 
 /** What one sweep did, split by which outcome each run reached. */
@@ -82,6 +84,12 @@ export type RecoveredEvidenceRuns = Readonly<{
   released: number;
   /** Runs completed from the scan they had already paid for. */
   republished: number;
+  /**
+   * Staged collections whose publish failed (#872). Counted beside
+   * `released`, not within it: such a run is handed to the release like any
+   * other, but may have settled before it.
+   */
+  republishFailed: number;
 }>;
 
 /**
@@ -147,7 +155,11 @@ export async function recoverAbandonedEvidenceRuns(
   queue: AbandonedEvidenceQueue,
   options: RecoverAbandonedEvidenceRunsOptions
 ): Promise<RecoveredEvidenceRuns> {
-  const nothing: RecoveredEvidenceRuns = { released: 0, republished: 0 };
+  const nothing: RecoveredEvidenceRuns = {
+    released: 0,
+    republished: 0,
+    republishFailed: 0
+  };
   const active = await evidence.listActive(options.limit);
   if (active.length === 0) return nothing;
 
@@ -188,6 +200,7 @@ export async function recoverAbandonedEvidenceRuns(
   // that locks the run row, and the staged population is a handful at most --
   // it is the narrow window between a finished scan and a stored one.
   let republished = 0;
+  let republishFailed = 0;
   const releasable: string[] = [];
   for (const run of abandoned) {
     const staged = await evidence.stagedCollection(run.runId);
@@ -197,13 +210,25 @@ export async function recoverAbandonedEvidenceRuns(
     }
     try {
       await evidence.publish(run.runId, fromStagedCollection(staged));
-    } catch {
+    } catch (error) {
       // Two cases, one handler, deliberately. A stage `publish` refuses must
       // not leave the run active for ever; and a run that published for real
       // between the read above and this write throws
       // `character_evidence_run_not_active`, for which `releaseAbandoned`'s
       // own status guard makes the fallback a no-op. Neither needs telling
-      // apart to be handled correctly.
+      // apart to be handled correctly. Only the first lost a paid-for scan,
+      // so only it is counted, and logged before a release that may throw.
+      const settledMeanwhile =
+        error instanceof Error &&
+        error.message === "character_evidence_run_not_active";
+      if (!settledMeanwhile) {
+        republishFailed += 1;
+        logFailure(
+          options.logger,
+          { event: "evidence_republish_failed", runId: run.runId },
+          error
+        );
+      }
       releasable.push(run.runId);
       continue;
     }
@@ -222,8 +247,13 @@ export async function recoverAbandonedEvidenceRuns(
           marks,
           new Date(staged.completedAt)
         );
-      } catch {
+      } catch (error) {
         // Left unmarked. The publication stands.
+        logFailure(
+          options.logger,
+          { event: "evidence_recovery_marks_failed", runId: run.runId },
+          error
+        );
       }
     }
   }
@@ -233,5 +263,5 @@ export async function recoverAbandonedEvidenceRuns(
   // between the read and the write is not counted here.
   const released =
     releasable.length === 0 ? 0 : await evidence.releaseAbandoned(releasable);
-  return { released, republished };
+  return { released, republished, republishFailed };
 }

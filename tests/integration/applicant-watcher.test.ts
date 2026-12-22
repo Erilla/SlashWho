@@ -367,6 +367,13 @@ it("does not admit against points already reserved by queued evidence", async ()
     admitted: 0,
     suppressed: 0,
     deferred: 0,
+    deferredReasons: {
+      identity_unavailable: 0,
+      reservation_refused: 0,
+      raiderio_failed: 0,
+      queue_failed: 0,
+      error: 0
+    },
     pointsBlocked: true,
     stopReason: "points"
   });
@@ -509,6 +516,13 @@ it("names the queue depth when a full queue ends the drain (#873)", async () => 
     admitted: 0,
     suppressed: 0,
     deferred: 0,
+    deferredReasons: {
+      identity_unavailable: 0,
+      reservation_refused: 0,
+      raiderio_failed: 0,
+      queue_failed: 0,
+      error: 0
+    },
     pointsBlocked: false,
     stopReason: "queue_depth"
   });

@@ -989,3 +989,22 @@ ORDER BY runs DESC;
 from this file and runs them verbatim against a seeded database. A column
 renamed out from under them fails the integration suite rather than leaving a
 document that silently stopped being true.
+
+## Swallowed best-effort failures (#872)
+
+Some steps of a run may fail without failing the run, at the price of a
+repeated search or read later. The `evidence_job` log line counts them in
+`bestEffortFailures`, one count per closed stage, with their sum in
+`bestEffortFailureTotal`. They are on the log line only, not the cost row.
+
+- A zero means no failure was recorded. It includes a stage the attempt never
+  reached, so it does not say the stage ran and succeeded.
+- Counts are per attempt. A cancelled attempt adds nothing after its abort.
+- `empty_searches_read` and `empty_searches_write` can cost repeated Warcraft
+  Logs searches, and so points; `tier_reads` and `tier_marks` cost repeated
+  Raider.IO requests.
+
+In recovery, `republishFailed` on `evidence_resume_sweep` counts staged
+collections whose publish failed. Each also logs `evidence_republish_failed`
+with the run's id and the error's class and code. A run that had already
+settled is not counted: nothing was lost.
