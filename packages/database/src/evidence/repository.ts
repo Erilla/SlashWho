@@ -1,6 +1,7 @@
 import type { CharacterKey } from "@slashwho/domain";
 import type { Pool, PoolClient } from "pg";
 import { createRosterProfileResolutionRepository } from "../roster-profile-resolutions";
+import { chargeCallerBucket } from "../caller-bucket";
 import { runCorrelationId } from "../correlation-id";
 import { lockCharacterEvidence } from "../locks";
 import {
@@ -545,7 +546,8 @@ export function createEvidenceRepositories(
         searchedSince,
         phasePlan,
         credentials,
-        correlationId
+        correlationId,
+        charge
       }) {
         if (
           Number.isNaN(at.valueOf()) ||
@@ -601,6 +603,19 @@ export function createEvidenceRepositories(
           );
           if (completed.rowCount === 0) {
             return { kind: "no_evidence" };
+          }
+          // Charged last, once a run is certain, and in the run's own
+          // transaction: a press that queues nothing costs nothing, and
+          // parallel presses cannot all pass the count (#852). The bucket's
+          // lock is always taken after the character's, never before.
+          if (charge) {
+            const decision = await chargeCallerBucket(client, charge, at);
+            if (!decision.allowed) {
+              if (!decision.retryAt) {
+                throw new Error("rate_limit_retry_missing");
+              }
+              return { kind: "rate_limited", retryAt: decision.retryAt };
+            }
           }
           const inserted = await client.query<EvidenceRunRow>(
             `INSERT INTO character_evidence_runs

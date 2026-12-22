@@ -1,4 +1,4 @@
-import type { RateLimitRepository } from "@slashwho/database";
+import type { CallerCharge, RateLimitRepository } from "@slashwho/database";
 
 import type { CallerIdentity } from "./auth";
 import type { ApplicationConfig } from "./config";
@@ -15,6 +15,11 @@ export type SearchReservationPolicy = Readonly<{
   at: Date;
 }>;
 
+/** Whole seconds until `retryAt`, rounded up so a retry is never early. */
+export function retryAfterSeconds(retryAt: Date, at: Date): number {
+  return Math.max(1, Math.ceil((retryAt.getTime() - at.getTime()) / 1_000));
+}
+
 export function createRateLimiter(options: {
   repository: RateLimitRepository;
   config: ApplicationConfig;
@@ -29,10 +34,7 @@ export function createRateLimiter(options: {
     return {
       allowed: reservation.allowed,
       retryAfterSeconds: reservation.retryAt
-        ? Math.max(
-            1,
-            Math.ceil((reservation.retryAt.getTime() - at.getTime()) / 1_000)
-          )
+        ? retryAfterSeconds(reservation.retryAt, at)
         : null
     };
   }
@@ -80,17 +82,26 @@ export function createRateLimiter(options: {
       return decision(reservation, at);
     },
 
-    async reserveTierSearch(
+    /**
+     * Whether the caller has a tier search left, without spending it (#852).
+     * The slot is the returned `charge`, taken only when the press creates its
+     * first run, in that run's transaction.
+     */
+    async checkTierSearch(
       caller: CallerIdentity
-    ): Promise<RateLimitDecision> {
+    ): Promise<RateLimitDecision & Readonly<{ charge: CallerCharge }>> {
       const at = now();
-      const reservation = await options.repository.reserve(
-        `tier-search:${caller.bucketHash}`,
-        options.config.TIER_SEARCHES_PER_HOUR,
-        new Date(at.getTime() + 60 * 60 * 1_000),
+      const charge = {
+        callerBucketHash: `tier-search:${caller.bucketHash}`,
+        limit: options.config.TIER_SEARCHES_PER_HOUR,
+        expiresAt: new Date(at.getTime() + 60 * 60 * 1_000)
+      };
+      const usage = await options.repository.check(
+        charge.callerBucketHash,
+        charge.limit,
         at
       );
-      return decision(reservation, at);
+      return { ...decision(usage, at), charge };
     },
 
     async reserveConnectionMutation(

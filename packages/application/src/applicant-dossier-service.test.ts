@@ -1972,6 +1972,9 @@ describe("applicant dossier service", () => {
         }
       },
       rateLimits: {
+        async check() {
+          return { allowed: true, retryAt: null };
+        },
         async reserve() {
           return { allowed: true, retryAt: null };
         },
@@ -5128,10 +5131,30 @@ describe("applicant dossier tier search across characters", () => {
     const { dossiers, repositories } = fixture({ snapshot: threeCharacters() });
     const reserveTierSearch = withTierSearchStore(repositories);
 
-    await dossiers.searchTier(root, eternalPalace, undefined, {
-      wclCredentials: { clientId: "visitor-id", clientSecret: "visitor-secret" }
-    });
+    const charge = {
+      callerBucketHash: "tier-search:hash",
+      limit: 6,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1_000)
+    };
+    await dossiers.searchTier(
+      root,
+      eternalPalace,
+      undefined,
+      {
+        wclCredentials: {
+          clientId: "visitor-id",
+          clientSecret: "visitor-secret"
+        }
+      },
+      charge
+    );
 
+    // One press, one slot (#852), whatever key its runs carry.
+    expect(
+      reserveTierSearch.mock.calls.map(
+        ([input]) => (input as { charge?: unknown }).charge
+      )
+    ).toEqual([charge, undefined, undefined]);
     const credentials = reserveTierSearch.mock.calls.map(
       ([input]) => (input as { credentials?: unknown }).credentials
     );

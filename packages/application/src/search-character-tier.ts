@@ -1,5 +1,6 @@
 import { evidenceRunPriority } from "@slashwho/database/evidence-priority";
 import type {
+  CallerCharge,
   CharacterEvidenceRun,
   DiscoveryQueue,
   EvidenceRunCredentials,
@@ -34,6 +35,8 @@ export type SearchCharacterTierResult =
     }>
   /** Nothing is stored yet, so an ordinary collection has to come first. */
   | Readonly<{ kind: "no_evidence" }>
+  /** The caller has no slot left for `charge`; nothing was reserved. */
+  | Readonly<{ kind: "rate_limited"; retryAt: Date }>
   /** A raid the catalogue has no window for, which has no nights to search. */
   | Readonly<{ kind: "unknown_tier" }>;
 
@@ -61,6 +64,13 @@ export async function searchCharacterTier(options: {
   >;
   /** The run's Warcraft Logs key; see `EvidenceRunCredentials`. */
   credentials?: EvidenceRunCredentials | undefined;
+  /** The caller's slot a new run costs; omit when it is already paid for. */
+  charge?: CallerCharge | undefined;
+  /**
+   * Called once the run exists, before it is enqueued: a queue failure throws,
+   * and the caller still has to know that `charge` was spent.
+   */
+  onReserved?: (() => void) | undefined;
   scope?: MeasurementScope;
 }): Promise<SearchCharacterTierResult> {
   if (tierSearchWindow(options.raidId, options.at) === null) {
@@ -82,10 +92,12 @@ export async function searchCharacterTier(options: {
     at: options.at,
     searchedSince: new Date(options.at.getTime() - TIER_SEARCH_SPACING_MS),
     phasePlan: fullEvidencePhasePlan(),
-    credentials: options.credentials
+    credentials: options.credentials,
+    charge: options.charge
   });
   switch (reservation.kind) {
     case "reserved": {
+      options.onReserved?.();
       const queueJobId = await options.queue.enqueueCharacterEvidence(
         reservation.run.id,
         {
@@ -140,5 +152,7 @@ export async function searchCharacterTier(options: {
       };
     case "no_evidence":
       return { kind: "no_evidence" };
+    case "rate_limited":
+      return { kind: "rate_limited", retryAt: reservation.retryAt };
   }
 }

@@ -357,6 +357,12 @@ function policyFixture(
       }
     },
     rateLimits: {
+      async check(bucket, limit, at = now) {
+        const live = (events.get(bucket) ?? []).filter((date) => date > at);
+        return live.length >= limit
+          ? { allowed: false, retryAt: live[0] ?? null }
+          : { allowed: true, retryAt: null };
+      },
       async reserve(bucket, limit, expiresAt, at = now) {
         return reserveRate(bucket, options.readLimit ?? limit, expiresAt, at);
       },
@@ -596,12 +602,59 @@ describe("search freshness policy", () => {
       mutation
     );
 
-    for (const scope of [read, tier, mutation]) {
+    for (const scope of [read, mutation]) {
       expect(scope.totals()).toMatchObject({
         dbCalls: 1,
         dbMaxCallName: "rateLimits.reserve"
       });
     }
+    // The tier allowance is read, and the press charged as a public read.
+    expect(tier.totals()).toMatchObject({ dbCalls: 2 });
+  });
+
+  it("admits a tier search for the price of a public read, not a slot", async () => {
+    // Break caught (#852): a press was charged before it was known to queue
+    // anything; with that charge gone, only the read bounds repeated presses.
+    const fixture = policyFixture({ readLimit: 2 });
+
+    const admitted = await fixture.service.authorizeTierSearch(
+      fixture.command.headers
+    );
+    expect(admitted).toEqual({
+      allowed: true,
+      charge: {
+        callerBucketHash: expect.stringMatching(/^tier-search:[a-f0-9]{64}$/),
+        limit: 6,
+        expiresAt: expect.any(Date)
+      }
+    });
+    await fixture.service.authorizeTierSearch(fixture.command.headers);
+    expect(
+      [...fixture.events.keys()].map((bucket) => bucket.split(":")[0])
+    ).toEqual(["read"]);
+
+    await expect(
+      fixture.service.authorizeTierSearch(fixture.command.headers)
+    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 60 });
+  });
+
+  it("refuses a caller with no tier search left without charging a read", async () => {
+    const fixture = policyFixture();
+    const admitted = await fixture.service.authorizeTierSearch(
+      fixture.command.headers
+    );
+    if (!admitted.allowed) throw new Error("not_admitted");
+    const { callerBucketHash, limit, expiresAt } = admitted.charge;
+    fixture.events.set(callerBucketHash, Array(limit).fill(expiresAt));
+    const reads = () =>
+      [...fixture.events.entries()].find(([b]) => b.startsWith("read:"))![1]
+        .length;
+    const before = reads();
+
+    await expect(
+      fixture.service.authorizeTierSearch(fixture.command.headers)
+    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 3600 });
+    expect(reads()).toBe(before);
   });
 
   it("exhausts the caller's mutation allowance without spending read or search allowance", async () => {

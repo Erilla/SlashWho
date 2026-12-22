@@ -8,6 +8,7 @@ import {
 } from "@slashwho/contracts";
 import { z } from "zod";
 import type {
+  CallerCharge,
   GroupRead,
   DiscoveryQueue,
   Repositories,
@@ -89,6 +90,11 @@ export type PublicReadAuthorizationResult =
     }
   | { allowed: false; retryAfterSeconds: number };
 
+/** An admitted press carries the slot its first run will cost (#852). */
+export type TierSearchAuthorizationResult =
+  | { allowed: true; charge: CallerCharge }
+  | Extract<PublicReadAuthorizationResult, { allowed: false }>;
+
 const searchJobResultSchema = z
   .object({
     kind: z.literal("job"),
@@ -113,11 +119,15 @@ export interface SearchService {
   /**
    * The per-caller limit on "search this tier" presses, identified the same
    * way a public read is: a hashed bucket, never the raw address.
+   *
+   * It refuses a caller with no slot left but spends none: the press is
+   * charged the returned slot only when it creates a run. Every admitted press
+   * costs one public read instead, which bounds presses that queue nothing.
    */
   authorizeTierSearch(
     headers: Pick<Headers, "get">,
     scope?: MeasurementScope
-  ): Promise<PublicReadAuthorizationResult>;
+  ): Promise<TierSearchAuthorizationResult>;
   /** Shared caller allowance for excluding, including and removing connections. */
   authorizeConnectionMutation(
     headers: Pick<Headers, "get">,
@@ -540,9 +550,13 @@ export function createSearchService(options: {
         }
         throw error;
       }
-      const decision = await admissionLimiter(scope).reserveTierSearch(caller);
+      const limiter = admissionLimiter(scope);
+      const { charge, ...tier } = await limiter.checkTierSearch(caller);
+      const decision = tier.allowed
+        ? await limiter.reservePublicRead(caller)
+        : tier;
       return decision.allowed
-        ? { allowed: true }
+        ? { allowed: true, charge }
         : {
             allowed: false,
             retryAfterSeconds: decision.retryAfterSeconds ?? 1

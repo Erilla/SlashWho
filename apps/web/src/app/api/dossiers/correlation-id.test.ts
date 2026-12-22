@@ -106,6 +106,9 @@ const repositories = {
     }
   },
   rateLimits: {
+    async check() {
+      return { allowed: true, retryAt: null };
+    },
     async reserve() {
       return { allowed: true, retryAt: null };
     },
