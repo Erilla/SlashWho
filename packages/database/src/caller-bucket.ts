@@ -50,7 +50,7 @@ export async function readCallerBucket(
  * (`bucket:<hash>`, seed 0), so a create and a refresh charging the same
  * bucket cannot both read 59 of 60 and insert.
  *
- * `reserve_read_slot` (migration 0082) repeats these steps for public reads.
+ * `reserve_read_slot` (migration 0083) repeats these steps for public reads.
  * Change the lock key, the count or the insert in both, or the two stop
  * sharing one limit.
  */
@@ -77,8 +77,11 @@ export async function chargeCallerBucket(
 /**
  * `chargeCallerBucket` as one statement, for a charge that stands alone: the
  * database function takes the lock, counts and inserts, so no client is held
- * between round trips (#790). It must not run inside a wider transaction,
- * which would hold the bucket's lock until that ended.
+ * between round trips (#790), and commits without waiting for the disk.
+ *
+ * It must not run inside a wider transaction. That would hold the bucket's
+ * lock until the transaction ended, and make its whole commit asynchronous, so
+ * a database crash could lose the caller's other writes too.
  */
 export async function reserveReadSlot(
   pool: Pool,

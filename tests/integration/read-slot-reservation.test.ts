@@ -1,10 +1,13 @@
-import { type Pool, type PoolClient } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { chargeCallerBucket } from "../../packages/database/src/caller-bucket";
 import { withTransaction } from "../../packages/database/src/sql";
 import { eventually, startRepositoryDatabase } from "./repository-fixtures";
-import type { TestRepositories } from "./test-repositories";
+import {
+  createTestRepositories,
+  type TestRepositories
+} from "./test-repositories";
 
 /**
  * A public read's slot is taken by one database function (#790). The search,
@@ -178,5 +181,73 @@ describe("reserving a public read's slot", () => {
       "rate_limit_expiry_out_of_range"
     );
     expect(statements).toEqual([]);
+  });
+
+  /**
+   * The suites' database commits asynchronously everywhere, for speed, so
+   * these run on one connection with the setting on, as a deployed one has it.
+   */
+  describe("committing without waiting for the disk", () => {
+    let durable: Pool;
+
+    beforeAll(() => {
+      durable = new Pool({
+        connectionString: (pool.options as { connectionString: string })
+          .connectionString,
+        max: 1,
+        options: "-c synchronous_commit=on"
+      });
+    });
+    afterAll(async () => {
+      await durable.end();
+    });
+
+    const setting = async (client: Pick<PoolClient, "query">) =>
+      (
+        await client.query<{ synchronous_commit: string }>(
+          "SHOW synchronous_commit"
+        )
+      ).rows[0]!.synchronous_commit;
+
+    it("turns the setting off for the calling transaction, up to its commit", async () => {
+      // Break caught: a SET clause on the function is undone when it returns,
+      // so the commit that follows would still wait.
+      const client = await durable.connect();
+      try {
+        await client.query("BEGIN");
+        expect(await setting(client)).toBe("on");
+        await client.query("SELECT * FROM reserve_read_slot($1, $2, $3, $4)", [
+          bucket,
+          limit,
+          expiresAt,
+          at
+        ]);
+        expect(await setting(client)).toBe("off");
+        await client.query("COMMIT");
+        expect(await setting(client)).toBe("on");
+      } finally {
+        client.release();
+      }
+    });
+
+    it("commits a slot before its WAL is flushed, and hands the client back unchanged", async () => {
+      // Break caught: a session-wide setting would leave the pooled client
+      // committing everything after it asynchronously.
+      const { rateLimits } = createTestRepositories(durable);
+      let unflushed = 0;
+      for (let index = 0; index < 20; index++) {
+        await rateLimits.reserveRead(bucket, 20, expiresAt, at);
+        const wal = await durable.query<{ behind: boolean }>(
+          "SELECT pg_current_wal_flush_lsn() < pg_current_wal_insert_lsn() AS behind"
+        );
+        if (wal.rows[0]!.behind) unflushed++;
+        expect(await setting(durable)).toBe("on");
+      }
+
+      // Waiting commits leave none. The WAL writer runs on its own timer, so it
+      // may catch up with some of these.
+      expect(unflushed).toBeGreaterThan(0);
+      expect(await rateLimits.countActive(bucket, at)).toBe(20);
+    });
   });
 });
