@@ -326,18 +326,32 @@ test("scrubs through dossier sections while dragging the desktop timeline", asyn
   ).toBeVisible();
   expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
 
-  const newPagePromise = page.context().waitForEvent("page", { timeout: 3000 });
+  // Poll the browser's own list of tabs rather than wait for Playwright's
+  // "page" event or use toHaveURL. When the section's document commits while
+  // Playwright is still attaching to the new tab, Playwright never sees that
+  // commit. It then never emits "page", however long the timeout, and every
+  // auto-waiting assertion on the tab waits forever for the navigation "to
+  // finish". The production build serves the page quickly enough to hit that
+  // race now and then.
+  const browserSession = await page.context().browser()!.newBrowserCDPSession();
+  const listTabs = async () =>
+    (await browserSession.send("Target.getTargets")).targetInfos.filter(
+      ({ type }) => type === "page"
+    );
+  const tabsBefore = new Set(
+    (await listTabs()).map(({ targetId }) => targetId)
+  );
+  const findNewTab = async () =>
+    (await listTabs()).find(({ targetId }) => !tabsBefore.has(targetId));
   await first.click({ modifiers: ["Control"] });
-  const newPage = await newPagePromise;
-  // Poll the tab's URL rather than use toHaveURL. When the section's document
-  // commits before Playwright attaches to the new tab, Playwright never sees
-  // that commit and every auto-waiting assertion on the tab waits forever for
-  // the navigation "to finish". The production build serves the page quickly
-  // enough to win that race most of the time.
   await expect
-    .poll(() => newPage.url())
+    .poll(async () => (await findNewTab())?.url, { timeout: 15_000 })
     .toMatch(/\/demo#dossier-characters-heading$/);
-  await newPage.close();
+  const newTab = await findNewTab();
+  await browserSession.send("Target.closeTarget", {
+    targetId: newTab!.targetId
+  });
+  await browserSession.detach();
 
   await first.click();
   await expect(page).toHaveURL(/#dossier-characters-heading$/);
