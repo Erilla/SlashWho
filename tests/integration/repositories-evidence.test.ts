@@ -4092,7 +4092,11 @@ describe("PostgreSQL repositories: character evidence", () => {
         }
       );
 
-      expect(recovered).toEqual({ released: 0, republished: 1 });
+      expect(recovered).toEqual({
+        released: 0,
+        republished: 1,
+        republishFailed: 0
+      });
       const run = await repositories.evidence.find(runId);
       expect(run).toMatchObject({ status: "complete", errorCode: null });
       // The evidence is readable, which is the point: the character is not
@@ -4155,7 +4159,11 @@ describe("PostgreSQL repositories: character evidence", () => {
         }
       );
 
-      expect(recovered).toEqual({ released: 0, republished: 1 });
+      expect(recovered).toEqual({
+        released: 0,
+        republished: 1,
+        republishFailed: 0
+      });
       await expect(
         repositories.evidence.terminalTiers(rootKey)
       ).resolves.toEqual([]);
@@ -4184,7 +4192,11 @@ describe("PostgreSQL repositories: character evidence", () => {
         }
       );
 
-      expect(recovered).toEqual({ released: 1, republished: 0 });
+      expect(recovered).toEqual({
+        released: 1,
+        republished: 0,
+        republishFailed: 0
+      });
       await expect(repositories.evidence.find(runId)).resolves.toMatchObject({
         status: "failed",
         errorCode: "abandoned"
