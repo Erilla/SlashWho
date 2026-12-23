@@ -50,6 +50,13 @@ export type WarcraftLogsLimitation = Readonly<{
   code: WarcraftLogsLimitationCode;
   retryAfterMs?: number;
   failureCode?: WarcraftLogsFailureCode;
+  /**
+   * Set false when asking again would only meet the same answer, though the
+   * code usually earns a retry: a report that is gone, or one in a zone
+   * Warcraft Logs ranks nobody in (#850). Such a limitation never schedules a
+   * run of its own. Absent, the code decides.
+   */
+  retryable?: false;
 }>;
 
 /**

@@ -158,7 +158,8 @@ export function limitationAffects(
 
 /**
  * Whether collection clears a shortfall on its own. For Warcraft Logs this is
- * `retryDelayMsFor`'s classification, which a test holds it to; the rest are
+ * `retryDelayMsFor`'s classification, which a test holds it to, and a caller
+ * that knows a run scheduled no retry says so itself; the rest are
  * decided by what would have to change: an upstream profile, a code fix, or a
  * reviewed content window, none of which waiting brings about.
  */

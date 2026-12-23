@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   drivingParseLimitation,
+  limitationRetryDelayMs,
   retryDelayMsFor
 } from "./limitation-retry-policy";
 
@@ -142,5 +143,31 @@ describe("drivingParseLimitation", () => {
 
   it("has nothing to drive when the run raised nothing", () => {
     expect(drivingParseLimitation([], delays)).toBeUndefined();
+  });
+});
+
+describe("limitationRetryDelayMs", () => {
+  it("gives one marked not retryable no delay, even with an upstream hint", () => {
+    const gone = {
+      code: "parse_unavailable",
+      retryAfterMs: 1_000,
+      retryable: false
+    } as const;
+    expect(limitationRetryDelayMs(gone, delays)).toBeNull();
+    // The same rule chooses the driver, so the two cannot disagree.
+    const throttled = { code: "parse_rate_limited" } as const;
+    expect(drivingParseLimitation([gone, throttled], delays)).toBe(throttled);
+  });
+
+  it("prefers an upstream hint to the code's default", () => {
+    expect(
+      limitationRetryDelayMs(
+        { code: "parse_unavailable", retryAfterMs: 1_000 },
+        delays
+      )
+    ).toBe(1_000);
+    expect(limitationRetryDelayMs({ code: "parse_unavailable" }, delays)).toBe(
+      delays.transientRetryMs
+    );
   });
 });

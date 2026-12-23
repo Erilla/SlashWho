@@ -9291,3 +9291,137 @@ describe("counting swallowed best-effort failures (#872)", () => {
     expectBestEffort(logged, {});
   });
 });
+
+describe("a report that can never be read (#850)", () => {
+  // The real client over a local fake, so what the gateway marks and what the
+  // policy reads are tested as one. A whole scan that finishes, so the parse
+  // side alone decides whether the run asks to be collected again.
+  const at = "2026-09-13T12:01:00.000Z";
+  const refusal = (message: string) => async () =>
+    Response.json({ errors: [{ message }] });
+  const missing = refusal("This report does not exist.");
+  const unrankedZone = refusal("Unable to load rankings data for this zone.");
+  const throttle = async () => new Response("", { status: 429 });
+  const hang = () => new Promise<Response>(() => undefined);
+  const actors = [
+    { id: 7, name: "Rinn", server: "Silvermoon", type: "Player" }
+  ];
+
+  async function collect(
+    answers: Readonly<Record<string, () => Promise<Response>>>
+  ) {
+    const codes = Object.keys(answers);
+    const asked: string[] = [];
+    const client = createWarcraftLogsClient({
+      clientId: "id",
+      clientSecret: "secret",
+      requestDeadlineMs: 50,
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/oauth/token")) {
+          return Response.json({ access_token: "t", expires_in: 3_600 });
+        }
+        const { query, variables } = JSON.parse(String(init?.body)) as {
+          query: string;
+          variables: Record<string, string>;
+        };
+        if (query.includes("ReportFightParses")) {
+          asked.push(variables.code!);
+          return answers[variables.code!]!();
+        }
+        if (query.includes("ReportActors")) {
+          return Response.json({
+            data: {
+              reportData: Object.fromEntries(
+                Object.entries(variables).map(([name, code]) => [
+                  name.replace("code", "report"),
+                  { code, masterData: { actors } }
+                ])
+              )
+            }
+          });
+        }
+        return Response.json({
+          data: {
+            characterData: {
+              character: {
+                server: { normalizedName: "Silvermoon" },
+                recentReports: {
+                  data: codes.map((code) => ({
+                    code,
+                    startTime: Date.parse("2024-10-01T20:00:00.000Z"),
+                    guild: null,
+                    zone: { id: 38, name: "Nerub-ar Palace", encounters: [] },
+                    fights: [
+                      {
+                        id: 1,
+                        encounterID: 2922,
+                        name: "Queen Ansurek",
+                        startTime: 0,
+                        endTime: 1_000,
+                        kill: true,
+                        difficulty: 5,
+                        friendlyPlayers: [7],
+                        gameZone: { id: 2657, name: "Nerub-ar Palace" }
+                      }
+                    ]
+                  })),
+                  has_more_pages: false
+                }
+              }
+            }
+          }
+        });
+      }
+    });
+    const evidence = store();
+    evidence.collectedTierZones = async () => [["38", at]];
+    await handlerFor({
+      evidence,
+      warcraftLogs: {
+        ...openGate,
+        getFirstKillReports: client.getFirstKillReports
+      },
+      now: () => new Date(at)
+    }).execute(run.id);
+    expect(asked.sort()).toEqual(codes.sort());
+    const published = evidence.published[0]!.result;
+    expect(published).toMatchObject({ state: "partial", limitationCode: null });
+    expect(published.kills).toHaveLength(codes.length);
+    expect(published.parsedFightUrls).toEqual([]);
+    // The tier must not settle on a report nobody read.
+    expect(evidence.marked).not.toContainEqual({
+      raidId: "2657",
+      domain: "parses"
+    });
+    return published;
+  }
+
+  it.each([
+    ["missing", missing],
+    ["in a zone nobody is ranked in", unrankedZone]
+  ])("schedules no run for a report that is %s", async (_name, answer) => {
+    // Break caught: `parse_unavailable` retries in 15 minutes and the resume
+    // sweep has no attempt limit, so a report the scan kept finding kept the
+    // character collecting without end.
+    const published = await collect({ gone: answer });
+
+    expect(published).not.toHaveProperty("retryAfterAt");
+    expect(published.parseLimitationCode).toBe("parse_unavailable");
+  });
+
+  it.each([
+    ["a rate limit", throttle, "a", "b"],
+    ["a rate limit first", throttle, "b", "a"],
+    ["a timeout", hang, "a", "b"],
+    ["a timeout first", hang, "b", "a"]
+  ])(
+    "still retries a missing report beside %s",
+    async (_name, answer, gone, failed) => {
+      const published = await collect({ [gone]: missing, [failed]: answer });
+
+      expect(published.retryAfterAt).toEqual(
+        new Date("2026-09-13T12:16:00.000Z")
+      );
+    }
+  );
+});

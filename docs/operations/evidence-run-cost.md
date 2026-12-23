@@ -391,7 +391,9 @@ report would throw away the answers paid for beside it.
   `RankingCharacterIdentities`.
 - **One report's failure is its own.** A private or missing report, one in a
   zone Warcraft Logs ranks nobody in, or one the decoder cannot read leaves
-  only its own fights unread.
+  only its own fights unread. A missing report or an unranked zone reads as
+  `parse_unavailable` but schedules no retry, because asking again would meet
+  the same answer; anything retryable in the same run still does.
 - **Any other failure stops new requests.** A throttle, a timeout, an outage or
   a refused token does this. The requests already sent are waited for and their
   answers kept, so such a run can send up to three more than it used to, and a

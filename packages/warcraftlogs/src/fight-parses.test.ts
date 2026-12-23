@@ -150,6 +150,8 @@ async function read(
   options: Readonly<{
     reports: number;
     answers?: Readonly<Record<string, Answer>>;
+    /** Reports whose kill already has a stored percentile. */
+    stored?: Readonly<Record<string, number>>;
     parseRequestCap?: number;
     zones?: number;
     signal?: AbortSignal;
@@ -219,7 +221,19 @@ async function read(
     // A parse-only run: every kill is already stored and nothing is scanned.
     requestCap: 0,
     parseRequestCap: options.parseRequestCap ?? 24,
-    storedKills: codes(options.reports).map(kill),
+    storedKills: codes(options.reports).map((reportCode) => {
+      const percentile = options.stored?.[reportCode];
+      const item = kill(reportCode);
+      return percentile === undefined
+        ? item
+        : {
+            ...item,
+            performance: {
+              ...item.performance,
+              damage: { state: "available" as const, percentile }
+            }
+          };
+    }),
     plan: planFor(
       Array.from({ length: options.zones ?? 0 }, (_, index) => zone(index + 1))
     ),
@@ -284,18 +298,30 @@ describe("fight parses read several reports at once (#850)", () => {
     ["in a zone nobody is ranked in", unrankedZone, "parse_unavailable"],
     ["unreadable", drifted, "parse_schema_drift"]
   ])("troubles only a report that is %s", async (_name, answer, limitation) => {
-    const run = await read({ reports: 9, answers: { [code(1)]: answer } });
+    const run = await read({
+      reports: 9,
+      answers: { [code(1)]: answer },
+      stored: { [code(1)]: 61 }
+    });
     const { parsed, limitations, result } = await evidence(run);
 
     expect(run.sent).toEqual(codes(9));
-    expect(parsed).toEqual(codes(9).filter((item) => item !== code(1)));
+    // Every other report was parsed, and this one keeps what was stored.
+    expect(parsed).toEqual(codes(9));
     expect(limitations).toEqual([limitation]);
     expect(result.troubledRaidIds.parses).toEqual([raid(code(1))]);
-    // The kill stands with its parse unavailable, and is not marked as read.
+    // Neither its kill nor its percentile is touched, nor is it marked read.
     expect(result.kills).toHaveLength(9);
     expect(
       result.kills.find((item) => item.reportCode === code(1))?.performance
-    ).toEqual(kill(code(1)).performance);
+    ).toMatchObject({ damage: { state: "available", percentile: 61 } });
+    expect(
+      result.kills.filter(
+        (item) =>
+          item.performance.damage.state === "available" &&
+          item.performance.damage.percentile === 50
+      )
+    ).toHaveLength(8);
     expect(result.parsedFightUrls).not.toContain(fightUrl(code(1)));
   });
 

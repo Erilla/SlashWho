@@ -101,6 +101,19 @@ function concernsOneReport(limitation: WarcraftLogsLimitation): boolean {
   );
 }
 
+/**
+ * Whether asking for this report again would only fail again. Both read as
+ * `parse_unavailable`, whose retry has no attempt limit, so one such report
+ * could keep an otherwise finished character collecting. A private report
+ * needs no mark: its own code earns no retry.
+ */
+function neverReadable(limitation: WarcraftLogsLimitation): boolean {
+  return (
+    limitation.code === "not_found" ||
+    limitation.failureCode === "unranked_zone"
+  );
+}
+
 async function readGroup(
   run: CollectionRun,
   group: RankingScope
@@ -116,9 +129,12 @@ async function readGroup(
       .catch(unavailableOnTimeout(options.signal))
   );
   if (rankings.kind !== "success") {
+    const limitation = toParseLimitation(rankings);
     return {
       kind: "limited",
-      limitation: toParseLimitation(rankings),
+      limitation: neverReadable(rankings)
+        ? { ...limitation, retryable: false }
+        : limitation,
       answered: false,
       stops: !concernsOneReport(rankings)
     };
