@@ -1706,7 +1706,42 @@ export interface EvidenceRepository {
    * a long tail of stale rows. Returns the number of rows removed.
    */
   clearExpiredRunCosts(cutoff: Date): Promise<number>;
+  /**
+   * Deletes kill, wipe and tier-best copies that a newer publication of the
+   * same character fully replaces, from runs superseded before
+   * `supersededBefore`. Run rows stay, and no loader's answer changes (#898).
+   */
+  pruneSupersededEvidence: SupersededEvidencePrune;
 }
+
+/** One bounded pass of the superseded evidence prune (#898). Never throws. */
+export type SupersededEvidencePrune = (
+  options: Readonly<{
+    supersededBefore: Date;
+    /** Ends the pass once the server has written this much WAL since it began. */
+    walBudgetBytes: number;
+    timeBudgetMs: number;
+    /** Asked before each run, so a stopping worker finishes only the current one. */
+    shouldStop: () => boolean;
+  }>
+) => Promise<
+  Readonly<{
+    runs: number;
+    kills: number;
+    wipes: number;
+    tierBests: number;
+    walBytes: number;
+    stopReason:
+      | "complete"
+      | "wal_budget"
+      | "time_budget"
+      | "stopped"
+      | "locked"
+      | "failed";
+    /** What ended the pass, when `stopReason` is `failed`. */
+    error?: unknown;
+  }>
+>;
 
 /** One active evidence run, as recovery reads it. */
 export type ActiveEvidenceRunRow = Readonly<{

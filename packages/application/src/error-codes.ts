@@ -142,6 +142,8 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "invalid_evidence_parse_request_cap",
   "invalid_evidence_points_reserve",
   "invalid_evidence_priority",
+  "invalid_evidence_prune_enabled",
+  "invalid_evidence_prune_wal_budget",
   "invalid_evidence_request_cap",
   "invalid_evidence_resume_sweep_limit",
   "invalid_evidence_retry_cost_ceiling",

@@ -181,6 +181,13 @@ const allowlist = new Set([
   "removedFingerprintRequests",
   "removedCollectionStages",
   "removedRunCosts",
+  // evidence_prune: superseded runs pruned, the copies removed by table, and
+  // the write-ahead log seen meanwhile (#898). Counts only.
+  "prunedRuns",
+  "prunedKills",
+  "prunedWipes",
+  "prunedTierBests",
+  "walBytes",
   // Character groups recompute and write (#738).
   "groupsRecomputed",
   "cycleCompleted",
