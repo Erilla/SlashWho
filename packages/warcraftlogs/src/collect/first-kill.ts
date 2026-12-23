@@ -118,7 +118,7 @@ export async function collectFirstKillReports(
       : await searchTierIfRaided(run, options.tierSearch, rankedBackfill);
 
   const ledger = createParseLedger(options.onLimitation);
-  const tierBests = await collectTierBests(run, ledger);
+  const { tierBests, answeredTierZones } = await collectTierBests(run, ledger);
   const hydration = await hydrateFightParses(run, ledger);
   await applyCanonicalIdentities(run, ledger, hydration);
 
@@ -158,6 +158,7 @@ export async function collectFirstKillReports(
     kills: result.kills,
     wipes: result.wipes,
     tierBests,
+    answeredTierZones,
     parsedFightUrls: parse.parsedFightUrls,
     troubledRaidIds: parse.troubledRaidIds,
     ...(result.historyScanResumePage !== undefined
@@ -230,7 +231,11 @@ export async function collectFirstKillReports(
     sortedWipes.length ||
     rankedBackfill !== undefined ||
     scan.historyLimitReached ||
-    omittedInvalidTimestamp
+    omittedInvalidTimestamp ||
+    // A zone the plan recovered needs no kill of this run's own (#978). What
+    // it read is kept, and one that failed is a parse gap, not a failed scan.
+    answeredTierZones.length > 0 ||
+    (!scanLimitation && parse.parseLimitation !== undefined)
     ? evidenceResult({
         kills: sortedKills,
         wipes: sortedWipes,
@@ -244,10 +249,7 @@ export async function collectFirstKillReports(
           limitation: scanLimitation,
           ...resume
         })
-      : (scanLimitation ??
-        parse.parseLimitation ?? {
-          ...evidenceResult({ kills: [], wipes: [] })
-        });
+      : (scanLimitation ?? evidenceResult({ kills: [], wipes: [] }));
 }
 
 /**

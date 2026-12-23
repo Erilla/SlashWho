@@ -1,6 +1,7 @@
 import {
   lookupJournalEncounter,
   lookupRaidByName,
+  lookupRaidCurrentContentWindow,
   lookupRaidEncounterForEvidence,
   lookupRaidForEvidence,
   supportedRaidCatalogue,
@@ -170,6 +171,7 @@ export function createWarcraftLogsRankingsZones(
     ])
   );
   const byRaid = new Map<string, WarcraftLogsRankingsZone>();
+  const raidsByZone = new Map<number, string[]>();
   for (const raid of supportedRaidCatalogue()) {
     const zoneIds = new Set(
       raid.encounters.flatMap((encounter) => {
@@ -177,12 +179,19 @@ export function createWarcraftLogsRankingsZones(
         return placed ? [placed.zoneId] : [];
       })
     );
+    for (const zoneId of zoneIds)
+      raidsByZone.set(zoneId, [
+        ...(raidsByZone.get(zoneId) ?? []),
+        raid.raidId
+      ]);
     const zone = zoneIds.size === 1 ? zones.get([...zoneIds][0]!) : undefined;
     if (zone) byRaid.set(raid.raidId, zone);
   }
   return {
     forRaid: (raidId: string): WarcraftLogsRankingsZone | null =>
       byRaid.get(raidId) ?? null,
+    raidsIn: (zoneId: number): readonly string[] =>
+      raidsByZone.get(zoneId) ?? [],
     forEvidence: (
       evidence: RaidEvidenceIdentity
     ): WarcraftLogsRankingsZone | null => {
@@ -208,6 +217,24 @@ export const warcraftLogsRankingsZoneForRaid = rankingsZones.forRaid;
  * Warcraft Logs refuses rankings for an instance id (#975).
  */
 export const warcraftLogsRankingsZoneForEvidence = rankingsZones.forEvidence;
+
+/**
+ * Whether every catalogued raid a rankings zone holds had closed by `at`. A
+ * raid with no known window, or a zone holding no catalogued raid, is not.
+ */
+export function warcraftLogsRankingsZoneConcluded(
+  zoneId: number,
+  at: Date
+): boolean {
+  const raidIds = rankingsZones.raidsIn(zoneId);
+  return (
+    raidIds.length > 0 &&
+    raidIds.every((raidId) => {
+      const endsAt = lookupRaidCurrentContentWindow(raidId)?.endsAt;
+      return endsAt != null && Date.parse(endsAt) <= at.getTime();
+    })
+  );
+}
 
 /**
  * The key a kill's tier bests are stored and settled under: its rankings

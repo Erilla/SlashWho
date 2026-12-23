@@ -254,6 +254,18 @@ all three of the following hold:
    kill and tier best records when a percentile was observed, which is what
    should replace it with a measurement.
 
+`tier_bests` marks are kept by Warcraft Logs rankings zone, and have one
+exception to rule 2. A zone's answer covers all its bosses whichever kills the
+scan reached, so after a limited scan a zone is still marked when this run read
+it cleanly, or its stored bests are newer than its newest kill. Every raid the
+catalogue places in the zone must then have closed at least
+`EVIDENCE_KILL_SETTLE_DAYS` ago, whether or not a kill was seen in it (#978).
+
+An ordinary run also asks for finished zones that only stored kills lead to,
+because the scan stops above a finished raid and so never finds those kills
+again. They share the zone half of the parse budget and come after every zone
+the run found itself. A tier search does not ask for them.
+
 A terminal tier costs nothing: its zone is dropped before the tier-bests
 budget is measured, its kills are never grouped for hydration, and the report
 scan stops paging once it is below the oldest kill of any tier that is not yet

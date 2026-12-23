@@ -115,6 +115,8 @@ function mergeHistoricAliasResponse(
       ...historic,
       historyScanResumePage: undefined,
       historyScanResumeBoundaryReportCode: undefined,
+      // The current name's zones went unread, whatever a former name's did.
+      answeredTierZones: [],
       historyScanLimitReached:
         current.code === "history_limit" ? true : undefined,
       limitation: limitation ?? current
@@ -195,6 +197,7 @@ import {
   raiderIoRankingRequest,
   rankingRequestKey
 } from "./historic-world-rank";
+import { settledTierZonesFrom } from "./settled-tier-zones";
 import { createWarcraftLogsCollectionPlan } from "./warcraftlogs-collection-plan";
 import {
   countRankingsLimitation,
@@ -1513,11 +1516,12 @@ export function createApplicantEvidenceJobHandler(
         // and neither has the gateway response that raised them.
         const stageAndPublish = async (
           publication: EvidencePublication,
-          troubledRaidIds: StagedEvidenceCollection["troubledRaidIds"]
+          troubledRaidIds: StagedEvidenceCollection["troubledRaidIds"],
+          settledTierZones?: readonly string[]
         ) => {
           await evidence.stageCollection(
             run.id,
-            toStagedCollection(publication, troubledRaidIds)
+            toStagedCollection(publication, troubledRaidIds, settledTierZones)
           );
           await evidence.publish(run.id, publication);
         };
@@ -1960,7 +1964,13 @@ export function createApplicantEvidenceJobHandler(
                   terminalRaidIds,
                   ...(targeted && tierSearchRaidId
                     ? { parseJournalRaidId: tierSearchRaidId }
-                    : {})
+                    : {
+                        recovery: {
+                          storedKills: storedEvidence.kills,
+                          at: now(),
+                          settleMs: options.killSettleMs
+                        }
+                      })
                 }),
                 ...(targeted && tierSearchRaidId ? { targetedOnly: true } : {}),
                 ...(!targeted && historicAliases.length === 0 && killScanFloor
@@ -2674,6 +2684,19 @@ export function createApplicantEvidenceJobHandler(
             )
             .catch(() => failedAt("empty_searches_write"));
         }
+        // Judged on stored kills as well as this run's, so a zone the run asked
+        // for on a stored kill's account is settled by its answer (#978).
+        const settledTierZones = targeted
+          ? []
+          : settledTierZonesFrom({
+              at: now(),
+              settleMs: options.killSettleMs,
+              kills: [...storedEvidence.kills, ...allKills.values()],
+              scanLimited: response.limitation !== undefined,
+              answered: response.answeredTierZones ?? [],
+              troubled: response.troubledRaidIds.tierBests,
+              collectedTierZones
+            });
         await stageAndPublish(
           {
             state: incomplete ? "partial" : "complete",
@@ -2736,7 +2759,8 @@ export function createApplicantEvidenceJobHandler(
             parsedFightUrls: publishedParsedFightUrls,
             completedAt: now()
           },
-          targeted ? undefined : response.troubledRaidIds
+          targeted ? undefined : response.troubledRaidIds,
+          settledTierZones
         );
 
         // A targeted search settles nothing. It parsed only the kills it
@@ -2769,7 +2793,8 @@ export function createApplicantEvidenceJobHandler(
           kills: [...allKills.values()],
           scanSkipped: response.scanSkipped === true,
           scanLimitation: response.limitation?.code ?? null,
-          troubledRaidIds: response.troubledRaidIds
+          troubledRaidIds: response.troubledRaidIds,
+          settledTierZones
         });
         record.terminalTierCount = marks.length;
         if (marks.length > 0) {

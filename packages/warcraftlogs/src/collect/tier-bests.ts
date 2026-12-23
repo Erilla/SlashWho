@@ -13,13 +13,20 @@ import { unavailableOnTimeout, type CollectionRun } from "./context";
 export async function collectTierBests(
   run: CollectionRun,
   ledger: ParseLedger
-): Promise<readonly WarcraftLogsTierBestParse[]> {
+): Promise<
+  Readonly<{
+    tierBests: readonly WarcraftLogsTierBestParse[];
+    /** Zones asked for and answered, those that ranked nothing among them. */
+    answeredTierZones: readonly string[];
+  }>
+> {
   const { key, lookup, options } = run;
   const plan = options.plan.tierZones(
     [...run.kills.values()],
     options.parseRequestCap
   );
   const tierBests: WarcraftLogsTierBestParse[] = [];
+  const answeredTierZones: string[] = [];
   // Zones the loop stopped before reaching were read by nobody, so none of
   // them may settle on the strength of this run.
   const troubleFrom = (zones: readonly ZoneScope[]) => {
@@ -72,6 +79,7 @@ export async function collectTierBests(
       break;
     }
     tierBests.push(...decoded);
+    answeredTierZones.push(String(zone.zoneId));
   }
-  return tierBests;
+  return { tierBests, answeredTierZones };
 }

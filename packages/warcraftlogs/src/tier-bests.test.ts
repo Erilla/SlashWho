@@ -293,6 +293,64 @@ describe("best parses by rankings zone (#975)", () => {
     expect(second.result).not.toHaveProperty("parseLimitation");
   });
 
+  it("names the zones that answered, empty ones included (#978)", async () => {
+    const { result } = await read([abyss, voidspire, manaforge], {
+      53: () => rankings(),
+      46: () => refusedMetrics()
+    });
+    expect(result.answeredTierZones).toEqual(["53", "44"]);
+    expect(result.troubledRaidIds.tierBests).toEqual(["46"]);
+  });
+
+  // Break caught: a run that found no kill of its own answered with a bare
+  // limitation, dropping the best parses it had just read.
+  it("keeps what a recovered zone read when the run found no kills", async () => {
+    const zone = (zoneId: number, raidName: string) => ({
+      zoneId,
+      raidName,
+      latestKilledAt: "2025-10-01T00:00:00.000Z"
+    });
+    const plan = {
+      tierZones: () => ({
+        zones: [zone(44, "Manaforge Omega"), zone(46, "VS / DR / MQD")],
+        unreached: []
+      }),
+      parseGroups: () => ({
+        groups: [],
+        raidIds: new Map(),
+        fightUrls: new Map()
+      })
+    };
+    const some = await read([], { 46: () => refusedMetrics() }, { plan });
+    expect(some.result).toMatchObject({
+      kills: [],
+      tierBests: [{ raidId: "44" }],
+      answeredTierZones: ["44"],
+      parseLimitation: { code: "parse_unavailable" }
+    });
+    expect(some.result).not.toHaveProperty("limitation");
+    const none = await read(
+      [],
+      { 44: () => refusedMetrics(), 46: () => refusedMetrics() },
+      { plan }
+    );
+    expect(none.result).toMatchObject({
+      tierBests: [],
+      parseLimitation: { code: "parse_unavailable" }
+    });
+    // The history page itself is unreadable, so the scan is limited too.
+    const drifted = await read(
+      [{ ...abyss, killedAt: "not a date" }],
+      {},
+      { plan }
+    );
+    expect(drifted.result).toMatchObject({
+      kills: [],
+      tierBests: [{ raidId: "44" }, { raidId: "46" }],
+      limitation: { code: "schema_drift" }
+    });
+  });
+
   it("asks a concluded zone that ranked nothing only once", async () => {
     // No row is stored for it, so only its terminal mark can settle it.
     const first = await read([voidspire], { 46: () => rankings() });

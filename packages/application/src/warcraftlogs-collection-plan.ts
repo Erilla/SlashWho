@@ -5,12 +5,7 @@
  * a request is this service's policy, handed over as a
  * `WarcraftLogsCollectionPlan`.
  */
-import {
-  currentContentEligibility,
-  lookupRaidForEvidence,
-  raidOffersMythicRankings,
-  warcraftLogsRankingsZoneForEvidence
-} from "@slashwho/domain";
+import { lookupRaidForEvidence } from "@slashwho/domain";
 import type {
   WarcraftLogsCollectionPlan,
   WarcraftLogsFirstKillEvidence,
@@ -18,6 +13,21 @@ import type {
   WarcraftLogsParseGroupPlan,
   WarcraftLogsTierZone
 } from "@slashwho/warcraftlogs";
+
+import { askedRankingsZone, killParsesAreAsked } from "./asked-parses";
+import { finishedTierZones } from "./settled-tier-zones";
+import type { TerminalTierKill } from "./terminal-tiers";
+
+/**
+ * The character's stored kills, for planning finished zones the run will not
+ * otherwise ask for: the scan stops above a raid finished for kills, so the
+ * run never holds a kill that would lead there (#978).
+ */
+export type TierZoneRecovery = Readonly<{
+  storedKills: readonly TerminalTierKill[];
+  at: Date;
+  settleMs: number;
+}>;
 
 export type WarcraftLogsCollectionPlanOptions = Readonly<{
   /**
@@ -51,6 +61,7 @@ export type WarcraftLogsCollectionPlanOptions = Readonly<{
    * placed in their own raid.
    */
   parseJournalRaidId?: string;
+  recovery?: TierZoneRecovery;
 }>;
 
 /** The plan one `getFirstKillReports` call executes. */
@@ -74,6 +85,7 @@ export function tierZonePlan(
     parseRequestCap: number;
     collectedTierZones?: ReadonlyMap<string, string>;
     terminalRaidIds?: Readonly<{ tierBests: ReadonlySet<string> }>;
+    recovery?: TierZoneRecovery;
   }>
 ): Readonly<{
   zones: readonly WarcraftLogsTierZone[];
@@ -87,22 +99,10 @@ export function tierZonePlan(
   // Both checks judge each kill on its own, before it joins a zone: one zone
   // can rank several raids, and one raid out of its window says nothing about
   // another beside it.
+  const found = [...kills];
   const zones = new Map<number, WarcraftLogsTierZone>();
-  for (const kill of kills) {
-    if (currentContentEligibility(kill.killedAt, kill.raidName) === false) {
-      continue;
-    }
-    // A zone that cannot be placed as a raid from after Mythic difficulty
-    // existed can never answer a Mythic rankings request. Warcraft Logs
-    // refuses it with an error envelope, which carries no rankings array and
-    // so read as schema drift -- and a troubled raid never goes terminal, so
-    // the wasted request was re-paid on every run, forever (#351).
-    if (!raidOffersMythicRankings(kill)) continue;
-    // `kill.raidId` is the in-game instance, or the report's zone when the
-    // fight names none, so one raid arrives under two ids and Warcraft Logs
-    // ranks neither reliably (#975). A raid with no known rankings zone costs
-    // no request, and its best parse stays unavailable.
-    const zone = warcraftLogsRankingsZoneForEvidence(kill);
+  for (const kill of found) {
+    const zone = askedRankingsZone(kill);
     if (!zone) continue;
     const seen = zones.get(zone.zoneId);
     zones.set(
@@ -133,10 +133,32 @@ export function tierZonePlan(
   // buys no zones at all rather than starving the row that needs an exact
   // fight.
   const zoneRequestCap = Math.floor((options.parseRequestCap - 1) / 2);
-  const orderedZones = [...zones.values()].sort(
-    (a, b) =>
-      b.latestKilledAt.localeCompare(a.latestKilledAt) || a.zoneId - b.zoneId
-  );
+  const newestFirst = (a: WarcraftLogsTierZone, b: WarcraftLogsTierZone) =>
+    b.latestKilledAt.localeCompare(a.latestKilledAt) || a.zoneId - b.zoneId;
+  // Zones only stored kills lead to come after every zone the run found, so
+  // recovering an old raid never displaces a current one. Finished zones
+  // alone: one of those is marked once it answers and so is asked once, where
+  // an unfinished zone that ranked nothing would be asked on every run.
+  const recovered: WarcraftLogsTierZone[] = [];
+  if (options.recovery) {
+    const { storedKills, at, settleMs } = options.recovery;
+    for (const { asked } of finishedTierZones(
+      [...storedKills, ...found],
+      at,
+      settleMs
+    ).values()) {
+      if (!asked || zones.has(asked.zone.zoneId)) continue;
+      recovered.push({
+        zoneId: asked.zone.zoneId,
+        raidName: asked.zone.zoneName,
+        latestKilledAt: asked.latestKilledAt
+      });
+    }
+  }
+  const orderedZones = [
+    ...[...zones.values()].sort(newestFirst),
+    ...recovered.sort(newestFirst)
+  ];
   // A zone collected since its newest kill has nothing left to fetch, so it
   // is dropped before the budget is measured, not merely skipped inside it.
   // Without this the zone list is rebuilt whole on every run, a veteran
@@ -200,9 +222,7 @@ export function parseGroupPlan(
     // hydrating it spends a scarce, rate-limited request on nothing. An
     // unknown window is left alone: absent catalogue data must not silently
     // disable hydration.
-    if (currentContentEligibility(kill.killedAt, kill.raidName) === false) {
-      continue;
-    }
+    if (!killParsesAreAsked(kill)) continue;
     // A raid finished with is not hydrated again: its first-kill parses were
     // read cleanly once, and a concluded tier cannot produce a new one.
     if (options.terminalRaidIds?.parses.has(kill.raidId)) continue;

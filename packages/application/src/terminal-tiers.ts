@@ -55,6 +55,11 @@ export type TerminalTierInput = Readonly<{
     parses: readonly string[];
     tierBests: readonly string[];
   }>;
+  /**
+   * Rankings zones already found settled by `settledTierZonesFrom`. They are
+   * marked whatever the history scan did.
+   */
+  settledTierZones?: readonly string[];
 }>;
 
 /**
@@ -75,6 +80,8 @@ export type TerminalTierInput = Readonly<{
  *    raid re-queryable in *every* domain because it may be missing the kills
  *    that drive parse work too. A run that deliberately skips the scan may
  *    settle parse domains from its complete stored kill set, but never kills.
+ *    The one exception is a rankings zone in `settledTierZones`, whose answer
+ *    does not depend on which kills the scan reached (#978).
  *    This is what makes storing evidence indefinitely safe while collection is
  *    still imperfect: "is collection good enough yet" stops being a judgement
  *    call and becomes an invariant enforced per tier, per domain.
@@ -97,8 +104,10 @@ export function terminalTiersFrom(
   input: TerminalTierInput
 ): readonly TerminalTier[] {
   // A scan that did not finish may be missing reports from any tier, so
-  // nothing this run saw can be trusted complete.
-  if (input.scanLimitation !== null) return [];
+  // nothing this run saw can be trusted complete. A rankings zone's answer
+  // does not come from the scan, so those settled on their own stand.
+  const settledTierZones = new Set(input.settledTierZones);
+  if (input.scanLimitation !== null) return tierBestMarks(settledTierZones);
 
   const settledBefore = input.at.getTime() - input.settleMs;
   const troubledParses = new Set(input.troubledRaidIds.parses);
@@ -158,15 +167,17 @@ export function terminalTiersFrom(
     if (!input.scanSkipped) marks.push({ raidId, domain: "kills" });
     if (!troubledParses.has(raidId)) marks.push({ raidId, domain: "parses" });
   }
-  for (const [raidId, zone] of [...zones].sort(([a], [b]) =>
-    a.localeCompare(b)
-  )) {
+  for (const [zoneId, zone] of zones) {
     if (!zone.settled || !zone.concluded) continue;
-    if (!troubledTierBests.has(raidId)) {
-      marks.push({ raidId, domain: "tier_bests" });
-    }
+    if (!troubledTierBests.has(zoneId)) settledTierZones.add(zoneId);
   }
-  return marks;
+  return [...marks, ...tierBestMarks(settledTierZones)];
+}
+
+function tierBestMarks(zoneIds: Iterable<string>): readonly TerminalTier[] {
+  return [...zoneIds]
+    .sort((a, b) => a.localeCompare(b))
+    .map((raidId) => ({ raidId, domain: "tier_bests" }));
 }
 
 /**
