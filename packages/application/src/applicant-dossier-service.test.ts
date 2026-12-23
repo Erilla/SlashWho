@@ -1874,6 +1874,28 @@ describe("applicant dossier service", () => {
     expect(repositories.recentSearches?.listRecent).toHaveBeenCalledWith(10);
   });
 
+  it("lists recent searches in one database call however many are listed", async () => {
+    // Break caught: a group read per listed character made 12 database calls
+    // of one landing-page request (#971).
+    const { dossiers, repositories } = fixture();
+    const read = vi.spyOn(repositories.groupReads, "read");
+    vi.mocked(repositories.recentSearches!.listRecent).mockResolvedValue(
+      ["ryii", "ryun", "erilla"].map((name) => ({
+        key: { ...root, name },
+        displayName: name,
+        searchedAt: new Date("2026-09-26T12:00:00Z"),
+        inProgress: false
+      }))
+    );
+    const scope = createMeasurementScope();
+
+    await expect(dossiers.listRecentSearches(10, scope)).resolves.toHaveLength(
+      3
+    );
+    expect(scope.totals().dbCalls).toBe(1);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("threads the request scope through to search.create so start's own database work is measured", async () => {
     // Break caught: start and addConnectedCharacter do real database and
     // queue work through search.create, so discarding the scope here would
