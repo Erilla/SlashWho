@@ -234,11 +234,14 @@ export function blizzardLimitationCode(
 }
 
 function withRetryOf(
-  { recovery: _recovery, retryAt: _retryAt, ...rest }: DossierLimitation,
+  item: DossierLimitation,
   { recovery, retryAt }: DossierLimitation
 ): DossierLimitation {
+  const merged = { ...item };
+  delete merged.recovery;
+  delete merged.retryAt;
   return {
-    ...rest,
+    ...merged,
     ...(recovery === undefined ? {} : { recovery }),
     ...(retryAt === undefined ? {} : { retryAt })
   };
