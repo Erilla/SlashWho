@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 const queueFakes = vi.hoisted(() => {
   const workers: Array<{
     name: string;
+    options: { pollingIntervalSeconds?: number };
     handler: (jobs: Array<{ data: { runId: string } }>) => Promise<void>;
   }> = [];
   const db = {
@@ -15,8 +16,8 @@ const queueFakes = vi.hoisted(() => {
     send: vi.fn<(...args: unknown[]) => Promise<string>>(async () => "job-id"),
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
-    work: vi.fn(async (name, _options, handler) => {
-      workers.push({ name, handler });
+    work: vi.fn(async (name, options, handler) => {
+      workers.push({ name, options, handler });
     }),
     getDb: vi.fn(() => db),
     db,
@@ -684,6 +685,73 @@ describe("applicant sheet tick queue", () => {
   });
 });
 
+describe("polling intervals (#843)", () => {
+  it("polls only the queues nobody waits on slowly", async () => {
+    // Break caught: a slow poll copied onto discovery, admission or evidence
+    // collection would add seconds to every hop a reader waits on, and a fast
+    // one put back on the hourly and five-minute queues would return two
+    // fetches a second each for jobs their schedule already times.
+    queueFakes.workers.length = 0;
+    const queue = createDiscoveryQueue({ connectionString: "postgres://db/x" });
+    await queue.start();
+    await queue.work(async () => {});
+    await queue.workFingerprintAdmissions(async () => {});
+    await queue.workCharacterEvidence(async () => {});
+    await queue.workGroupRejoinNotices?.(async () => {});
+    await queue.scheduleApplicantSheetTick(async () => {});
+    await queue.scheduleEvidenceResume(async () => {});
+    await queue.scheduleMaintenanceCleanup(async () => {});
+
+    expect(
+      Object.fromEntries(
+        queueFakes.workers.map(({ name, options }) => [
+          name,
+          options.pollingIntervalSeconds
+        ])
+      )
+    ).toEqual({
+      "discover-character": 0.5,
+      "fingerprint-admission": 0.5,
+      "collect-character-evidence": 0.5,
+      "applicant-sheet-tick": 0.5,
+      "group-rejoin-notice": 5,
+      "evidence-resume": 20,
+      "maintenance-cleanup": 20
+    });
+  });
+});
+
+describe("pg-boss supervision and cron (#843)", () => {
+  function builtWith(options: { enqueueOnly?: boolean }) {
+    queueFakes.constructed.length = 0;
+    createDiscoveryQueue({ connectionString: "postgres://db/x", ...options });
+    return queueFakes.constructed[0];
+  }
+
+  it("leaves supervision and cron to the worker when only enqueueing", () => {
+    // Break caught: the web would go back to expiring jobs and firing cron
+    // beside the worker, which already does both.
+    expect(builtWith({ enqueueOnly: true })).toMatchObject({
+      supervise: false,
+      schedule: false
+    });
+  });
+
+  it("supervises and fires cron by default, checking inside the lookback", () => {
+    // Break caught: a worker that did neither would never expire a dead job
+    // or run a cleanup. pg-boss sends a cron tick only within 60 s of its
+    // time, and a lone instance's checks can skip one interval when its timer
+    // lands a hair early, so two intervals must fit inside that minute.
+    const options = builtWith({}) as {
+      supervise: boolean;
+      schedule: boolean;
+      cronMonitorIntervalSeconds: number;
+    };
+    expect(options).toMatchObject({ supervise: true, schedule: true });
+    expect(options.cronMonitorIntervalSeconds * 2).toBeLessThan(60);
+  });
+});
+
 describe("discovery queue pool size (#819)", () => {
   it("builds pg-boss with the budgeted pool max, not pg's default", async () => {
     // Break caught: dropping `max` falls back to pg's 10, which matches the
@@ -699,7 +767,10 @@ describe("discovery queue pool size (#819)", () => {
       {
         connectionString: "postgres://db",
         max: QUEUE_POOL_MAX,
-        application_name: "slashwho-worker"
+        application_name: "slashwho-worker",
+        supervise: true,
+        schedule: true,
+        cronMonitorIntervalSeconds: 20
       }
     ]);
   });

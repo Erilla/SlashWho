@@ -153,6 +153,13 @@ export type CreateDiscoveryQueueOptions = {
   connectionString: string;
   applicationName?: string | undefined;
   /**
+   * Set by a process that only sends jobs, such as the web (#843): its pg-boss
+   * then neither supervises nor fires cron, which the worker's does for every
+   * queue. Never set it on the worker, or nobody expires a dead job or runs a
+   * schedule.
+   */
+  enqueueOnly?: boolean | undefined;
+  /**
    * Told about each pg-boss `error` (#868): its pool losing an idle
    * connection, a failed poll or maintenance pass. pg-boss carries on and
    * retries on its next interval; this only reports. The queue listens
@@ -165,15 +172,41 @@ export type CreateDiscoveryQueueOptions = {
 };
 
 /**
+ * How often to look for a job only a schedule sends (#843). Nobody waits on
+ * the hourly cleanup or the five-minute resume sweep, so polling them twice a
+ * second only kept an idle database busy.
+ */
+const SCHEDULED_QUEUE_POLL_SECONDS = 20;
+
+/**
+ * How often the worker checks for due schedules (#843). pg-boss sends a tick
+ * only within 60 s of its time, and refuses a check that comes no more than
+ * one interval after the last, so a lone worker whose timer lands a hair early
+ * waits two. At pg-boss's default of 30 s that is just over the minute and can
+ * miss a tick; at 20 s it is 40 s.
+ */
+const CRON_MONITOR_INTERVAL_SECONDS = 20;
+
+/**
  * What the queue's pg-boss is built with. Its pool `max` is stated, not left
  * to pg's default, so the connection budget counts what actually runs.
  */
 export function discoveryQueueBossOptions(
   options: CreateDiscoveryQueueOptions
-): { connectionString: string; max: number; application_name?: string } {
+): {
+  connectionString: string;
+  max: number;
+  application_name?: string;
+  supervise: boolean;
+  schedule: boolean;
+  cronMonitorIntervalSeconds: number;
+} {
   return {
     connectionString: options.connectionString,
     max: QUEUE_POOL_MAX,
+    supervise: !options.enqueueOnly,
+    schedule: !options.enqueueOnly,
+    cronMonitorIntervalSeconds: CRON_MONITOR_INTERVAL_SECONDS,
     ...(options.applicationName
       ? { application_name: options.applicationName }
       : {})
@@ -692,7 +725,7 @@ export function createDiscoveryQueue(
       );
       await boss.work(
         maintenanceCleanupQueueName,
-        { pollingIntervalSeconds: 0.5 },
+        { pollingIntervalSeconds: SCHEDULED_QUEUE_POLL_SECONDS },
         async () => {
           const execution = handler();
           inFlight.add(execution);
@@ -729,7 +762,7 @@ export function createDiscoveryQueue(
       );
       await boss.work(
         evidenceResumeQueueName,
-        { pollingIntervalSeconds: 0.5 },
+        { pollingIntervalSeconds: SCHEDULED_QUEUE_POLL_SECONDS },
         async () => {
           const execution = handler();
           inFlight.add(execution);

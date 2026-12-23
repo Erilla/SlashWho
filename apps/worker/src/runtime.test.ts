@@ -1660,6 +1660,9 @@ describe("worker runtime", () => {
       connectionString: "postgres://db",
       applicationName: "slashwho-worker-queue"
     });
+    // Break caught: with the web only enqueueing (#843), a worker that did the
+    // same would leave nobody expiring dead jobs or firing cron.
+    expect(options.enqueueOnly).toBeUndefined();
     options.onError?.(Object.assign(new Error("x"), { code: "57P01" }));
     options.onWarning?.("clock_skew");
     expect(logger.warn.mock.calls).toEqual([

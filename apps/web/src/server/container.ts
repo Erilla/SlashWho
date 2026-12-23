@@ -114,7 +114,8 @@ export function webPoolConfig(connectionString: string): PoolConfig {
 
 /**
  * The web's pg-boss, named apart from its pool for `pg_stat_activity`, with
- * its `error` and `warning` events logged (#868).
+ * its `error` and `warning` events logged (#868). It only enqueues: the worker
+ * supervises the queues and fires their schedules (#843).
  */
 export function webQueueOptions(
   connectionString: string
@@ -122,6 +123,7 @@ export function webQueueOptions(
   return {
     connectionString,
     applicationName: DATABASE_APPLICATION_NAMES.webQueue,
+    enqueueOnly: true,
     ...discoveryQueueEventLoggers(
       webLogger,
       DATABASE_APPLICATION_NAMES.webQueue
