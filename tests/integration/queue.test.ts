@@ -1169,4 +1169,77 @@ describe("durable discovery queue", () => {
       ])
     ).resolves.toEqual([failed, cancelled, archived]);
   });
+
+  it("reads when a run deferred for the hourly allowance may start again (#853)", async () => {
+    // Pins the pg-boss contract the page's wait time rests on: the real
+    // refusal path sets the delay, and `start_after` is where it lands.
+    const repositories = createPostgresRepositories(applicationPool);
+    const run = async (name: string, limitation: string | null) => {
+      const result = await applicationPool.query<{ id: string }>(
+        `INSERT INTO character_evidence_runs
+           (region, realm_slug, normalized_name, mode, status, origin,
+            limitation_code)
+         VALUES ('eu', 'silvermoon', $1, 'full', 'queued', 'dossier_read', $2)
+         RETURNING id`,
+        [name, limitation]
+      );
+      return result.rows[0]!.id;
+    };
+    const queue = createDiscoveryQueue({ connectionString });
+    cleanup.push(() => queue.stop({ graceful: true, timeoutMs: 5_000 }));
+    await queue.start();
+    const deferred = await run("waitdeferred", null);
+    const jobId = await queue.enqueueCharacterEvidence(deferred);
+    await repositories.evidence.markEnqueued(deferred, jobId);
+    const collecting = await run("waitcollecting", null);
+    const untimed = await run("waituntimed", "points_budget_low");
+    const malformed = await run("waitmalformed", "points_budget_low");
+    await applicationPool.query(
+      "UPDATE character_evidence_runs SET queue_job_id = 'not-a-uuid' WHERE id = $1",
+      [malformed]
+    );
+    const ended = await run("waitended", "points_budget_low");
+    await applicationPool.query(
+      "UPDATE character_evidence_runs SET status = 'failed' WHERE id = $1",
+      [ended]
+    );
+
+    const before = Date.now();
+    await queue.workCharacterEvidence(async () => {
+      await repositories.evidence.recordLimitation(
+        deferred,
+        "points_budget_low"
+      );
+      throw Object.assign(new Error("evidence_points_budget_low"), {
+        retryable: true,
+        retryAfterMs: 1_200_000
+      });
+    });
+    const waits = () =>
+      repositories.evidenceWaits!.allowanceWaits([
+        deferred,
+        collecting,
+        untimed,
+        malformed,
+        ended
+      ]);
+    await eventually(async () =>
+      (await waits()).some((wait) => wait.retryAt !== null)
+    );
+
+    const found = new Map(
+      (await waits()).map((wait) => [wait.runId, wait.retryAt])
+    );
+    expect([...found.keys()].sort()).toEqual(
+      [deferred, untimed, malformed].sort()
+    );
+    expect(found.get(untimed)).toBeNull();
+    expect(found.get(malformed)).toBeNull();
+    const delay = found.get(deferred)!.getTime() - before;
+    expect(delay).toBeGreaterThan(1_190_000);
+    expect(delay).toBeLessThan(1_230_000);
+    await expect(
+      repositories.evidenceWaits!.allowanceWaits([])
+    ).resolves.toEqual([]);
+  });
 });

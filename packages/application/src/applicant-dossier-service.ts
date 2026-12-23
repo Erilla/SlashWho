@@ -25,6 +25,7 @@ import type {
   EvidenceRunCredentials,
   EvidenceRunPhase,
   EvidenceRunProgress,
+  EvidenceRunWait,
   GroupRead,
   RecentDossierSearch,
   Repositories,
@@ -371,9 +372,11 @@ export interface ApplicantDossierService {
  * collecting, however its status reads.
  */
 export function evidenceRunProgressView(
-  progress: EvidenceRunProgress
+  progress: EvidenceRunProgress,
+  wait?: EvidenceRunWait
 ): EvidenceRunProgressResponse["runs"][number] {
   return {
+    ...(wait ? { waitingUntil: wait.retryAt?.toISOString() ?? null } : {}),
     id: progress.id,
     key: progress.key,
     collectionProgress: collectionProgress(progress.phases),
@@ -1276,7 +1279,10 @@ async function assembleDossier(options: {
   research: ContractApplicantDossier["research"];
   /** The roster is unknown and only durable evidence for the submitted root is shown. */
   rootOnlyStoredEvidence?: boolean;
-  repositories: Pick<Repositories, "evidence" | "suppressions">;
+  repositories: Pick<
+    Repositories,
+    "evidence" | "evidenceWaits" | "suppressions"
+  >;
   queue: Pick<
     DiscoveryQueue,
     "enqueueCharacterEvidence" | "promoteCharacterEvidence"
@@ -1559,6 +1565,36 @@ async function assembleDossier(options: {
                   return [];
                 })
             );
+        const activeSearchRunIds = latestTierSearches.flatMap((search) =>
+          search.runId !== undefined && ACTIVE_RUN_STATUSES.has(search.status)
+            ? [search.runId]
+            : []
+        );
+        // Asked only while a search is in flight. A failure to read the waits
+        // leaves each search as its run describes it (#853).
+        const waits =
+          activeSearchRunIds.length === 0
+            ? []
+            : await stageExcluded(() =>
+                Promise.resolve()
+                  .then(
+                    () =>
+                      options.repositories.evidenceWaits?.allowanceWaits(
+                        activeSearchRunIds
+                      ) ?? []
+                  )
+                  .catch((error: unknown) => {
+                    logFailure(
+                      options.logger,
+                      {
+                        event: "tier_search_state_read_failed",
+                        stage: "allowance_waits"
+                      },
+                      error
+                    );
+                    return [];
+                  })
+              );
         const tierSearches: ReadonlyMap<string, DossierTierSearch> =
           options.storedOnly
             ? new Map<string, DossierTierSearch>()
@@ -1566,7 +1602,8 @@ async function assembleDossier(options: {
                 searchSubjects,
                 latestTierSearches,
                 searchedAt,
-                withEvidence
+                withEvidence,
+                waits
               );
         // A character past the display cap has no evidence row, so its tier
         // search is the only way the page learns that run is still going.
@@ -1575,12 +1612,7 @@ async function assembleDossier(options: {
           : [
               ...new Set([
                 ...evidence.flatMap((item) => item.activeRunIds),
-                ...latestTierSearches.flatMap((search) =>
-                  search.runId !== undefined &&
-                  ACTIVE_RUN_STATUSES.has(search.status)
-                    ? [search.runId]
-                    : []
-                )
+                ...activeSearchRunIds
               ])
             ];
         return { tierSearches, evidenceRunIds };
@@ -1657,6 +1689,7 @@ export function createApplicantDossierService(options: {
     Repositories,
     | "snapshots"
     | "evidence"
+    | "evidenceWaits"
     | "manualConnections"
     | "recentSearches"
     | "runs"
@@ -2160,12 +2193,34 @@ export function createApplicantDossierService(options: {
     },
     async readEvidenceRunProgress(ids, scope) {
       if (ids.length === 0) return [];
+      const repositories = scopedRepositories(scope);
       const progress =
-        (await scopedRepositories(scope).evidence.readRunProgress?.(
-          ids,
-          new Date()
-        )) ?? [];
-      return progress.map(evidenceRunProgressView);
+        (await repositories.evidence.readRunProgress?.(ids, new Date())) ?? [];
+      // A page asks this often, so the queue is read only for runs that are
+      // deferred. A failure to read it leaves the wait unsaid, never the
+      // progress (#853).
+      const deferred = progress.flatMap((run) =>
+        run.deferred && ACTIVE_RUN_STATUSES.has(run.status) ? [run.id] : []
+      );
+      const waits =
+        deferred.length === 0
+          ? []
+          : await Promise.resolve()
+              .then(
+                () => repositories.evidenceWaits?.allowanceWaits(deferred) ?? []
+              )
+              .catch((error: unknown) => {
+                logFailure(
+                  options.logger,
+                  { event: "evidence_wait_read_failed" },
+                  error
+                );
+                return [];
+              });
+      const waitOf = new Map(waits.map((wait) => [wait.runId, wait]));
+      return progress.map((run) =>
+        evidenceRunProgressView(run, waitOf.get(run.id))
+      );
     },
     async readStored(key, scope) {
       const repositories = scopedRepositories(scope);

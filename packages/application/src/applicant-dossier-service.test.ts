@@ -5238,6 +5238,101 @@ describe("applicant dossier tier search across characters", () => {
     });
   });
 
+  it("says a deferred tier search is waiting and when it may start (#853)", async () => {
+    const createdAt = new Date(Date.now() - 60_000);
+    const retryAt = new Date(Date.now() + 20 * 60_000);
+    const runId = "10000000-0000-4000-8000-000000000853";
+    const plain = await fixture().dossiers.read(root);
+    if (plain.kind !== "ready") throw new Error("dossier_not_ready");
+    const raidId = plain.dossier.raids[0]!.raidId;
+    const { dossiers, repositories } = fixture({
+      tierSearches: [{ key: root, raidId, status: "running", createdAt, runId }]
+    });
+    const allowanceWaits = vi.fn(
+      async (): Promise<{ runId: string; retryAt: Date | null }[]> => [
+        { runId, retryAt }
+      ]
+    );
+    Object.assign(repositories, { evidenceWaits: { allowanceWaits } });
+    const searchOf = async () => {
+      const result = await dossiers.read(root);
+      if (result.kind !== "ready") throw new Error("dossier_not_ready");
+      return result.dossier.raids.find((raid) => raid.raidId === raidId)
+        ?.tierSearch;
+    };
+
+    expect(await searchOf()).toMatchObject({
+      state: "queued",
+      characters: [
+        { state: "waiting", waitingUntil: retryAt.toISOString(), runId },
+        {}
+      ]
+    });
+    expect(allowanceWaits).toHaveBeenCalledWith([runId]);
+
+    allowanceWaits.mockResolvedValue([{ runId, retryAt: null }]);
+    const unknown = (await searchOf())!.characters[0]!;
+    expect(unknown.state).toBe("waiting");
+    expect(unknown).not.toHaveProperty("waitingUntil");
+
+    // The queue being unreadable costs the wait, never the dossier.
+    allowanceWaits.mockRejectedValue(new Error("queue_down"));
+    expect(await searchOf()).toMatchObject({ state: "running" });
+  });
+
+  it("does not ask the queue about waits with no search in flight", async () => {
+    const { dossiers, repositories } = fixture();
+    const allowanceWaits = vi.fn(async () => []);
+    Object.assign(repositories, { evidenceWaits: { allowanceWaits } });
+
+    await dossiers.read(root);
+
+    expect(allowanceWaits).not.toHaveBeenCalled();
+  });
+
+  it("tells a watching page which runs are waiting, and until when (#853)", async () => {
+    const ids = [1, 2, 3, 4].map(
+      (n) => `10000000-0000-4000-8000-00000000085${n}`
+    );
+    const run = (id: string, deferred: boolean) => ({
+      id,
+      status: "running" as const,
+      deferred,
+      key: root,
+      phases: []
+    });
+    const { dossiers, repositories } = fixture({
+      runProgress: [
+        run(ids[0]!, false),
+        run(ids[1]!, true),
+        run(ids[2]!, true),
+        // Finished with a limitation of its own, so it waits for nothing.
+        { ...run(ids[3]!, true), status: "partial" }
+      ]
+    });
+    const retryAt = new Date("2026-12-23T12:20:00.000Z");
+    const allowanceWaits = vi.fn(async () => [
+      { runId: ids[1]!, retryAt },
+      { runId: ids[2]!, retryAt: null }
+    ]);
+    Object.assign(repositories, { evidenceWaits: { allowanceWaits } });
+
+    const progress = await dossiers.readEvidenceRunProgress(ids);
+
+    expect(allowanceWaits).toHaveBeenCalledExactlyOnceWith([ids[1], ids[2]]);
+    expect(progress.map((item) => item.waitingUntil)).toEqual([
+      undefined,
+      retryAt.toISOString(),
+      null,
+      undefined
+    ]);
+
+    allowanceWaits.mockRejectedValue(new Error("queue_down"));
+    const degraded = await dossiers.readEvidenceRunProgress(ids);
+    expect(degraded).toHaveLength(4);
+    expect(degraded[1]).not.toHaveProperty("waitingUntil");
+  });
+
   it("marks a character with nothing collected as a search that cannot run", async () => {
     const createdAt = new Date(Date.now() - 60 * 60 * 1_000);
     const plain = await fixture().dossiers.read(root);

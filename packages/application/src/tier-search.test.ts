@@ -234,6 +234,73 @@ describe("tier search policy", () => {
       });
     });
 
+    it("says a deferred search is waiting, and until when only if that is known", () => {
+      // Break caught (#853): a run put off for the hourly allowance stays
+      // claimed, so its status alone read as "Searching" for up to an hour.
+      const runs = ["run-a", "run-b", "run-c"];
+      const names = ["first", "second", "third"];
+      const characters = names.map((name) => ({
+        key: { region: "eu" as const, realm: "silvermoon", name },
+        displayName: name
+      }));
+      const now = new Date("2026-12-23T12:00:00.000Z");
+      const states = tierSearchStates(
+        characters,
+        characters.map(({ key }, index) => ({
+          key,
+          raidId: "raid",
+          status: "running" as const,
+          createdAt: now,
+          runId: runs[index]!
+        })),
+        now,
+        undefined,
+        [
+          { runId: "run-a", retryAt: new Date("2026-12-23T12:20:00.000Z") },
+          { runId: "run-b", retryAt: null }
+        ]
+      );
+
+      expect(states.get("raid")).toMatchObject({ state: "running" });
+      const [first, second, third] = states.get("raid")!.characters;
+      expect(first).toMatchObject({
+        state: "waiting",
+        waitingUntil: "2026-12-23T12:20:00.000Z",
+        runId: "run-a"
+      });
+      expect(second).toMatchObject({ state: "waiting", runId: "run-b" });
+      expect(second).not.toHaveProperty("waitingUntil");
+      expect(third).toMatchObject({ state: "running", runId: "run-c" });
+    });
+
+    it("counts a tier whose only live search is waiting as queued", () => {
+      const key = { region: "eu" as const, realm: "silvermoon", name: "solo" };
+      const now = new Date("2026-12-23T12:00:00.000Z");
+      const search = { key, raidId: "raid", createdAt: now, runId: "run-a" };
+      const wait = [{ runId: "run-a", retryAt: null }];
+      const subjects = [{ key, displayName: "Solo" }];
+
+      expect(
+        tierSearchStates(
+          subjects,
+          [{ ...search, status: "running" }],
+          now,
+          undefined,
+          wait
+        ).get("raid")?.state
+      ).toBe("queued");
+      // A wait read just before the run ended says nothing about its end.
+      expect(
+        tierSearchStates(
+          subjects,
+          [{ ...search, status: "complete" }],
+          now,
+          undefined,
+          wait
+        ).get("raid")?.characters[0]
+      ).toEqual(expect.objectContaining({ state: "completed" }));
+    });
+
     it("never calls a tier searched while any character is still to search", () => {
       // Break caught (#449): the tier read "Searched" after one character's
       // search, though the others' gaps were never looked at.

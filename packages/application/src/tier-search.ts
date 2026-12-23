@@ -2,7 +2,11 @@ import type {
   DossierTierSearch,
   DossierTierSearchCharacter
 } from "@slashwho/contracts";
-import type { LatestTierSearch, StoredEvidenceTiers } from "@slashwho/database";
+import type {
+  EvidenceRunWait,
+  LatestTierSearch,
+  StoredEvidenceTiers
+} from "@slashwho/database";
 import {
   canonicalCharacterId,
   lookupRaidCurrentContentWindow,
@@ -128,14 +132,19 @@ function characterState(
  * search to add to (#494 review): a reservation always refuses it, so it is
  * never counted as remaining. `withEvidence` holds canonical character ids;
  * without it every character is taken to be searchable. A tier no character
- * has such a search for is absent, meaning it may be searched.
+ * has such a search for is absent, meaning it may be searched. `waits` names
+ * the searches put off until the hourly allowance resets, which their run's
+ * own status does not say (#853): a deferred run stays claimed, so it reads
+ * as running.
  */
 export function tierSearchStates(
   subjects: readonly TierSearchSubject[],
   latest: readonly LatestTierSearch[],
   now: Date,
-  withEvidence?: ReadonlySet<string>
+  withEvidence?: ReadonlySet<string>,
+  waits: readonly EvidenceRunWait[] = []
 ): ReadonlyMap<string, DossierTierSearch> {
+  const waitOf = new Map(waits.map((wait) => [wait.runId, wait]));
   const subjectOf = new Map<string, number>();
   subjects.forEach((subject, index) => {
     for (const key of [subject.key, ...(subject.aliases ?? [])]) {
@@ -172,14 +181,20 @@ export function tierSearchStates(
           search.createdAt.getTime() + TIER_SEARCH_SPACING_MS
         );
         const state = characterState(search.status, searchableAgainAt, now);
-        return state === "not_searched"
-          ? { ...base, state: idle }
-          : {
-              ...base,
-              state,
-              searchedAt: search.createdAt.toISOString(),
-              searchableAgainAt: searchableAgainAt.toISOString()
-            };
+        if (state === "not_searched") return { ...base, state: idle };
+        const inFlight = state === "running" || state === "queued";
+        const wait =
+          inFlight && search.runId ? waitOf.get(search.runId) : undefined;
+        return {
+          ...base,
+          state: wait ? "waiting" : state,
+          ...(wait?.retryAt
+            ? { waitingUntil: wait.retryAt.toISOString() }
+            : {}),
+          ...(inFlight && search.runId ? { runId: search.runId } : {}),
+          searchedAt: search.createdAt.toISOString(),
+          searchableAgainAt: searchableAgainAt.toISOString()
+        };
       }
     );
     const searched = characters.filter(
@@ -189,7 +204,10 @@ export function tierSearchStates(
     if (searched.length === 0) continue;
     const state = characters.some((character) => character.state === "running")
       ? "running"
-      : characters.some((character) => character.state === "queued")
+      : characters.some(
+            (character) =>
+              character.state === "queued" || character.state === "waiting"
+          )
         ? "queued"
         : characters.some((character) => character.state === "not_searched")
           ? "partly_searched"

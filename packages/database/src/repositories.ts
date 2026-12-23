@@ -2397,6 +2397,8 @@ export type CharacterGroupMerge = Readonly<{
 
 export interface Repositories {
   groupReads: GroupReadRepository;
+  /** Optional so test repositories need not carry it; waits then show no time. */
+  evidenceWaits?: import("./evidence-waits").EvidenceWaitRepository;
   fingerprintDeliveries?: import("./fingerprint-delivery").FingerprintDeliveryRepository;
   accountAuth: AccountAuthRepository;
   accountMail: AccountMailRepository;
