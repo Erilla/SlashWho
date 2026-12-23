@@ -820,7 +820,7 @@ describe("a stale dossier read (#540)", () => {
     staleReservation(repositories);
     settle(repositories);
     vi.mocked(repositories.evidence.collectedTierZones).mockResolvedValue([
-      ["42", "2024-09-01T00:00:00.000Z"]
+      ["38", "2024-09-01T00:00:00.000Z"]
     ]);
 
     await dossiers.read(root);
