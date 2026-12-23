@@ -1,5 +1,9 @@
 import type { TerminalTier } from "@slashwho/database";
-import { isNonRaidZone, raidTierConclusionForEvidence } from "@slashwho/domain";
+import {
+  isNonRaidZone,
+  raidTierConclusionForEvidence,
+  tierBestRaidId
+} from "@slashwho/domain";
 
 export type TerminalTierKill = Readonly<{
   raidId: string;
@@ -41,7 +45,8 @@ export type TerminalTierInput = Readonly<{
   /** The run's history-scan limitation, if it reported one. */
   scanLimitation: string | null;
   /**
-   * Raids this run attributed a limitation to, per collection domain. Both
+   * Raids this run attributed a limitation to, per collection domain:
+   * `parses` by the kills' `raidId`, `tierBests` by rankings zone. Both
    * sets are parse-domain: nothing in the history scan attributes trouble to a
    * raid, because a scan that goes wrong may be missing reports from any tier
    * and so reports itself through `scanLimitation` instead.
@@ -98,7 +103,11 @@ export function terminalTiersFrom(
   const settledBefore = input.at.getTime() - input.settleMs;
   const troubledParses = new Set(input.troubledRaidIds.parses);
   const troubledTierBests = new Set(input.troubledRaidIds.tierBests);
-  const raids = new Map<string, { concluded: boolean; settled: boolean }>();
+  type TierState = { concluded: boolean; settled: boolean };
+  const raids = new Map<string, TierState>();
+  // Tier bests are read a rankings zone at a time, and a zone can rank several
+  // raids, so they settle by zone: only once every raid seen in it has (#975).
+  const zones = new Map<string, TierState>();
   for (const kill of input.kills) {
     // Not raid evidence, so there is no tier here to settle. A Mythic dungeon
     // boss carries a raid boss's difficulty, so the scan stored these, and
@@ -122,11 +131,19 @@ export function terminalTiersFrom(
         },
         input.at
       ) === "concluded";
-    const seen = raids.get(kill.raidId);
-    raids.set(kill.raidId, {
-      concluded: seen ? seen.concluded && concluded : concluded,
-      settled: seen ? seen.settled && settled : settled
-    });
+    const zoneId = tierBestRaidId(kill);
+    // A stage written before zones were the key names the kill's own id.
+    if (troubledTierBests.has(kill.raidId)) troubledTierBests.add(zoneId);
+    for (const [states, id] of [
+      [raids, kill.raidId],
+      [zones, zoneId]
+    ] as const) {
+      const seen = states.get(id);
+      states.set(id, {
+        concluded: seen ? seen.concluded && concluded : concluded,
+        settled: seen ? seen.settled && settled : settled
+      });
+    }
   }
 
   const marks: TerminalTier[] = [];
@@ -140,6 +157,11 @@ export function terminalTiersFrom(
     // scan result from which it can conclude that the set is still complete.
     if (!input.scanSkipped) marks.push({ raidId, domain: "kills" });
     if (!troubledParses.has(raidId)) marks.push({ raidId, domain: "parses" });
+  }
+  for (const [raidId, zone] of [...zones].sort(([a], [b]) =>
+    a.localeCompare(b)
+  )) {
+    if (!zone.settled || !zone.concluded) continue;
     if (!troubledTierBests.has(raidId)) {
       marks.push({ raidId, domain: "tier_bests" });
     }

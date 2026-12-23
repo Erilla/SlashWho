@@ -1705,6 +1705,114 @@ describe("historic tier current-content windows", () => {
     ]);
   });
 
+  it("shows each raid of a shared rankings zone once, with its own bests", () => {
+    // Break caught (#975): one raid's kills are stored under its in-game
+    // instance and its report's zone, and one rankings answer covers several
+    // raids. Each boss must still land in its own raid, and each raid once.
+    const zone53 = { raidName: "The Venomous Abyss" };
+    const zone46 = { raidName: "VS / DR / MQD" };
+    const bestOf = (percentile: number) => ({
+      damage: { state: "available" as const, percentile },
+      healing: { state: "unavailable" as const },
+      bossDamage: { state: "unavailable" as const }
+    });
+    const killOf = (
+      raidId: string,
+      raidName: string,
+      bossName: string,
+      killedAt: string
+    ) =>
+      kill(root, {
+        raidId,
+        raidName,
+        bossId: bossName,
+        bossName,
+        killedAt,
+        reportUrl: `https://www.warcraftlogs.com/reports/r${raidId}#fight=1`
+      });
+    const abyss = "The Venomous Abyss";
+    const dossier = buildApplicantDossier({
+      root,
+      characters: [rootCharacter],
+      kills: [
+        killOf("53", abyss, "Sszorak", "2026-09-01T00:00:00.000Z"),
+        killOf("3004", abyss, "Sszorak", "2026-09-08T00:00:00.000Z"),
+        killOf(
+          "3004",
+          abyss,
+          "Nek'zali the Soulcoiler",
+          "2026-09-09T00:00:00.000Z"
+        ),
+        killOf(
+          "2987",
+          "The Tidebound Grotto",
+          "Nymrissa Wavecaller",
+          "2026-09-10T00:00:00.000Z"
+        ),
+        killOf(
+          "2912",
+          "The Voidspire",
+          "Imperator Averzian",
+          "2026-05-01T00:00:00.000Z"
+        ),
+        killOf(
+          "2939",
+          "The Dreamrift",
+          "Chimaerus, the Undreamt God",
+          "2026-05-02T00:00:00.000Z"
+        ),
+        killOf(
+          "2913",
+          "Isle of Quel'Danas",
+          "Belo'ren, Child of Al'ar",
+          "2026-05-03T00:00:00.000Z"
+        )
+      ],
+      tierBests: [
+        ["Sszorak", zone53, 51],
+        ["Nek'zali the Soulcoiler", zone53, 52],
+        ["Nymrissa Wavecaller", zone53, 53],
+        ["Imperator Averzian", zone46, 61],
+        ["Chimaerus, the Undreamt God", zone46, 62],
+        ["Belo'ren, Child of Al'ar", zone46, 63]
+      ].map(([bossName, zone, percentile]) =>
+        tierBest(root, {
+          ...(zone as { raidName: string }),
+          bossName: bossName as string,
+          performance: bestOf(percentile as number)
+        })
+      ),
+      limitations: []
+    });
+
+    const shown = Object.fromEntries(
+      dossier.raids.map((raid) => [
+        raid.raidName,
+        Object.fromEntries(
+          raid.bosses.flatMap((boss) =>
+            boss.state === "kill"
+              ? [[boss.bossName, boss.bestParses[0]?.damage]]
+              : []
+          )
+        )
+      ])
+    );
+    const best = (percentile: number) =>
+      expect.objectContaining({ state: "available", percentile });
+    expect(shown).toMatchObject({
+      "The Venomous Abyss": {
+        Sszorak: best(51),
+        "Nek'zali the Soulcoiler": best(52)
+      },
+      "The Tidebound Grotto": { "Nymrissa Wavecaller": best(53) },
+      "The Voidspire": { "Imperator Averzian": best(61) },
+      "The Dreamrift": { "Chimaerus the Undreamt God": best(62) },
+      "March on Quel'Danas": { "Belo'ren, Child of Al'ar": best(63) }
+    });
+    const names = dossier.raids.map((raid) => raid.raidName);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   it("keeps a displayed parse that beats the tier best read for it", () => {
     // Break caught: zone rankings are read per tier and per run, so one that is
     // stale or partial must never pull a shown value down.

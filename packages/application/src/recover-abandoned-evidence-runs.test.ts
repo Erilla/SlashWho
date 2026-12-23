@@ -478,7 +478,7 @@ describe("recoverAbandonedEvidenceRuns", () => {
       key,
       [
         { raidId: settledKill.raidId, domain: "kills" },
-        { raidId: settledKill.raidId, domain: "tier_bests" }
+        { raidId: "46", domain: "tier_bests" }
       ],
       new Date("2026-09-18T13:26:00.000Z")
     );

@@ -32,7 +32,7 @@ function harness(
   const terminalTiers = vi.fn().mockResolvedValue([
     { raidId: "42", domain: "kills" },
     { raidId: "42", domain: "parses" },
-    { raidId: "42", domain: "tier_bests" }
+    { raidId: "53", domain: "tier_bests" }
   ]);
   const storedEvidenceTiers = vi.fn().mockResolvedValue({
     kills: [
@@ -52,7 +52,7 @@ function harness(
     ]);
   const collectedTierZones = vi
     .fn()
-    .mockResolvedValue([["42", "2026-09-16T11:00:00.000Z"]]);
+    .mockResolvedValue([["53", "2026-09-16T11:00:00.000Z"]]);
   const listStatus = vi.fn().mockResolvedValue([]);
   return {
     reserve,
@@ -379,7 +379,7 @@ describe("refreshCharacter", () => {
       name: "a tier best collected before its newest kill remains",
       change: (h: ReturnType<typeof harness>) =>
         h.collectedTierZones.mockResolvedValue([
-          ["42", "2026-09-16T09:59:59.999Z"]
+          ["53", "2026-09-16T09:59:59.999Z"]
         ])
     }
   ])("queues a light collection when $name", async ({ change }) => {

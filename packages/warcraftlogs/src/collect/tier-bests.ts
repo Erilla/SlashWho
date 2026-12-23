@@ -43,6 +43,8 @@ export async function collectTierBests(
     if (rankings.kind !== "success") {
       ledger.troubleTierBests(String(zone.zoneId));
       ledger.raiseTier(toParseLimitation(rankings));
+      // Refused for this zone alone: the next zone has its own answer.
+      if (rankings.failureCode === "unranked_zone") continue;
       // The loop stops here, so every zone still queued was read by nobody.
       troubleFrom(plan.zones.slice(index + 1));
       break;
@@ -59,7 +61,13 @@ export async function collectTierBests(
       // Drift describes this one zone's response. Every other zone is a
       // separate request with its own answer, so the budget goes on reading
       // them rather than being abandoned over a shape one zone returned.
-      if (decoded.code === "parse_schema_drift") continue;
+      // A refusal naming this zone is just as local.
+      if (
+        decoded.code === "parse_schema_drift" ||
+        decoded.failureCode === "unranked_zone"
+      ) {
+        continue;
+      }
       troubleFrom(plan.zones.slice(index + 1));
       break;
     }

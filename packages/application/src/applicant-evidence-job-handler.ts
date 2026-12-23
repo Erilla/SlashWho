@@ -23,7 +23,9 @@ import type { CharacterKey } from "@slashwho/domain";
 import {
   canonicalCharacterId,
   isAccountWideCuttingEdgeAchievement,
-  lookupRaidForEvidence
+  lookupRaidForEvidence,
+  tierBestRaidId,
+  warcraftLogsRankingsZoneForRaid
 } from "@slashwho/domain";
 import type {
   MythicBossRanking,
@@ -1569,10 +1571,11 @@ export function createApplicantEvidenceJobHandler(
           .filter(
             (kill): kill is WarcraftLogsFirstKillEvidence =>
               kill !== null &&
-              // Stored WCL kills use zone IDs; journalRaidId names the
-              // Encounter Journal raid selected for this search.
-              savedRankedCursor?.zoneIds.includes(Number(kill.raidId)) ===
-                true &&
+              // The cursor walks rankings zones, and a stored kill's raidId
+              // is usually the in-game instance instead (#975).
+              savedRankedCursor?.zoneIds.includes(
+                Number(tierBestRaidId(kill))
+              ) === true &&
               acceptedRankedKeys.has(`${kill.reportCode}:${kill.fightId}`)
           );
         const carriedRankedKeys = new Set(
@@ -1618,7 +1621,13 @@ export function createApplicantEvidenceJobHandler(
             storedEvidence
           )) {
             terminalRaidIds.parses.delete(zone);
-            terminalRaidIds.tierBests.delete(zone);
+          }
+          // Tier-best marks are kept by rankings zone, which the raid names
+          // whether or not a kill of it is stored.
+          const rankingsZone =
+            warcraftLogsRankingsZoneForRaid(tierSearchRaidId);
+          if (rankingsZone) {
+            terminalRaidIds.tierBests.delete(String(rankingsZone.zoneId));
           }
         }
         state.collectionBegan = true;
@@ -2323,7 +2332,17 @@ export function createApplicantEvidenceJobHandler(
           toCharacterMythicKillInput
         );
         const publishedWipes = response.wipes.filter(inScope);
-        const publishedTierBests = response.tierBests.filter(inScope);
+        // Tier bests are kept for the raid's whole rankings zone, though. One
+        // zone can rank several raids, and it counts as read once any row of
+        // it is stored: keeping only this raid's would stop the next ordinary
+        // run asking for the others' (#975).
+        const searchedZoneId =
+          targeted && tierSearchRaidId
+            ? warcraftLogsRankingsZoneForRaid(tierSearchRaidId)?.zoneId
+            : undefined;
+        const publishedTierBests = response.tierBests.filter(
+          (parse) => parse.raidId === String(searchedZoneId) || inScope(parse)
+        );
         // Publishing restamps every listed fight as parsed, stored ones
         // included, so a fight left out of the kills must be left out here
         // too: its stored parse would otherwise be marked read and never

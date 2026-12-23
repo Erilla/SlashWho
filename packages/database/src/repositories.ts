@@ -845,7 +845,13 @@ export type EvidenceSchedulingReads = Pick<
   | "collectedTierZones"
 > & {
   storedEvidenceTiers(key: CharacterKey): Promise<{
-    kills: readonly { raidId: string }[];
+    /** One row per distinct boss, with the names that place its raid. */
+    kills: readonly Readonly<{
+      raidId: string;
+      raidName?: string;
+      bossName?: string;
+      journalBossId?: string | null;
+    }>[];
     wipes: readonly { raidId: string }[];
     lastCleanKillScanAt?: string;
     historyScanResumePage?: number;

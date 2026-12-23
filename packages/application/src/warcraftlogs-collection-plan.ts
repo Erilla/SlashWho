@@ -8,7 +8,8 @@
 import {
   currentContentEligibility,
   lookupRaidForEvidence,
-  raidOffersMythicRankings
+  raidOffersMythicRankings,
+  warcraftLogsRankingsZoneForEvidence
 } from "@slashwho/domain";
 import type {
   WarcraftLogsCollectionPlan,
@@ -25,7 +26,7 @@ export type WarcraftLogsCollectionPlanOptions = Readonly<{
    */
   hydratedFightUrls?: ReadonlySet<string>;
   /**
-   * When each zone's tier bests were last collected, keyed by raid id. A
+   * When each zone's tier bests were last collected, keyed by rankings zone. A
    * zone collected after its newest kill has nothing left to fetch, so it
    * neither spends a request nor counts towards the zone budget -- without
    * this a veteran's zone list always exceeds the budget and the run
@@ -33,7 +34,8 @@ export type WarcraftLogsCollectionPlanOptions = Readonly<{
    */
   collectedTierZones?: ReadonlyMap<string, string>;
   /**
-   * Raids this character is finished with, per parse domain. A terminal raid
+   * Raids this character is finished with, per parse domain: `parses` by the
+   * kills' own `raidId`, `tierBests` by rankings zone. A terminal raid
    * costs no request: its zone is dropped before the zone budget is
    * measured, and its kills are never grouped for hydration.
    */
@@ -81,7 +83,11 @@ export function tierZonePlan(
   // current-content window is never shown, so its zone is not worth a
   // request; an unknown window is left in, because missing catalogue data
   // must not silently disable collection.
-  const zones = new Map<string, WarcraftLogsTierZone>();
+  //
+  // Both checks judge each kill on its own, before it joins a zone: one zone
+  // can rank several raids, and one raid out of its window says nothing about
+  // another beside it.
+  const zones = new Map<number, WarcraftLogsTierZone>();
   for (const kill of kills) {
     if (currentContentEligibility(kill.killedAt, kill.raidName) === false) {
       continue;
@@ -92,11 +98,15 @@ export function tierZonePlan(
     // so read as schema drift -- and a troubled raid never goes terminal, so
     // the wasted request was re-paid on every run, forever (#351).
     if (!raidOffersMythicRankings(kill)) continue;
-    const zoneId = Number(kill.raidId);
-    if (!Number.isSafeInteger(zoneId) || zoneId <= 0) continue;
-    const seen = zones.get(kill.raidId);
+    // `kill.raidId` is the in-game instance, or the report's zone when the
+    // fight names none, so one raid arrives under two ids and Warcraft Logs
+    // ranks neither reliably (#975). A raid with no known rankings zone costs
+    // no request, and its best parse stays unavailable.
+    const zone = warcraftLogsRankingsZoneForEvidence(kill);
+    if (!zone) continue;
+    const seen = zones.get(zone.zoneId);
     zones.set(
-      kill.raidId,
+      zone.zoneId,
       seen
         ? {
             ...seen,
@@ -106,8 +116,11 @@ export function tierZonePlan(
                 : seen.latestKilledAt
           }
         : {
-            zoneId,
-            raidName: kill.raidName,
+            zoneId: zone.zoneId,
+            // The zone's own name, not the kill's: the answer covers every
+            // raid the zone ranks, and this is the name its bosses are placed
+            // from, whichever kill led here.
+            raidName: zone.zoneName,
             latestKilledAt: kill.killedAt
           }
     );

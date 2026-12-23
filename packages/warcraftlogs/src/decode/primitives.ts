@@ -60,3 +60,18 @@ export function normalizedIdentity(value: string): string {
 export function normalizedRealm(value: string): string {
   return value.replaceAll(/[^\p{L}\p{N}]/gu, "").toLocaleLowerCase("en-US");
 }
+
+// Recorded 2026-12-23 (#975): the first as a GraphQL error, for the in-game
+// instance 3004, and the second in place of each metric, for 2987.
+const ZONE_REFUSALS: ReadonlySet<string> = new Set([
+  "unable to load rankings data for this zone.",
+  "unsupported zone specified."
+]);
+
+/** Whether a message is Warcraft Logs saying it ranks nobody in a zone. */
+export function isZoneRefusal(message: unknown): boolean {
+  return (
+    typeof message === "string" &&
+    ZONE_REFUSALS.has(message.toLocaleLowerCase("en-US"))
+  );
+}

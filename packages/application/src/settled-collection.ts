@@ -8,6 +8,7 @@ import type {
 } from "@slashwho/database";
 import {
   raidContentWindowOpenedBetween,
+  tierBestRaidId,
   type CharacterKey
 } from "@slashwho/domain";
 
@@ -20,6 +21,26 @@ import {
  * empty attendance search is remembered before it is searched again.
  */
 export const RAIDER_IO_RECOVERY_RECHECK_MS = 7 * 24 * 60 * 60 * 1_000;
+
+type HeldKillIdentity = Readonly<{
+  raidId: string;
+  raidName?: string;
+  bossName?: string;
+  journalBossId?: string | null;
+}>;
+
+/** The keys each stored `raidId`'s tier bests are held under. */
+function tierBestKeysByRaidId(
+  stored: readonly HeldKillIdentity[]
+): (raidId: string) => readonly string[] {
+  const keys = new Map<string, Set<string>>();
+  for (const held of stored) {
+    if (held.raidName === undefined) continue;
+    const key = tierBestRaidId({ ...held, raidName: held.raidName });
+    keys.set(held.raidId, (keys.get(held.raidId) ?? new Set()).add(key));
+  }
+  return (raidId) => [...(keys.get(raidId) ?? [raidId])];
+}
 
 export type SettledCollectionEvidence = Pick<
   Repositories["evidence"],
@@ -40,6 +61,12 @@ export type SettledCollectionEvidence = Pick<
 export async function killTiersAreSettled(options: {
   key: CharacterKey;
   completed: { kills: readonly EvidenceSettlementKill[] };
+  /**
+   * What names the raid behind each stored `raidId`. Tier bests are settled by
+   * rankings zone, which only a kill's names give (#975). A `raidId` nothing
+   * here names is looked up as itself.
+   */
+  stored: readonly HeldKillIdentity[];
   terminal: readonly TerminalTier[];
   /** Fights killed at or after this are still settling, however hydrated. */
   settledBefore: Date;
@@ -50,6 +77,7 @@ export async function killTiersAreSettled(options: {
 }): Promise<boolean> {
   const kills = options.completed.kills;
   const raidIds = new Set(kills.map((kill) => kill.raidId));
+  const tierBestKeys = tierBestKeysByRaidId(options.stored);
   const terminalByDomain = new Map<EvidenceCollectionDomain, Set<string>>();
   for (const tier of options.terminal) {
     const raids = terminalByDomain.get(tier.domain) ?? new Set<string>();
@@ -58,7 +86,11 @@ export async function killTiersAreSettled(options: {
   }
   if (
     !(["kills", "parses", "tier_bests"] as const).every((domain) =>
-      [...raidIds].every((raidId) => terminalByDomain.get(domain)?.has(raidId))
+      [...raidIds]
+        .flatMap((raidId) =>
+          domain === "tier_bests" ? tierBestKeys(raidId) : [raidId]
+        )
+        .every((raidId) => terminalByDomain.get(domain)?.has(raidId))
     )
   )
     return false;
@@ -71,10 +103,12 @@ export async function killTiersAreSettled(options: {
   if (!kills.every((kill) => hydratedUrls.has(kill.fightUrl))) return false;
 
   const zones = new Map(collectedZones);
-  return kills.every((kill) => {
-    const collectedAt = zones.get(kill.raidId);
-    return collectedAt !== undefined && collectedAt > kill.killedAt;
-  });
+  return kills.every((kill) =>
+    tierBestKeys(kill.raidId).every((key) => {
+      const collectedAt = zones.get(key);
+      return collectedAt !== undefined && collectedAt > kill.killedAt;
+    })
+  );
 }
 
 /**
@@ -172,6 +206,7 @@ export async function staleReadNeedsOnlyNewestPage(options: {
         ? await options.loadKills()
         : (completed as CompletedCharacterEvidence).kills
     },
+    stored: stored.kills,
     terminal,
     // Every kill is in a terminal tier by the time this is asked, and a tier
     // goes terminal only once all its kills have settled, so no fight here is

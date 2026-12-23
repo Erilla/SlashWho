@@ -611,14 +611,14 @@ describe("a stale dossier read (#540)", () => {
     evidence.terminalTiers!.mockResolvedValue([
       { raidId: "42", domain: "kills" },
       { raidId: "42", domain: "parses" },
-      { raidId: "42", domain: "tier_bests" }
+      { raidId: "38", domain: "tier_bests" }
     ]);
     evidence.storedEvidenceTiers!.mockResolvedValue(
       storedTiers({ lastCleanKillScanAt })
     );
     evidence.hydratedFightUrls!.mockResolvedValue([settledFight]);
     evidence.collectedTierZones!.mockResolvedValue([
-      ["42", "2024-11-01T00:00:00.000Z"]
+      ["38", "2024-11-01T00:00:00.000Z"]
     ]);
     evidence.lastRaiderIoRecoveryAt!.mockResolvedValue(
       new Date(Date.now() - 24 * 60 * 60 * 1_000)
@@ -732,7 +732,7 @@ describe("a stale dossier read (#540)", () => {
     settle(repositories);
     vi.mocked(repositories.evidence.terminalTiers).mockResolvedValue([
       { raidId: "42", domain: "kills" },
-      { raidId: "42", domain: "tier_bests" }
+      { raidId: "38", domain: "tier_bests" }
     ]);
 
     await dossiers.read(root);

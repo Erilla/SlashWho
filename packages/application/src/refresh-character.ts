@@ -58,6 +58,7 @@ async function lightCollectionIsSettled(options: {
   return killTiersAreSettled({
     key: options.key,
     completed,
+    stored: completed.kills,
     terminal,
     settledBefore: new Date(options.at.getTime() - options.cooldownMs),
     evidence: options.evidence
