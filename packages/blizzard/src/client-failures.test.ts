@@ -142,7 +142,9 @@ describe("Blizzard failure causes (#895)", () => {
         ['{"other":1}', "unexpected_shape"]
       ] as const) {
         const { gateway, events } = failing(() => new Response(body), {
-          fingerprintParser
+          fingerprintParser,
+          // Starting the thread can outlast the short default used above.
+          requestDeadlineMs: 5_000
         });
         await expect(
           gateway.getAchievementFingerprint(key)
