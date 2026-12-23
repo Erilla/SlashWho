@@ -1634,6 +1634,7 @@ async function evidencePrune(context: WorkerContext): Promise<void> {
     prunedKills: result.kills,
     prunedWipes: result.wipes,
     prunedTierBests: result.tierBests,
+    prunedFirstKills: result.firstKills,
     walBytes: result.walBytes,
     stopReason: result.stopReason,
     durationMs: elapsedMs(clock, startedAt)

@@ -1736,6 +1736,7 @@ export type SupersededEvidencePrune = (
     kills: number;
     wipes: number;
     tierBests: number;
+    firstKills: number;
     walBytes: number;
     stopReason:
       | "complete"

@@ -34,6 +34,10 @@ SELECT 'shown_wipes', count(*), COALESCE(sum(hashtextextended(wipe::text, 0)), 0
 UNION ALL
 SELECT 'shown_tier_bests', count(*), COALESCE(sum(hashtextextended(best::text, 0)), 0)
   FROM character_tier_best_parses best JOIN shown ON shown.id = best.evidence_run_id
+UNION ALL
+-- A publish carries these forward from the newest publication too.
+SELECT 'shown_first_kills', count(*), COALESCE(sum(hashtextextended(kill::text, 0)), 0)
+  FROM character_raiderio_first_kills kill JOIN shown ON shown.id = kill.evidence_run_id
 ORDER BY 1;
 
 -- 2. What a publish carries forward: the newest copy of every fight and tier

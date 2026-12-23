@@ -422,8 +422,8 @@ scan runs; a successful publication atomically replaces its normalized kills,
 parse states, and limitations.
 
 The worker's scheduled maintenance does not delete WCL evidence runs. When
-`EVIDENCE_PRUNE_ENABLED` is on, it deletes a superseded run's kill, wipe and
-tier-best rows once a newer publication holds a full copy of each (see
+`EVIDENCE_PRUNE_ENABLED` is on, it deletes a superseded run's kill, wipe,
+tier-best and Raider.IO first-kill rows once a newer publication holds a full copy of each (see
 [the evidence prune](operations/evidence-prune.md)); no read changes. It clears encrypted credentials a run left
 behind (an hour after it settled, six hours while it is still active), drops
 settled collection stages and deletes run-cost rows older than 28 days.

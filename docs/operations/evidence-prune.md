@@ -2,22 +2,26 @@
 
 Every evidence publication writes the character's whole merged history again
 under its own run. The worker's hourly maintenance cleanup can delete the older
-copies (#898). It deletes data, so it is **off** until
+copies (#898, #976). It deletes data, so it is **off** until
 `EVIDENCE_PRUNE_ENABLED=true` is set on the worker.
 
 ## What it deletes
 
-Rows of `character_mythic_kills`, `character_mythic_wipes` and
-`character_tier_best_parses`, one superseded run at a time, oldest first. A row
-goes only when a strictly newer publication of the same character holds the
-same fight (or the same raid and boss, for a tier best), and that newer copy:
+Rows of `character_mythic_kills`, `character_mythic_wipes`,
+`character_tier_best_parses` and `character_raiderio_first_kills`, one
+superseded run at a time, oldest first. A row goes only when a strictly newer
+publication of the same character holds the same fight (or the same raid and
+boss, for a tier best or a first kill), and that newer copy:
 
 - was collected at the same time or later, and its parses were read at the same
   time or later;
 - has a parse for every metric the older copy has one for (a parse of `0` is a
-  parse), and a spec, historic rank and rank lookup time wherever it does.
+  parse), and a spec, historic rank and rank lookup time wherever it does;
+- for a first kill, has the same kill time, and a read encounter, an encounter
+  id, a guild, a historic rank, a rank lookup time and a passed presence check
+  wherever the older copy does.
 
-So every distinct fight, wipe and tier best keeps at least one copy, and no
+So every distinct fight, wipe, tier best and first kill keeps at least one copy, and no
 dossier, scan or publication reads anything different afterwards.
 
 Never touched:
@@ -28,10 +32,14 @@ Never touched:
 - rows on a run that was never published;
 - `character_evidence_runs` rows, with their costs and phases.
 
-A finished run is marked in `superseded_evidence_pruned_at` and never looked at
-again. A row it kept because nothing newer replaced it _then_ stays for good,
+A finished run is marked in `superseded_evidence_pruned_at`, and its kills,
+wipes and tier bests are never looked at again. A row it kept because nothing newer replaced it _then_ stays for good,
 even if a later publication does replace it. That leaves a few extra rows, and
 never removes one too many. Runs kept whole are not marked.
+
+First kills joined the prune later (#976), when most runs were already marked.
+So each pass, once no unmarked run is left, also takes the first kills of marked
+runs that still hold a replaced one, and nothing else of theirs.
 
 ## Before switching it on
 
@@ -69,7 +77,7 @@ the largest on test (15,058 rows on 2026-12-23) adds about 6 MB. Deleting a run
 of that size took under 0.3 s locally.
 
 Each pass logs `evidence_prune` with `prunedRuns`, `prunedKills`, `prunedWipes`,
-`prunedTierBests`, `walBytes`, `durationMs` and a `stopReason`:
+`prunedTierBests`, `prunedFirstKills`, `walBytes`, `durationMs` and a `stopReason`:
 
 | `stopReason`                | Meaning                                                         |
 | --------------------------- | --------------------------------------------------------------- |
