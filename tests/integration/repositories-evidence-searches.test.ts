@@ -2189,8 +2189,89 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the eleven queries the document describes", () => {
-        expect(queries).toHaveLength(11);
+      it("finds exactly the twelve queries the document describes", () => {
+        expect(queries).toHaveLength(12);
+      });
+
+      it("compares fight-parse wall time before and after the overlap (#850)", async () => {
+        const hoursAgo = (hours: number) =>
+          new Date(Date.now() - hours * 60 * 60_000);
+        const seed = async (
+          key: typeof rootKey,
+          completedAt: Date,
+          wallSeconds: number,
+          seen: readonly string[],
+          pointsSpent: number | null
+        ) => {
+          const runId = await reserveRun(key, new Date());
+          await repositories.evidence.recordRunCost(
+            cost(runId, {
+              pointsSpent,
+              requests: { ...cost(runId).requests, fightParses: 20 }
+            })
+          );
+          await pool.query(
+            `INSERT INTO character_evidence_run_phases
+               (run_id, phase_id, ordinal, state, started_at, completed_at)
+             VALUES ($1, 'warcraft_logs_fight_parses', 0, 'completed', $2, $3)`,
+            [
+              runId,
+              new Date(completedAt.getTime() - wallSeconds * 1_000),
+              completedAt
+            ]
+          );
+          await pool.query(
+            `UPDATE character_evidence_runs
+                SET status = 'partial', completed_at = $2,
+                    parse_limitation_code = 'parse_request_cap',
+                    parse_limitation_codes_seen = $3
+              WHERE id = $1`,
+            [runId, completedAt, seen]
+          );
+          return runId;
+        };
+        await seed(rootKey, hoursAgo(48), 20, ["parse_request_cap"], 300);
+        await seed(altKey, hoursAgo(2), 5, ["parse_rate_limited"], null);
+        // A retried run's phase spans both attempts, so it is left out.
+        const retried = await seed(rootKey, hoursAgo(1), 900, [], 300);
+        await repositories.evidence.recordRunCost(
+          cost(retried, { attempt: 2 })
+        );
+
+        // The document's deploy time is the reader's to set.
+        const query = (queries[2] as string).replace(
+          /timestamptz '[^']+'/,
+          "now() - interval '1 day'"
+        );
+        const result = await pool.query(query);
+
+        expect(result.rows).toEqual([
+          {
+            after_850: false,
+            size: "12+",
+            runs: "1",
+            mean_requests: "20.0",
+            wall_p50_s: "20.0",
+            wall_p95_s: "20.0",
+            wall_s_a_request: "1.00",
+            points_measured: "1",
+            mean_points: "300.0",
+            throttled_pct: "0.0"
+          },
+          {
+            after_850: true,
+            size: "12+",
+            runs: "1",
+            mean_requests: "20.0",
+            wall_p50_s: "5.0",
+            wall_p95_s: "5.0",
+            wall_s_a_request: "0.25",
+            // Unmeasured points are unknown, never a zero.
+            points_measured: "0",
+            mean_points: null,
+            throttled_pct: "100.0"
+          }
+        ]);
       });
 
       it("breaks down rankings failures by class, leaving out uncounted rows (#892)", async () => {
@@ -2219,7 +2300,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           })
         );
 
-        const result = await pool.query(queries[5] as string);
+        const result = await pool.query(queries[6] as string);
 
         expect(result.rows).toEqual([
           {
@@ -2312,7 +2393,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
 
         it("bounds its spend from the next opening reading", async () => {
           const runId = await seed();
-          const result = await pool.query(queries[10] as string);
+          const result = await pool.query(queries[11] as string);
           expect(result.rows).toEqual([
             expect.objectContaining({
               run_id: runId,
@@ -2324,7 +2405,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
 
         it("leaves its spend unknown across the hourly reset", async () => {
           await seed({ pointsResetInSecondsBefore: 600 });
-          const result = await pool.query(queries[10] as string);
+          const result = await pool.query(queries[11] as string);
           expect(result.rows).toEqual([
             expect.objectContaining({ spent_upper_bound: null })
           ]);
@@ -2348,20 +2429,20 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
             })
           ]);
           // Recovery and the other providers: unknown is not "never asked".
-          for (const index of [2, 4]) {
+          for (const index of [3, 5]) {
             const result = await pool.query<{ attempts: string }>(
               queries[index] as string
             );
             expect(result.rows.map((row) => row.attempts)).toEqual(["2"]);
           }
-          const timing = await pool.query(queries[6] as string);
+          const timing = await pool.query(queries[7] as string);
           expect(timing.rows).toEqual([
             expect.objectContaining({ attempts: "3" })
           ]);
           const origins = await pool.query<{
             attempts: string;
             unmeasured: string;
-          }>(queries[8] as string);
+          }>(queries[9] as string);
           expect(
             origins.rows.reduce((sum, row) => sum + Number(row.attempts), 0)
           ).toBe(3);
@@ -2386,7 +2467,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           });
         }
 
-        const result = await pool.query(queries[9] as string);
+        const result = await pool.query(queries[10] as string);
 
         // The alt's run is counted under the search that queued it.
         expect(result.rows).toEqual([
@@ -2403,7 +2484,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await reserveRun(rootKey, new Date());
         await reserveRun(altKey, new Date());
 
-        const result = await pool.query(queries[7] as string);
+        const result = await pool.query(queries[8] as string);
 
         expect(result.rows).toEqual([{ origin: "dossier_read", runs: "2" }]);
       });
@@ -2418,7 +2499,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           cost(unmeasured, { origin: "refresh", pointsSpent: null })
         );
 
-        const result = await pool.query(queries[8] as string);
+        const result = await pool.query(queries[9] as string);
 
         expect(result.rows).toEqual([
           {
@@ -2449,7 +2530,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           })
         );
 
-        const result = await pool.query(queries[6] as string);
+        const result = await pool.query(queries[7] as string);
 
         expect(result.rows).toEqual([
           expect.objectContaining({
@@ -2495,7 +2576,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           })
         );
 
-        const result = await pool.query(queries[4] as string);
+        const result = await pool.query(queries[5] as string);
 
         expect(result.rows).toEqual([
           expect.objectContaining({
@@ -2533,7 +2614,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           })
         );
 
-        const result = await pool.query(queries[3] as string);
+        const result = await pool.query(queries[4] as string);
 
         expect(result.rows).toEqual([
           expect.objectContaining({
@@ -2587,7 +2668,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           })
         );
 
-        const result = await pool.query(queries[2] as string);
+        const result = await pool.query(queries[3] as string);
         const byOutcome = Object.fromEntries(
           result.rows.map((row) => [String(row.raiderio_historic_outcome), row])
         );
