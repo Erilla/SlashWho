@@ -1241,6 +1241,7 @@ export type EvidenceRunCost = Readonly<{
   timings?: Readonly<{
     durationMs: number | null;
     queueWaitMs: number | null;
+    slotWaitMs: number | null;
     warcraftLogsMs: number | null;
     warcraftLogsHistoricAliasMs: number | null;
     dbMs: number | null;

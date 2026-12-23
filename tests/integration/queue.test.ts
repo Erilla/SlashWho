@@ -729,6 +729,88 @@ describe("durable discovery queue", () => {
     );
   });
 
+  it("leaves retry backoff and a points deferral out of an evidence attempt's slot wait", async () => {
+    // Break caught: a wait counted from the first enqueue makes a planned
+    // deferral look like a busy worker (#889). Run on real pg-boss, because
+    // the figure rests on how it moves start_after when a job is retried.
+    const queue = createDiscoveryQueue({ connectionString });
+    cleanup.push(() => queue.stop({ graceful: false, timeoutMs: 1_000 }));
+    await queue.start();
+
+    const deferralMs = 3_000;
+    const attempts: Array<{ slotWaitMs: unknown; start: number; end: number }> =
+      [];
+    await queue.workCharacterEvidence(async (_payload, context) => {
+      const start = performance.now();
+      const { slotWaitMs } = context;
+      if (context.attempt < 3) {
+        // Longer than the tolerance below, so counting an earlier attempt's
+        // own work would fail too.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      attempts.push({ slotWaitMs, start, end: performance.now() });
+      if (context.attempt === 1) throw new Error("plain_failure");
+      if (context.attempt === 2) {
+        throw Object.assign(new Error("evidence_points_budget_low"), {
+          retryable: true,
+          retryAfterMs: deferralMs
+        });
+      }
+    });
+    const enqueuedAt = performance.now();
+    await queue.enqueueCharacterEvidence(
+      "00000000-0000-4000-8000-000000000889"
+    );
+    await eventually(async () => attempts.length === 3);
+
+    const [first, afterBackoff, afterDeferral] = attempts;
+    for (const { slotWaitMs } of attempts) {
+      expect(slotWaitMs).toEqual(expect.any(Number));
+      expect(slotWaitMs).toBeGreaterThanOrEqual(0);
+    }
+    // Bounded by what this process saw, less the planned delay, so a slow
+    // machine widens the bound with the wait. 50 ms covers rounding.
+    expect(first!.slotWaitMs).toBeLessThanOrEqual(
+      first!.start - enqueuedAt + 50
+    );
+    // The first backoff is at least the queue's one-second retry delay.
+    expect(afterBackoff!.slotWaitMs).toBeLessThanOrEqual(
+      afterBackoff!.start - first!.end - 1_000 + 50
+    );
+    expect(afterDeferral!.slotWaitMs).toBeLessThanOrEqual(
+      afterDeferral!.start - afterBackoff!.end - deferralMs + 50
+    );
+  });
+
+  it("counts the time an evidence job waits behind a busy slot", async () => {
+    // Break caught: reading the wait from the wrong pair of times would hide
+    // real contention, which is what the figure is for (#889).
+    const queue = createDiscoveryQueue({ connectionString });
+    cleanup.push(() => queue.stop({ graceful: false, timeoutMs: 1_000 }));
+    await queue.start();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    cleanup.push(async () => release());
+    const waits = new Map<string, unknown>();
+    await queue.workCharacterEvidence(async (payload, context) => {
+      waits.set(payload.runId, context.slotWaitMs);
+      if (payload.runId === "slot-holder") await blocked;
+    });
+    await queue.enqueueCharacterEvidence("slot-holder");
+    await eventually(async () => waits.has("slot-holder"));
+
+    await queue.enqueueCharacterEvidence("slot-waiter");
+    const queuedAt = performance.now();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const heldForMs = performance.now() - queuedAt;
+    release();
+    await eventually(async () => waits.has("slot-waiter"));
+
+    expect(waits.get("slot-waiter")).toBeGreaterThanOrEqual(heldForMs - 50);
+  });
+
   it("does not round a fractional application retry directive", async () => {
     // Break caught: the adapter could independently round milliseconds and change the schedule.
     const queue = createDiscoveryQueue({ connectionString });

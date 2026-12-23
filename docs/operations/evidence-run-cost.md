@@ -860,8 +860,14 @@ line, so run latency outlives Railway's log rotation:
 
 - `duration_ms`: the attempt, from when the handler picked the job up to when
   it logged.
-- `queue_wait_ms`: how long the job waited between being enqueued and being
-  picked up. Not part of `duration_ms`.
+- `queue_wait_ms`: the total time since the job was first queued. On a retry it
+  includes every earlier attempt and the delays between them, such as a
+  30-minute points deferral, so a large value does not mean the worker was
+  busy. Not part of `duration_ms`.
+- `slot_wait_ms`: how long this attempt was ready to run before a worker picked
+  it up (#889). Retry backoff, points deferrals and earlier attempts are left
+  out, so this is the one that shows contention. It also counts time the worker
+  was down or deploying, and up to half a second of polling.
 - `warcraft_logs_ms` and `warcraft_logs_historic_alias_ms`: time inside the
   Warcraft Logs collection, and inside the extra scan for a historic alias.
 - `db_ms`: the attempt's repository calls added together. `db_max_call_name`
@@ -869,7 +875,8 @@ line, so run latency outlives Railway's log rotation:
 
 **Null means not measured**, never a zero. That covers a job enqueued without
 a timestamp, a bucket the attempt never entered (no historic alias, or a run
-stopped before it reached Warcraft Logs) and every row recorded before #502.
+stopped before it reached Warcraft Logs) and every row recorded before #502,
+or before #889 for `slot_wait_ms`.
 The query counts measured rows apart for this reason.
 
 ```sql
@@ -883,6 +890,11 @@ SELECT mode,
        max(duration_ms) AS duration_max_ms,
        percentile_cont(0.95) WITHIN GROUP (ORDER BY queue_wait_ms)::numeric
          AS queue_wait_p95_ms,
+       count(slot_wait_ms) AS slot_wait_measured,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY slot_wait_ms)::numeric
+         AS slot_wait_p50_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY slot_wait_ms)::numeric
+         AS slot_wait_p95_ms,
        round(avg(warcraft_logs_ms)::numeric) AS mean_warcraft_logs_ms,
        round(avg(db_ms)::numeric) AS mean_db_ms
 FROM character_evidence_run_costs
