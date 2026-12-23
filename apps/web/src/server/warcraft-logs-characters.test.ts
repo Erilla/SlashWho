@@ -54,11 +54,14 @@ describe("character ID resolution", () => {
     await resolver.resolve(2);
 
     expect(createGateway).toHaveBeenCalledTimes(1);
-    expect(createGateway).toHaveBeenCalledWith({
-      clientId: "server-id",
-      clientSecret: "server-secret",
-      baseUrl: "http://127.0.0.1:4321"
-    });
+    expect(createGateway).toHaveBeenCalledWith(
+      {
+        clientId: "server-id",
+        clientSecret: "server-secret",
+        baseUrl: "http://127.0.0.1:4321"
+      },
+      "own"
+    );
   });
 
   it("prefers the visitor's own credentials, against the configured origin", async () => {
@@ -80,11 +83,14 @@ describe("character ID resolution", () => {
     });
 
     expect(createGateway).toHaveBeenCalledOnce();
-    expect(createGateway).toHaveBeenCalledWith({
-      clientId: "visitor-id",
-      clientSecret: "visitor-secret",
-      baseUrl: "http://127.0.0.1:4321"
-    });
+    expect(createGateway).toHaveBeenCalledWith(
+      {
+        clientId: "visitor-id",
+        clientSecret: "visitor-secret",
+        baseUrl: "http://127.0.0.1:4321"
+      },
+      "visitor"
+    );
   });
 
   it("reports the upstream as unavailable when no credentials exist", async () => {

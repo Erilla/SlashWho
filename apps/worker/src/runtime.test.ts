@@ -856,6 +856,48 @@ describe("worker runtime", () => {
     });
   });
 
+  it("routes a failed request from each provider's client to upstream_failure (#895)", async () => {
+    // Break caught: a client built without onFailure would fail as silently
+    // as before.
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(null, { status: 502 });
+    const key = {
+      region: "eu",
+      realm: "silvermoon",
+      name: "sentinel"
+    } as const;
+    try {
+      await createFingerprintIntegration(config, logger)
+        .blizzardGateway!.getCompletedAchievements(key)
+        .catch(() => undefined);
+      await createRaiderIoGateway(config, logger)
+        .getCharacter(key)
+        .catch(() => undefined);
+      await createEvidenceGateway(config, logger).getRateLimit();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(logger.warn.mock.calls.map(([line]) => line)).toEqual(
+      (
+        [
+          ["blizzard", "token"],
+          ["raiderio", "character"],
+          ["warcraftlogs", "token"]
+        ] as const
+      ).map(([provider, callKind]) => ({
+        event: "upstream_failure",
+        provider,
+        keySource: "own",
+        callKind,
+        failureKind: "http_status",
+        status: 502,
+        graphqlCode: null,
+        suppressed: 0
+      }))
+    );
+  });
+
   it("logs why the parser pool lost a thread, by class and exit code and never by message (#871)", () => {
     // Break caught: the death record carried only pendingParses, so a pool
     // whose threads crash looked the same as one whose threads were killed,

@@ -1,5 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import type {
+  UpstreamFailureCause,
+  UpstreamFailureEvent,
+  UpstreamFailureObserver
+} from "@slashwho/upstream-http";
+
 import type { MeasurementScope } from "./measurement";
 
 export type ThrottledProvider = "raiderio" | "blizzard" | "warcraftlogs";
@@ -42,7 +48,14 @@ export const throttleFields: readonly string[] = Object.values(
  * once it has created its scope, so a handler binds with one line instead of
  * running its whole body inside a callback.
  */
-type Slot = { readonly unit: ThrottleUnit; scope: MeasurementScope | null };
+type Slot = {
+  readonly unit: ThrottleUnit;
+  scope: MeasurementScope | null;
+  /** Failures already counted here: a shared token request arrives twice. */
+  readonly seenFailures: WeakSet<UpstreamFailureEvent>;
+  /** The distinct failures already logged for this unit. */
+  readonly loggedFailures: Set<string>;
+};
 
 const slotsKey = Symbol.for("slashwho.measurement.attribution");
 
@@ -67,7 +80,15 @@ export function attributeThrottlesTo<T>(
   unit: ThrottleUnit,
   work: () => Promise<T>
 ): Promise<T> {
-  return slots.run({ unit, scope: null }, work);
+  return slots.run(
+    {
+      unit,
+      scope: null,
+      seenFailures: new WeakSet(),
+      loggedFailures: new Set()
+    },
+    work
+  );
 }
 
 /**
@@ -236,5 +257,146 @@ export function throttleReporter(
     // throttle, and that should not depend on a logger being wired in.
     const record = upstreamThrottleRecord(provider, event);
     logger?.info(record);
+  };
+}
+
+/**
+ * Whose credentials a client uses: the service's own or a visitor's. A
+ * visitor's expired key must not read as ours failing.
+ */
+export type UpstreamKeySource = "own" | "visitor";
+
+/**
+ * The count each failure kind adds to beside the provider's `...FailedCalls`
+ * total. A timeout is absent: `...TimeoutCalls` counts it.
+ */
+const failureKindFields = {
+  network: "FailedNetworkCalls",
+  auth_rejected: "FailedAuthCalls",
+  http_status: "FailedHttpCalls",
+  malformed_body: "FailedMalformedCalls",
+  unexpected_shape: "FailedShapeCalls",
+  graphql_error: "FailedGraphqlCalls"
+} as const satisfies Record<Exclude<UpstreamFailureCause, "timeout">, string>;
+
+function failureKindField(
+  provider: ThrottledProvider,
+  kind: UpstreamFailureCause
+): string | null {
+  if (kind !== "timeout") {
+    return `${fieldPrefix[provider]}${failureKindFields[kind]}`;
+  }
+  // The other two count theirs through `onTimeout` (#893).
+  return provider === "raiderio" ? "raiderIoTimeoutCalls" : null;
+}
+
+/**
+ * Every field a failure can add to a scope (#895). Named `...Calls` so the
+ * worker logger's measurement pattern keeps them; exported so the web
+ * logger's allowlist is checked against it rather than against a copy.
+ */
+export const failureFields: readonly string[] = (
+  ["raiderio", "blizzard", "warcraftlogs"] as const
+).flatMap((provider) => [
+  `${fieldPrefix[provider]}FailedCalls`,
+  ...(
+    [...Object.keys(failureKindFields), "timeout"] as UpstreamFailureCause[]
+  ).flatMap((kind) =>
+    // Only Warcraft Logs speaks GraphQL.
+    kind === "graphql_error" && provider !== "warcraftlogs"
+      ? []
+      : (failureKindField(provider, kind) ?? [])
+  )
+]);
+
+/** How many distinct `upstream_failure` lines one run or request may write. */
+export const FAILURE_LINES_PER_UNIT = 20;
+
+/** How often one distinct failure outside any unit is logged again. */
+export const FAILURE_LINE_INTERVAL_MS = 60_000;
+
+/**
+ * Failures outside any run or request, which have no record to total them.
+ * Keyed by closed values and an HTTP status only, so it cannot grow with
+ * traffic; `suppressed` is how many went unlogged since the last line.
+ */
+const looseFailures = new Map<string, { at: number; suppressed: number }>();
+const seenLooseFailures = new WeakSet<UpstreamFailureEvent>();
+
+/**
+ * Counts one failed upstream request on the enclosing unit's scope and
+ * returns its `upstream_failure` record, or null when none is due. An outage
+ * can fail hundreds of requests in a run, so a run or request logs each
+ * distinct failure once, up to a cap, and its own record carries the totals.
+ */
+export function upstreamFailureRecord(
+  provider: ThrottledProvider,
+  keySource: UpstreamKeySource,
+  event: UpstreamFailureEvent
+): Record<string, unknown> | null {
+  const slot = slots.getStore();
+  const seen = slot?.seenFailures ?? seenLooseFailures;
+  if (seen.has(event)) return null;
+  seen.add(event);
+
+  const line = {
+    event: "upstream_failure",
+    provider,
+    keySource,
+    callKind: event.callKind,
+    failureKind: event.failureKind,
+    status: event.status ?? null,
+    graphqlCode: event.graphqlCode ?? null
+  };
+  const key = Object.values(line).join(" ");
+
+  if (slot) {
+    slot.scope?.increment(`${fieldPrefix[provider]}FailedCalls`);
+    const kindField = failureKindField(provider, event.failureKind);
+    if (kindField) slot.scope?.increment(kindField);
+    const { loggedFailures } = slot;
+    if (
+      loggedFailures.has(key) ||
+      loggedFailures.size >= FAILURE_LINES_PER_UNIT
+    )
+      return null;
+    loggedFailures.add(key);
+    return { ...line, ...slot.unit };
+  }
+
+  const now = Date.now();
+  const last = looseFailures.get(key);
+  if (last && now - last.at < FAILURE_LINE_INTERVAL_MS) {
+    last.suppressed += 1;
+    return null;
+  }
+  looseFailures.set(key, { at: now, suppressed: 0 });
+  return { ...line, suppressed: last?.suppressed ?? 0 };
+}
+
+/**
+ * An upstream client's `onFailure` callback. Written at `warn`, except a
+ * visitor's own key being refused, which is theirs to fix and no fault of
+ * the service.
+ */
+export function failureReporter(
+  logger:
+    | {
+        info(record: Record<string, unknown>): void;
+        warn(record: Record<string, unknown>): void;
+      }
+    | undefined,
+  provider: ThrottledProvider,
+  keySource: UpstreamKeySource = "own"
+): UpstreamFailureObserver {
+  return (event) => {
+    // Built before the logger is consulted, since building it is what counts.
+    const record = upstreamFailureRecord(provider, keySource, event);
+    if (!record) return;
+    if (keySource === "visitor" && event.failureKind === "auth_rejected") {
+      logger?.info(record);
+    } else {
+      logger?.warn(record);
+    }
   };
 }

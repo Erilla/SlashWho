@@ -1,3 +1,4 @@
+import type { UpstreamKeySource } from "@slashwho/application";
 import type { WarcraftLogsCharacterResolution } from "@slashwho/contracts";
 import type {
   WarcraftLogsGateway,
@@ -65,7 +66,10 @@ type CharacterIdGateway = Pick<WarcraftLogsGateway, "resolveCharacterById">;
 export function createCharacterIdResolver(
   options: Readonly<{
     credentials?: WarcraftLogsCredentials | undefined;
-    createGateway(credentials: WarcraftLogsCredentials): CharacterIdGateway;
+    createGateway(
+      credentials: WarcraftLogsCredentials,
+      keySource: UpstreamKeySource
+    ): CharacterIdGateway;
   }>
 ): CharacterIdResolver {
   let shared: CharacterIdGateway | undefined;
@@ -75,14 +79,17 @@ export function createCharacterIdResolver(
   ): CharacterIdGateway | undefined {
     const baseUrl = options.credentials?.baseUrl;
     if (visitor) {
-      return options.createGateway({
-        clientId: visitor.clientId,
-        clientSecret: visitor.clientSecret,
-        ...(baseUrl ? { baseUrl } : {})
-      });
+      return options.createGateway(
+        {
+          clientId: visitor.clientId,
+          clientSecret: visitor.clientSecret,
+          ...(baseUrl ? { baseUrl } : {})
+        },
+        "visitor"
+      );
     }
     if (!options.credentials) return undefined;
-    shared ??= options.createGateway(options.credentials);
+    shared ??= options.createGateway(options.credentials, "own");
     return shared;
   }
 

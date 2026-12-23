@@ -12,6 +12,7 @@ import {
   PROCESS_STATS_FIELDS,
   RANKINGS_FAILURE_FIELDS,
   WORK_USAGE_FIELDS,
+  failureFields,
   noBestEffortFailures
 } from "@slashwho/application";
 import pino from "pino";
@@ -861,6 +862,42 @@ describe("worker logger", () => {
       time: expect.any(Number),
       ...record
     });
+  });
+
+  it("keeps every upstream_failure field and failure count (#895)", () => {
+    // Break caught: a field missing from the allowlist is dropped from every
+    // record; `keySource` is named to stay clear of the credential denylist.
+    const lines: string[] = [];
+    const logger = createWorkerLogger({
+      write: (line: string) => void lines.push(line)
+    });
+    const failure = {
+      event: "upstream_failure",
+      provider: "warcraftlogs",
+      keySource: "own",
+      callKind: "recent_reports",
+      failureKind: "graphql_error",
+      status: 200,
+      graphqlCode: "complexity",
+      suppressed: 3,
+      runId: "run-1"
+    };
+    const counted: Record<string, unknown> = { event: "evidence_job" };
+    failureFields.forEach((field, index) => {
+      counted[field] = index + 1;
+    });
+
+    logger.warn(failure);
+    logger.warn(counted);
+
+    // Whole records, so no `droppedFields` either.
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual(
+      [failure, counted].map((record) => ({
+        level: 40,
+        time: expect.any(Number),
+        ...record
+      }))
+    );
   });
 
   it("keeps every discovery_run failure-cause field (#882)", () => {

@@ -21,25 +21,26 @@ export function fingerprintFromResponse(
 }
 
 /**
- * Parses an achievements body on the calling thread. `null` means the body was
- * not JSON or not the expected shape, exactly as `fingerprintFromResponse`
- * reports it.
+ * What a body parsed to: the fingerprint, `null` for JSON of another shape,
+ * as `fingerprintFromResponse` reports it, or `"malformed"` for a body that
+ * is not JSON at all, such as one cut short (#895).
  */
-export function fingerprintFromBytes(
-  body: ArrayBuffer
-): AchievementFingerprint | null {
+export type ParsedFingerprint = AchievementFingerprint | "malformed" | null;
+
+/** Parses an achievements body on the calling thread. */
+export function fingerprintFromBytes(body: ArrayBuffer): ParsedFingerprint {
+  let value: unknown;
   try {
-    return fingerprintFromResponse(
-      JSON.parse(new TextDecoder().decode(body)) as unknown
-    );
+    value = JSON.parse(new TextDecoder().decode(body));
   } catch {
-    return null;
+    return "malformed";
   }
+  return fingerprintFromResponse(value);
 }
 
 /** Parses an achievements body, wherever the work runs. */
 export interface FingerprintParser {
-  parse(body: ArrayBuffer): Promise<AchievementFingerprint | null>;
+  parse(body: ArrayBuffer): Promise<ParsedFingerprint>;
 }
 
 export interface FingerprintParserPool extends FingerprintParser {
@@ -56,15 +57,21 @@ export interface FingerprintParserPool extends FingerprintParser {
  * `fingerprintFromResponse` and is tested against it. The reply is a flat
  * `[id, timestamp, id, timestamp, ...]` array handed back without a copy, so
  * the 1.9 MB object graph never crosses the thread boundary. `null` is a body
- * that is not the expected shape.
+ * that is not the expected shape, and `"malformed"` one that is not JSON.
  */
 const WORKER_SOURCE = `
 const { parentPort } = require("node:worker_threads");
 const decoder = new TextDecoder();
 const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 parentPort.on("message", ({ id, body }) => {
+  let response;
   try {
-    const response = JSON.parse(decoder.decode(body));
+    response = JSON.parse(decoder.decode(body));
+  } catch {
+    parentPort.postMessage({ id, pairs: "malformed" });
+    return;
+  }
+  try {
     if (!isRecord(response) || !Array.isArray(response.achievements)) {
       parentPort.postMessage({ id, pairs: null });
       return;
@@ -94,7 +101,7 @@ const defaultWorker = (source: string): Worker =>
 
 type Pending = {
   body: ArrayBuffer;
-  resolve: (value: AchievementFingerprint | null) => void;
+  resolve: (value: ParsedFingerprint) => void;
 };
 
 type PoolThread = {
@@ -168,14 +175,14 @@ export function createFingerprintParserPool(
     const thread: PoolThread = { worker, pending: new Map(), dead: false };
     worker.on(
       "message",
-      (message: { id: number; pairs: Float64Array | null }) => {
+      (message: { id: number; pairs: Float64Array | "malformed" | null }) => {
         const pending = thread.pending.get(message.id);
         if (!pending) return;
         thread.pending.delete(message.id);
         if (thread.pending.size === 0) worker.unref();
         const { pairs } = message;
-        if (pairs === null) {
-          pending.resolve(null);
+        if (pairs === null || pairs === "malformed") {
+          pending.resolve(pairs);
           return;
         }
         const fingerprint = new Map<number, number>();
@@ -245,7 +252,7 @@ export function createFingerprintParserPool(
     reason: ParserFallback["reason"],
     error: unknown,
     body: ArrayBuffer
-  ): AchievementFingerprint | null {
+  ): ParsedFingerprint {
     report(() =>
       options.onFallback?.({
         reason,

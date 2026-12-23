@@ -5,7 +5,8 @@ import {
   createMeasurementScope,
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
-  type MeasurementScope
+  type MeasurementScope,
+  type UpstreamFailureObserver
 } from "@slashwho/application";
 import { createBlizzardClient, type BlizzardGateway } from "@slashwho/blizzard";
 import {
@@ -639,6 +640,8 @@ it("wires a working onThrottle from both provider gateways to the web logger", a
   } satisfies DiscoveryQueue;
   let raiderIoOnThrottle:
     ((event: { retryAfterMs: number | undefined }) => void) | undefined;
+  let raiderIoOnFailure: UpstreamFailureObserver | undefined;
+  let blizzardOnFailure: UpstreamFailureObserver | undefined;
   let blizzardOnThrottle:
     ((event: { retryAfterMs: number | undefined }) => void) | undefined;
 
@@ -686,10 +689,12 @@ it("wires a working onThrottle from both provider gateways to the web logger", a
       },
       createRaiderIoGateway(options) {
         raiderIoOnThrottle = options.onThrottle;
+        raiderIoOnFailure = options.onFailure;
         return {} as never;
       },
       createBlizzardGateway(options) {
         blizzardOnThrottle = options.onThrottle;
+        blizzardOnFailure = options.onFailure;
         return {} as never;
       },
       createApplicantDossierService() {
@@ -711,6 +716,19 @@ it("wires a working onThrottle from both provider gateways to the web logger", a
     provider: "blizzard",
     retryAfterMs: null
   });
+
+  // And why a request failed (#895).
+  raiderIoOnFailure?.({ callKind: "character", failureKind: "network" });
+  blizzardOnFailure?.({ callKind: "achievements", failureKind: "network" });
+  for (const provider of ["raiderio", "blizzard"])
+    expect(webLogger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "upstream_failure",
+        provider,
+        keySource: "own",
+        failureKind: "network"
+      })
+    );
 });
 
 it.each([

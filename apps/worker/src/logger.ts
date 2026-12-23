@@ -44,6 +44,14 @@ const allowlist = new Set([
   // upstream_throttle: a closed provider set and the upstream's Retry-After.
   "provider",
   "retryAfterMs",
+  // upstream_failure (#895): closed sets authored in source, beside the
+  // `status`, `suppressed` and `provider` above. `keySource` says whether the
+  // key was ours or a visitor's, and nothing about it. Its per-run counts,
+  // `...FailedCalls` and the rest, are kept by the measurement pattern.
+  "keySource",
+  "callKind",
+  "failureKind",
+  "graphqlCode",
   // fingerprint_parser_thread_died: how many parses the thread held;
   // worker_process: how many the pool's threads still owe.
   "pendingParses",

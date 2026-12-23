@@ -163,6 +163,36 @@ const allowlist = new Set([
   // `timeoutFields` by the logger test.
   "blizzardTimeoutCalls",
   "warcraftLogsTimeoutCalls",
+  // Upstream requests that failed, in total and by closed kind (#895).
+  // Counts; pinned to `failureFields` by the logger test.
+  "raiderIoFailedCalls",
+  "raiderIoFailedNetworkCalls",
+  "raiderIoFailedAuthCalls",
+  "raiderIoFailedHttpCalls",
+  "raiderIoFailedMalformedCalls",
+  "raiderIoFailedShapeCalls",
+  "raiderIoTimeoutCalls",
+  "blizzardFailedCalls",
+  "blizzardFailedNetworkCalls",
+  "blizzardFailedAuthCalls",
+  "blizzardFailedHttpCalls",
+  "blizzardFailedMalformedCalls",
+  "blizzardFailedShapeCalls",
+  "warcraftLogsFailedCalls",
+  "warcraftLogsFailedNetworkCalls",
+  "warcraftLogsFailedAuthCalls",
+  "warcraftLogsFailedHttpCalls",
+  "warcraftLogsFailedMalformedCalls",
+  "warcraftLogsFailedShapeCalls",
+  "warcraftLogsFailedGraphqlCalls",
+  // upstream_failure (#895): closed sets authored in source. `keySource`
+  // says whether the key was ours or a visitor's, and nothing about it;
+  // `suppressed` counts repeats not logged.
+  "keySource",
+  "callKind",
+  "failureKind",
+  "graphqlCode",
+  "suppressed",
   "cacheHits",
   "cacheMisses",
   "cacheShared",

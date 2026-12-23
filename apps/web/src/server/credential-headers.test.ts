@@ -177,6 +177,55 @@ describe("readCredentialOverrides", () => {
     }
   });
 
+  it("logs a visitor's refused key as theirs, at info and without the key (#895)", async () => {
+    // Break caught: a visitor's expired key would read as ours being refused.
+    const records: unknown[] = [];
+    const info = vi
+      .spyOn(webLogger, "info")
+      .mockImplementation((record: unknown) => void records.push(record));
+    const warn = vi.spyOn(webLogger, "warn");
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response("", { status: 401 })
+    );
+    try {
+      const overrides = readCredentialOverrides(
+        new Headers({
+          "x-raiderio-access-key": "user-key",
+          "x-blizzard-client-id": "user-id",
+          "x-blizzard-client-secret": "user-secret"
+        }),
+        config
+      );
+      await overrides.raiderio!.getMythicBossRankings({
+        raidSlug: "nerubar-palace",
+        bossSlug: "queen-ansurek"
+      });
+      await overrides
+        .blizzard!.getCompletedAchievements({
+          region: "eu",
+          realm: "silvermoon",
+          name: "sentinel"
+        })
+        .catch(() => undefined);
+      expect(records).toEqual(
+        ["raiderio", "blizzard"].map((provider) =>
+          expect.objectContaining({
+            event: "upstream_failure",
+            provider,
+            keySource: "visitor",
+            failureKind: "auth_rejected",
+            status: 401
+          })
+        )
+      );
+      expect(warn).not.toHaveBeenCalled();
+      expect(JSON.stringify(records)).not.toMatch(/user-(key|id|secret)/);
+    } finally {
+      info.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("prefers a visitor's Raider.IO key over the server's configured key", async () => {
     // Break caught: a visitor who supplies their own key could still spend the
     // server's rate-limit budget, defeating the point of visitor-supplied

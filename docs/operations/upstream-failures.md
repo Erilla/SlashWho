@@ -1,0 +1,91 @@
+# Upstream failures
+
+Why a request to Blizzard, Warcraft Logs or Raider.IO failed, from the logs
+alone (#895). Every value here is from a closed set authored in source. No
+URL, message, body, token or character name is ever on one of these records.
+
+## The `upstream_failure` line
+
+Written at `warn` by the worker and the web service:
+
+| Field                      | Meaning                                                                |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `provider`                 | `blizzard`, `warcraftlogs` or `raiderio`                               |
+| `callKind`                 | The kind of request: `token`, `achievements`, `recent_reports`, ...    |
+| `failureKind`              | See below                                                              |
+| `status`                   | The HTTP status, where the answer's status was the failure             |
+| `graphqlCode`              | `complexity`, `validation`, `internal`, `unauthorized` or `other`      |
+| `keySource`                | `own` for the service's credentials, `visitor` for a visitor's         |
+| `runId` or `correlationId` | The run or request it happened in, to join to its own record           |
+| `suppressed`               | Outside any run or request only: repeats not logged since the last one |
+
+| `failureKind`      | What happened                                                        |
+| ------------------ | -------------------------------------------------------------------- |
+| `network`          | No answer, or a body that broke off part-way                         |
+| `timeout`          | The request's own deadline ended it                                  |
+| `auth_rejected`    | Our key or token was refused. Look at `callKind`: `token` is the key |
+| `http_status`      | Any other failing status                                             |
+| `malformed_body`   | A complete answer that was not JSON, such as a truncated body        |
+| `unexpected_shape` | JSON, but not the shape we read                                      |
+| `graphql_error`    | A Warcraft Logs error envelope                                       |
+
+A visitor's own key being refused is written at `info`: it is theirs to fix.
+
+Not reported, because it is not a failure or is reported elsewhere:
+
+- a request its caller gave up on, including one ended by the caller's own
+  deadline;
+- a 404, a missing or private Warcraft Logs report or character, a private
+  Raider.IO profile, and Raider.IO's "Could not find requested guild". A 404
+  from a Raider.IO guild endpoint is reported: those say "not found" with a
+  400;
+- throttling: a 429, or an answer with `Retry-After`, is an
+  `upstream_throttle` and counts as `...Throttles`;
+- Warcraft Logs' first refusal of a cached token, which is retried with a
+  fresh one. A second refusal is reported;
+- a Warcraft Logs answer that is valid JSON but that our decoders cannot read.
+  `limitationCode` and `limitationQuery` on `evidence_job` cover it.
+
+An outage can fail hundreds of requests in one run, so a run or request writes
+each distinct combination of the fields above once, and at most 20 lines.
+Outside any run or request each combination is written once a minute. **Count
+failures from the totals below, never from the lines.**
+
+## The totals
+
+`evidence_job`, `discovery_run` and `http_request` carry, per provider
+(`blizzard`, `warcraftLogs`, `raiderIo`), only when not zero:
+
+- `...FailedCalls`: failed requests, every kind;
+- `...FailedNetworkCalls`, `...FailedAuthCalls`, `...FailedHttpCalls`,
+  `...FailedMalformedCalls`, `...FailedShapeCalls` and
+  `warcraftLogsFailedGraphqlCalls`: the same by kind;
+- `raiderIoTimeoutCalls`: Raider.IO's timeouts.
+
+They count physical requests, so:
+
+- A failed count is not a failed run. A sweep retries a transient Blizzard
+  read once (#798); both attempts count, and the run can still complete.
+- One failed token request counts once in each run or request that was waiting
+  on it, however many of its reads were.
+- `blizzardTimeoutCalls` and `warcraftLogsTimeoutCalls` are older (#893) and
+  count differently: once for **each read** waiting on a token request that
+  timed out, and once for a character-ID lookup that ran out of its own time.
+  Either can therefore exceed `...FailedCalls`. For timed-out requests alone,
+  take `...FailedCalls` less the kinds above.
+- `raiderIoRankingsFailures` counts failed **lookups**, two requests each, so
+  it does not equal `raiderIoFailedCalls`. See
+  [evidence run cost](evidence-run-cost.md).
+
+## Reading them
+
+`railway logs` serves one deployment at a time and at most 5,000 lines:
+
+```bash
+railway logs <deployment-id> -s worker -e test --json -n 5000 --filter "upstream_failure"
+railway logs <deployment-id> -s web -e test --json -n 5000 --filter "upstream_failure"
+```
+
+For the totals, filter on `FailedCalls` instead. No line means no failure of
+the kinds above, so check that the deployment also has `evidence_job` or
+`http_request` records in the window before reading silence as health.

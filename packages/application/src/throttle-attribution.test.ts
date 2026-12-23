@@ -1,10 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import type { UpstreamFailureEvent } from "@slashwho/upstream-http";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createMeasurementScope, type MeasurementScope } from "./measurement";
 import {
   attributeThrottlesTo,
   bindThrottleScope,
   DB_POOL_WAIT_FIELDS,
+  FAILURE_LINE_INTERVAL_MS,
+  FAILURE_LINES_PER_UNIT,
+  failureFields,
+  failureReporter,
   recordDatabasePoolCheckout,
   recordUpstreamTimeout,
   throttleFields,
@@ -183,6 +188,166 @@ describe("upstream timeout counts (#893)", () => {
 
     expect(Object.keys(scope.totals()).sort()).toEqual(
       [...timeoutFields].sort()
+    );
+  });
+});
+
+describe("upstream failures (#895)", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const outage = (): UpstreamFailureEvent => ({
+    callKind: "achievements",
+    failureKind: "http_status",
+    status: 503
+  });
+  const recorder = () => ({ info: vi.fn(), warn: vi.fn() });
+
+  it("logs a repeated failure once per unit and counts every request", async () => {
+    // Break caught: an outage fails hundreds of requests in one run, and a
+    // line for each would bury the log it is meant to explain.
+    const logger = recorder();
+    const report = failureReporter(logger, "blizzard");
+    const scope = createMeasurementScope(() => 0);
+    await asUnit({ runId: "run-1" }, scope, async () => {
+      for (let index = 0; index < 300; index += 1) report(outage());
+      report({ callKind: "achievements", failureKind: "timeout" });
+    });
+    expect(scope.totals()).toEqual({
+      blizzardFailedCalls: 301,
+      blizzardFailedHttpCalls: 300
+    });
+    expect(logger.warn.mock.calls).toEqual([
+      [
+        {
+          event: "upstream_failure",
+          provider: "blizzard",
+          keySource: "own",
+          callKind: "achievements",
+          failureKind: "http_status",
+          status: 503,
+          graphqlCode: null,
+          runId: "run-1"
+        }
+      ],
+      [expect.objectContaining({ failureKind: "timeout", status: null })]
+    ]);
+  });
+
+  it("caps the distinct lines of one unit without capping the count", async () => {
+    const logger = recorder();
+    const report = failureReporter(logger, "raiderio");
+    const scope = createMeasurementScope(() => 0);
+    await asUnit({ runId: "run-1" }, scope, async () => {
+      for (let status = 500; status < 550; status += 1)
+        report({ callKind: "character", failureKind: "http_status", status });
+    });
+    expect(logger.warn).toHaveBeenCalledTimes(FAILURE_LINES_PER_UNIT);
+    expect(scope.totals()).toMatchObject({ raiderIoFailedCalls: 50 });
+  });
+
+  it("counts a shared token failure once in each unit waiting on it", async () => {
+    // Break caught: counting per waiting read would make one failed token
+    // request with many reads behind it look like many failures.
+    const logger = recorder();
+    const report = failureReporter(logger, "blizzard");
+    const shared: UpstreamFailureEvent = {
+      callKind: "token",
+      failureKind: "network"
+    };
+    const first = createMeasurementScope(() => 0);
+    const second = createMeasurementScope(() => 0);
+    await asUnit({ runId: "first" }, first, async () => {
+      for (let index = 0; index < 20; index += 1) report(shared);
+    });
+    await asUnit({ correlationId: "second" }, second, async () =>
+      report(shared)
+    );
+    for (const scope of [first, second])
+      expect(scope.totals()).toEqual({
+        blizzardFailedCalls: 1,
+        blizzardFailedNetworkCalls: 1
+      });
+    expect(logger.warn.mock.calls.map(([line]) => line)).toEqual([
+      expect.objectContaining({ runId: "first" }),
+      expect.objectContaining({ correlationId: "second" })
+    ]);
+  });
+
+  it("limits a repeated failure outside any unit by time, and says how many it held back", () => {
+    vi.useFakeTimers();
+    const logger = recorder();
+    const report = failureReporter(logger, "warcraftlogs");
+    for (let index = 0; index < 5; index += 1) report(outage());
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ suppressed: 0 })
+    );
+    vi.advanceTimersByTime(FAILURE_LINE_INTERVAL_MS);
+    report(outage());
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ suppressed: 4 })
+    );
+  });
+
+  it("says a visitor's key was refused, at info, apart from ours", async () => {
+    const logger = recorder();
+    const refused = (): UpstreamFailureEvent => ({
+      callKind: "token",
+      failureKind: "auth_rejected",
+      status: 401
+    });
+    await asUnit(
+      { correlationId: "c" },
+      createMeasurementScope(() => 0),
+      async () => {
+        failureReporter(logger, "warcraftlogs", "visitor")(refused());
+        failureReporter(logger, "warcraftlogs")(refused());
+        failureReporter(logger, "warcraftlogs", "visitor")(outage());
+      }
+    );
+    expect(logger.info.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          keySource: "visitor",
+          failureKind: "auth_rejected"
+        })
+      ]
+    ]);
+    expect(logger.warn.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          keySource: "own",
+          failureKind: "auth_rejected"
+        })
+      ],
+      [expect.objectContaining({ keySource: "visitor", status: 503 })]
+    ]);
+  });
+
+  it("lists every field it can write, and counts without a logger", async () => {
+    const scope = createMeasurementScope(() => 0);
+    await asUnit({ runId: "run" }, scope, async () => {
+      for (const provider of ["raiderio", "blizzard", "warcraftlogs"] as const)
+        for (const failureKind of [
+          "network",
+          "timeout",
+          "auth_rejected",
+          "http_status",
+          "malformed_body",
+          "unexpected_shape",
+          ...(provider === "warcraftlogs" ? (["graphql_error"] as const) : [])
+        ] as const)
+          failureReporter(
+            undefined,
+            provider
+          )({
+            callKind: "token",
+            failureKind
+          });
+    });
+    expect(Object.keys(scope.totals()).sort()).toEqual(
+      [...failureFields].sort()
     );
   });
 });

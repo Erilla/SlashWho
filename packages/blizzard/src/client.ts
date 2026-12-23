@@ -5,6 +5,7 @@ import {
   type CharacterKey
 } from "@slashwho/domain";
 import {
+  bodyFailureCause,
   classifyResponse,
   createClientCredentialsTokenSource,
   createUpstreamError,
@@ -12,12 +13,17 @@ import {
   isUpstreamFailure,
   nonEmptyString,
   record as valueRecord,
+  reportFailure,
   reportTimeout,
   requestDeadline,
+  responseFailureEvent,
   type ThrottleObserver,
   type TimeoutObserver,
+  type UpstreamCallKind,
   type UpstreamError,
-  type UpstreamFailure
+  type UpstreamFailure,
+  type UpstreamFailureCause,
+  type UpstreamFailureObserver
 } from "@slashwho/upstream-http";
 
 import type {
@@ -61,6 +67,8 @@ export type CreateBlizzardClientOptions = Readonly<{
   requestDeadlineMs?: number;
   /** Called for each read its own deadline ended, to be counted. */
   onTimeout?: TimeoutObserver;
+  /** Called for each request that failed, token included (#895). */
+  onFailure?: UpstreamFailureObserver;
 }>;
 
 /**
@@ -211,7 +219,8 @@ export function createBlizzardClient(
     url: new URL("/token", options.baseUrl ?? "https://oauth.battle.net"),
     clientId: options.clientId,
     clientSecret: options.clientSecret,
-    onThrottle: options.onThrottle
+    onThrottle: options.onThrottle,
+    onFailure: options.onFailure
   });
   const cachedClassNames = new Map<
     CharacterKey["region"],
@@ -222,6 +231,7 @@ export function createBlizzardClient(
     : undefined;
 
   async function request<T>(
+    callKind: UpstreamCallKind,
     url: URL,
     normalize: (value: unknown) => T | null,
     signal?: AbortSignal,
@@ -232,13 +242,15 @@ export function createBlizzardClient(
     const token = await accessToken(signal);
     await onProfileRequest?.();
     signal?.throwIfAborted();
-    if (!limiter) return send(url, token, normalize, signal, readBody);
+    if (!limiter) {
+      return send(callKind, url, token, normalize, signal, readBody);
+    }
     const acquire = () => limiter.acquire(signal);
     const release = await (waitForSlot ? waitForSlot(acquire) : acquire());
     // The slot is held until the body is read, so a slow body still counts
     // against the requests in flight.
     try {
-      return await send(url, token, normalize, signal, readBody);
+      return await send(callKind, url, token, normalize, signal, readBody);
     } finally {
       release();
     }
@@ -262,6 +274,7 @@ export function createBlizzardClient(
   }
 
   async function send<T>(
+    callKind: UpstreamCallKind,
     url: URL,
     token: string,
     normalize: (value: unknown) => T | null,
@@ -274,8 +287,11 @@ export function createBlizzardClient(
     // body is read once, never through a clone: in undici a collected clone
     // cancels the unread original.
     const deadline = requestDeadline(deadlineMs, signal);
+    const report = (failureKind: UpstreamFailureCause) =>
+      reportFailure(options.onFailure, { callKind, failureKind });
     const timedOut = () => {
       reportTimeout(options.onTimeout);
+      report("timeout");
       return createBlizzardError({ kind: "transient", failureCode: "timeout" });
     };
     let response: Response;
@@ -292,24 +308,37 @@ export function createBlizzardClient(
     } catch {
       if (signal?.aborted) throw signal.reason;
       if (deadline.expired()) throw timedOut();
+      report("network");
       throw createBlizzardError({ kind: "transient" });
     }
 
     signal?.throwIfAborted();
-    if (!response.ok)
-      throw createBlizzardError(responseFailure(response, options.onThrottle));
+    if (!response.ok) {
+      const failure = responseFailure(response, options.onThrottle);
+      reportFailure(
+        options.onFailure,
+        responseFailureEvent(callKind, response)
+      );
+      throw createBlizzardError(failure);
+    }
 
     let normalized: T | null;
+    let read = false;
     try {
-      normalized = normalize(await deadline.race(readBody(response)));
-    } catch {
+      const body = await deadline.race(readBody(response));
+      read = true;
+      normalized = normalize(body);
+    } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (deadline.expired()) throw timedOut();
+      report(read ? "unexpected_shape" : bodyFailureCause(error));
       throw createBlizzardError({ kind: "schema_drift" });
     }
     signal?.throwIfAborted();
-    if (normalized === null)
+    if (normalized === null) {
+      report("unexpected_shape");
       throw createBlizzardError({ kind: "schema_drift" });
+    }
     return normalized;
   }
 
@@ -352,6 +381,7 @@ export function createBlizzardClient(
     // the sweep observer, so it remains accounted for like every other
     // upstream call. The daily expiry bounds staleness across a live patch.
     const names = await request(
+      "playable_classes",
       playableClassIndexUrl(region),
       (value) => {
         const body = valueRecord(value);
@@ -398,6 +428,7 @@ export function createBlizzardClient(
   ): Promise<readonly BlizzardRosterCharacter[]> {
     const key = validCharacterKey(root);
     const profile = await request(
+      "character_profile",
       profileUrl(key),
       (value) => valueRecord(value),
       signal,
@@ -410,8 +441,13 @@ export function createBlizzardClient(
     const name = guild && nonEmptyString(guild.name);
     const realm = guild && valueRecord(guild.realm);
     const realmSlug = realm && nonEmptyString(realm.slug);
-    if (!name || !realmSlug)
+    if (!name || !realmSlug) {
+      reportFailure(options.onFailure, {
+        callKind: "character_profile",
+        failureKind: "unexpected_shape"
+      });
       throw createBlizzardError({ kind: "schema_drift" });
+    }
 
     return getGuildRosterByIdentity(
       { name, region: key.region, realm: realmSlug },
@@ -436,6 +472,7 @@ export function createBlizzardClient(
     );
 
     return request(
+      "guild_roster",
       rosterUrl(
         validGuildIdentity.region,
         validGuildIdentity.realm,
@@ -476,6 +513,7 @@ export function createBlizzardClient(
     const parser = options.fingerprintParser;
     if (!parser) {
       return request(
+        "achievements",
         achievementsUrl(validKey),
         fingerprintFromResponse,
         signal,
@@ -486,12 +524,18 @@ export function createBlizzardClient(
     // The body is read as bytes and parsed by the parser, so the body read is
     // what the request's slot is held for, as before.
     return request(
+      "achievements",
       achievementsUrl(validKey),
       (value) => value as AchievementFingerprint | null,
       signal,
       onProfileRequest,
       waitForSlot,
-      async (response) => parser.parse(await response.arrayBuffer())
+      async (response) => {
+        const parsed = await parser.parse(await response.arrayBuffer());
+        // Thrown as `response.json()` would, so both read paths fail alike.
+        if (parsed === "malformed") throw new SyntaxError();
+        return parsed;
+      }
     );
   }
 
@@ -503,6 +547,7 @@ export function createBlizzardClient(
   ): Promise<readonly CompletedAchievement[]> {
     const validKey = validCharacterKey(key);
     return request(
+      "achievements",
       achievementsUrl(validKey),
       completedAchievementsFromResponse,
       signal,

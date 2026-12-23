@@ -20,6 +20,16 @@ export {
   type ClientCredentialsTokenSourceOptions
 } from "./token-source";
 export {
+  bodyFailureCause,
+  reportFailure,
+  responseFailureEvent,
+  type UpstreamCallKind,
+  type UpstreamFailureCause,
+  type UpstreamFailureEvent,
+  type UpstreamFailureObserver,
+  type UpstreamGraphqlCode
+} from "./failure-event";
+export {
   reportTimeout,
   requestDeadline,
   type RequestDeadline,
