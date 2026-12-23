@@ -57,6 +57,13 @@ export type WarcraftLogsLimitation = Readonly<{
    * run of its own. Absent, the code decides.
    */
   retryable?: false;
+  /**
+   * Set on a `private` or `not_found` read from an HTTP 403 or 404: the API
+   * refused the request, as a firewall or an outage does, and said nothing
+   * about the thing asked for. One in a GraphQL answer is about that thing
+   * and carries no mark (#850).
+   */
+  fromHttpStatus?: true;
 }>;
 
 /**

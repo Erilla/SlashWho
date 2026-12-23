@@ -90,14 +90,16 @@ type GroupOutcome =
 /**
  * Whether a failed request speaks for the report it asked about and nothing
  * else. Read before `toParseLimitation`, which drops what tells a zone
- * nobody is ranked in from an outage. A refused token, a timeout, a throttle
- * and a body that is not JSON are the service's, and stop the run asking.
+ * nobody is ranked in from an outage. A refused token, a timeout, a throttle,
+ * an HTTP 403 or 404 and a body that is not JSON are the service's, and stop
+ * the run asking.
  */
 function concernsOneReport(limitation: WarcraftLogsLimitation): boolean {
   return (
-    limitation.code === "private" ||
-    limitation.code === "not_found" ||
-    limitation.failureCode === "unranked_zone"
+    !limitation.fromHttpStatus &&
+    (limitation.code === "private" ||
+      limitation.code === "not_found" ||
+      limitation.failureCode === "unranked_zone")
   );
 }
 
@@ -105,12 +107,14 @@ function concernsOneReport(limitation: WarcraftLogsLimitation): boolean {
  * Whether asking for this report again would only fail again. Both read as
  * `parse_unavailable`, whose retry has no attempt limit, so one such report
  * could keep an otherwise finished character collecting. A private report
- * needs no mark: its own code earns no retry.
+ * needs no mark: its own code earns no retry. An HTTP 404 is the API's, and
+ * keeps its retry.
  */
 function neverReadable(limitation: WarcraftLogsLimitation): boolean {
   return (
-    limitation.code === "not_found" ||
-    limitation.failureCode === "unranked_zone"
+    !limitation.fromHttpStatus &&
+    (limitation.code === "not_found" ||
+      limitation.failureCode === "unranked_zone")
   );
 }
 

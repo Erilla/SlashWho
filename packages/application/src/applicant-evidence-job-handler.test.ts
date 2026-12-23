@@ -9409,6 +9409,17 @@ describe("a report that can never be read (#850)", () => {
     expect(published.parseLimitationCode).toBe("parse_unavailable");
   });
 
+  it("still retries an HTTP 404, which is the API's and not the report's", async () => {
+    const published = await collect({
+      only: async () => new Response("", { status: 404 })
+    });
+
+    expect(published.parseLimitationCode).toBe("parse_unavailable");
+    expect(published.retryAfterAt).toEqual(
+      new Date("2026-09-13T12:16:00.000Z")
+    );
+  });
+
   it.each([
     ["a rate limit", throttle, "a", "b"],
     ["a rate limit first", throttle, "b", "a"],

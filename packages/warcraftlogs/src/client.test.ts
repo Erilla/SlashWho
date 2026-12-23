@@ -6070,7 +6070,8 @@ describe("Warcraft Logs gateway", () => {
 
       await expect(client.resolveCharacter(key)).resolves.toEqual({
         kind: "limitation",
-        code: "private"
+        code: "private",
+        fromHttpStatus: true
       });
       expect(counts()).toEqual({ tokens: 1, requests: 1 });
     });

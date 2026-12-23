@@ -394,8 +394,8 @@ report would throw away the answers paid for beside it.
   only its own fights unread. A missing report or an unranked zone reads as
   `parse_unavailable` but schedules no retry, because asking again would meet
   the same answer; anything retryable in the same run still does.
-- **Any other failure stops new requests.** A throttle, a timeout, an outage or
-  a refused token does this. The requests already sent are waited for and their
+- **Any other failure stops new requests.** A throttle, a timeout, an outage, a
+  refused token, or an HTTP 403 or 404 from the API itself does this. The requests already sent are waited for and their
   answers kept, so such a run can send up to three more than it used to, and a
   few more when the failure is slow to show. A timeout also skips the identity
   request, so what was read is not applied and is asked for again.

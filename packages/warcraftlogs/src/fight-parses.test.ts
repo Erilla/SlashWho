@@ -135,6 +135,9 @@ const refused = (message: string) => () =>
 const missing = refused("This report does not exist.");
 const closed = refused("This report is private.");
 const unrankedZone = refused("Unable to load rankings data for this zone.");
+// The API itself refusing us, as a firewall does, not one report's answer.
+const blocked = () => new Response("", { status: 403 });
+const gone = () => new Response("", { status: 404 });
 const outage = () => new Response("", { status: 503 });
 const throttle = () =>
   new Response("", { status: 429, headers: { "Retry-After": "120" } });
@@ -329,6 +332,10 @@ describe("fight parses read several reports at once (#850)", () => {
     ["a throttle", throttle, "parse_rate_limited"],
     ["an outage", outage, "parse_unavailable"],
     ["a refused token", refusedToken, "parse_unavailable"],
+    // Break caught: read as one report's, either would let the run send its
+    // whole cap into a service refusing it.
+    ["an HTTP 403", blocked, "parse_private"],
+    ["an HTTP 404", gone, "parse_unavailable"],
     ["an unrecognised error", refused("Something"), "parse_unavailable"]
   ])(
     "sends nothing new after %s and keeps the answers in flight",
@@ -353,6 +360,8 @@ describe("fight parses read several reports at once (#850)", () => {
       expect(parsed).toContain(code(2));
       expect(parsed).not.toContain(code(1));
       expect(limitations).toEqual([limitation]);
+      // The service may recover, so none of these is marked as final.
+      expect(result.parseLimitations?.[0]).not.toHaveProperty("retryable");
       expect(result.troubledRaidIds.parses).toEqual(
         codes(12)
           .filter((item) => !parsed.includes(item))
