@@ -4,6 +4,7 @@ import {
   createWorkTracker,
   defaultWorkUsageSources,
   LOOP_DELAY_PROBE_MS,
+  PARSER_USAGE_FIELDS,
   WORK_USAGE_FIELDS,
   type WorkUsageSources,
   type WorkWindow
@@ -167,6 +168,48 @@ describe("createWorkTracker", () => {
     );
     for (const value of Object.values(usage))
       expect(Number.isFinite(value)).toBe(true);
+  });
+
+  describe("parser threads (#959)", () => {
+    /** A tracker over a scripted parser pool, already busy before the work. */
+    function parserTracker() {
+      const pool = { reading: { active: 500, idle: 500, parses: 9 } };
+      const tracker = createWorkTracker({
+        ...fakeSources().sources,
+        parserThreads: () => ({ ...pool.reading })
+      });
+      return { pool, tracker };
+    }
+
+    it("measures the pool's threads from the start of the work", async () => {
+      const { pool, tracker } = parserTracker();
+      const usage = await tracker.track(async (window) => {
+        pool.reading = { active: 1_700, idle: 3_300, parses: 40 };
+        return window.usage();
+      });
+      expect(usage).toMatchObject({
+        parserEventLoopActiveMs: 1_200,
+        parserEventLoopUtilization: 0.3
+      });
+      expect(Object.keys(usage).sort()).toEqual(
+        [...WORK_USAGE_FIELDS, ...PARSER_USAGE_FIELDS, "overlapping"].sort()
+      );
+    });
+
+    it.each([
+      // Threads left idle by an earlier delivery still accrue idle time.
+      ["no parse reached a thread", { active: 500, idle: 4_500, parses: 9 }],
+      // A thread that died before its first reply was never measured.
+      ["its threads were never read", { active: 500, idle: 500, parses: 10 }]
+    ])("leaves the fields off when %s", async (_name, reading) => {
+      const { pool, tracker } = parserTracker();
+      const usage = await tracker.track(async (window) => {
+        pool.reading = reading;
+        return window.usage();
+      });
+      for (const field of PARSER_USAGE_FIELDS)
+        expect(usage).not.toHaveProperty(field);
+    });
   });
 
   it("measures this process with the default sources", async () => {

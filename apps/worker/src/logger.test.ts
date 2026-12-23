@@ -11,6 +11,7 @@ import { PassThrough } from "node:stream";
 import {
   PROCESS_STATS_FIELDS,
   RANKINGS_FAILURE_FIELDS,
+  PARSER_USAGE_FIELDS,
   WORK_USAGE_FIELDS,
   failureFields,
   noBestEffortFailures
@@ -980,7 +981,7 @@ describe("worker logger", () => {
     });
   });
 
-  it("keeps every discovery_run usage field (#878)", () => {
+  it("keeps every discovery_run usage field (#878, #959)", () => {
     // Break caught: the record spreads the job tracker's fields, and the
     // measurement pattern admits none of them, so a name missing here would
     // be dropped from every discovery_run without a test failing.
@@ -993,7 +994,7 @@ describe("worker logger", () => {
       runId: "00000000-0000-4000-8000-000000000001",
       overlappingJobs: 2
     };
-    WORK_USAGE_FIELDS.forEach((field, index) => {
+    [...WORK_USAGE_FIELDS, ...PARSER_USAGE_FIELDS].forEach((field, index) => {
       record[field] = 1_000 + index;
     });
 

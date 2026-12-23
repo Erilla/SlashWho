@@ -6,7 +6,8 @@ export type {
   FingerprintParser,
   FingerprintParserPool,
   ParserFallback,
-  ParserThreadDeath
+  ParserThreadDeath,
+  ParserThreadUsage
 } from "./fingerprint-parser";
 export { compareFingerprints } from "./fingerprint";
 export type {

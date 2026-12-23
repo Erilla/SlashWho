@@ -152,9 +152,11 @@ export {
   createWorkTracker,
   defaultWorkUsageSources,
   LOOP_DELAY_PROBE_MS,
+  PARSER_USAGE_FIELDS,
   WORK_USAGE_FIELDS
 } from "./work-usage";
 export type {
+  ParserThreadsReading,
   WorkTracker,
   WorkUsage,
   WorkUsageSources,

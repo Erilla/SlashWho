@@ -402,8 +402,108 @@ describe("fingerprint parser pool fallback", () => {
   });
 });
 
+describe("fingerprint parser pool thread usage (#959)", () => {
+  /** A pool of scripted threads, in the order they start. */
+  function scriptedPool(size: number) {
+    const fakes: FakeWorker[] = [];
+    const pool = createFingerprintParserPool(size, {
+      createWorker: () => {
+        const fake = new FakeWorker();
+        fakes.push(fake);
+        return asWorker(fake);
+      }
+    });
+    return { pool, fakes };
+  }
+
+  it("reads nothing before a thread starts, and a real thread's busy time after", async () => {
+    const pool = createFingerprintParserPool(1);
+    expect(pool.threadUsage()).toEqual({ active: 0, idle: 0, parses: 0 });
+    const large = {
+      achievements: Array.from({ length: 50_000 }, (_, id) => ({
+        id,
+        completed_timestamp: id + 1
+      }))
+    };
+    await pool.parse(encode(large));
+    const usage = pool.threadUsage();
+    expect(usage.active).toBeGreaterThan(0);
+    expect(usage.parses).toBe(1);
+    await pool.close();
+  });
+
+  it("sums every thread and counts the parses they were given", () => {
+    const { pool, fakes } = scriptedPool(2);
+    void pool.parse(encode(small));
+    void pool.parse(encode(small));
+    void pool.parse(encode(small));
+    fakes[0]!.loop = { active: 30, idle: 70 };
+    fakes[1]!.loop = { active: 5, idle: 45 };
+    expect(pool.threadUsage()).toEqual({ active: 35, idle: 115, parses: 3 });
+  });
+
+  it("keeps a dead thread's time when another replaces it", async () => {
+    // Break caught: an exited thread reads as zeros, so summing live threads
+    // alone makes the total fall and a delivery's delta come out negative.
+    const { pool, fakes } = scriptedPool(1);
+    const first = pool.parse(encode(small));
+    fakes[0]!.loop = { active: 30, idle: 70 };
+    // Its reply is the last time the pool sees the thread alive.
+    fakes[0]!.emit("message", { id: 0, pairs: null });
+    await first;
+    fakes[0]!.loop = { active: 0, idle: 0 };
+    fakes[0]!.emit("error", new Error("died"));
+    fakes[0]!.emit("exit", 1);
+    expect(pool.threadUsage()).toEqual({ active: 30, idle: 70, parses: 1 });
+
+    void pool.parse(encode(small));
+    fakes[1]!.loop = { active: 4, idle: 6 };
+    expect(pool.threadUsage()).toEqual({ active: 34, idle: 76, parses: 2 });
+  });
+
+  it("ignores the reading of a thread that is being terminated", async () => {
+    // Break caught: Node 22 reads a terminating thread as idle -1 with all of
+    // its idle time counted as active.
+    const { pool, fakes } = scriptedPool(1);
+    void pool.parse(encode(small));
+    fakes[0]!.loop = { active: 30, idle: 70 };
+    pool.threadUsage();
+    fakes[0]!.loop = { active: 101, idle: -1 };
+    expect(pool.threadUsage()).toMatchObject({ active: 30, idle: 70 });
+  });
+
+  it("keeps the total after close(), counting no parse run here", async () => {
+    const { pool, fakes } = scriptedPool(1);
+    void pool.parse(encode(small));
+    fakes[0]!.loop = { active: 30, idle: 70 };
+    const closing = pool.close();
+    fakes[0]!.loop = { active: 0, idle: 0 };
+    await closing;
+    await pool.parse(encode(small));
+    expect(pool.threadUsage()).toEqual({ active: 30, idle: 70, parses: 1 });
+  });
+
+  it("does not count a parse its thread would not accept", async () => {
+    const pool = createFingerprintParserPool(1, {
+      createWorker: () =>
+        asWorker(
+          new FakeWorker(() => {
+            throw new TypeError("could not clone");
+          })
+        )
+    });
+    await pool.parse(encode(small));
+    expect(pool.threadUsage().parses).toBe(0);
+    await pool.close();
+  });
+});
+
 /** A stand-in thread that never answers, so a test decides how it ends. */
 class FakeWorker extends EventEmitter {
+  loop = { active: 0, idle: 0 };
+  readonly performance = {
+    eventLoopUtilization: () => ({ ...this.loop, utilization: 0 })
+  };
   constructor(private readonly onPost?: () => void) {
     super();
   }

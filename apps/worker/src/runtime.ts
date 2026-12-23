@@ -19,6 +19,7 @@ import {
   logFailure,
   createProcessStatsSampler,
   createWorkTracker,
+  defaultWorkUsageSources,
   type ProcessStatsSampler,
   type DiscoveryJobHandler,
   type DiscoveryJobHandlerOptions,
@@ -31,7 +32,8 @@ import {
   createBlizzardClient,
   createFingerprintParserPool,
   type ParserFallback,
-  type ParserThreadDeath
+  type ParserThreadDeath,
+  type ParserThreadUsage
 } from "@slashwho/blizzard";
 import {
   collectCharacterEvidenceQueueName,
@@ -424,6 +426,8 @@ export type FingerprintIntegration = Pick<
   closeFingerprintParser?: () => Promise<void>;
   /** Parses the threads still owe, for `worker_process` (#877). */
   fingerprintParserPending?: () => number;
+  /** The threads' cumulative loop time, for `discovery_run` (#959). */
+  fingerprintParserUsage?: () => ParserThreadUsage;
 };
 
 /**
@@ -499,6 +503,7 @@ export function createFingerprintIntegration(
   return {
     closeFingerprintParser: () => parserPool.close(),
     fingerprintParserPending: () => parserPool.pendingParses(),
+    fingerprintParserUsage: () => parserPool.threadUsage(),
     blizzardGateway: createBlizzardClient({
       fetch: globalThis.fetch,
       clientId: config.blizzardClientId,
@@ -734,6 +739,7 @@ type WorkerHandlers = Readonly<{
   fingerprintAlertNotifier: FingerprintAlertNotifier | undefined;
   closeFingerprintParser: (() => Promise<void>) | undefined;
   fingerprintParserPending: (() => number) | undefined;
+  fingerprintParserUsage: (() => ParserThreadUsage) | undefined;
   /** Closed after the job queue drains, so the last outcomes still go out. */
   announcements: AnnouncementQueue;
 }>;
@@ -765,6 +771,7 @@ function buildHandlers(
   const {
     closeFingerprintParser,
     fingerprintParserPending,
+    fingerprintParserUsage,
     ...fingerprintOptions
   } = fingerprintIntegration ?? {};
   const handler = dependencies.createHandler({
@@ -889,6 +896,7 @@ function buildHandlers(
     fingerprintAlertNotifier,
     closeFingerprintParser,
     fingerprintParserPending,
+    fingerprintParserUsage,
     announcements
   };
 }
@@ -1811,7 +1819,10 @@ export async function createWorkerRuntime(
     });
     // Every pg-boss handler runs as one tracked job, so a discovery_run can
     // say how many others shared the process while it ran (#878).
-    const jobs = createWorkTracker();
+    const jobs = createWorkTracker({
+      ...defaultWorkUsageSources(),
+      parserThreads: handlers.fingerprintParserUsage
+    });
     const admitFingerprintRun = fingerprintAdmissionWork(
       context,
       dispatchAdmittedFingerprintRun
