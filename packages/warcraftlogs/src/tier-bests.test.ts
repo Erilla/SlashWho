@@ -338,6 +338,17 @@ describe("best parses by rankings zone (#975)", () => {
       tierBests: [],
       parseLimitation: { code: "parse_unavailable" }
     });
+    // The history page itself is unreadable, so the scan is limited too.
+    const drifted = await read(
+      [{ ...abyss, killedAt: "not a date" }],
+      {},
+      { plan }
+    );
+    expect(drifted.result).toMatchObject({
+      kills: [],
+      tierBests: [{ raidId: "44" }, { raidId: "46" }],
+      limitation: { code: "schema_drift" }
+    });
   });
 
   it("asks a concluded zone that ranked nothing only once", async () => {

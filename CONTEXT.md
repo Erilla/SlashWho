@@ -113,7 +113,9 @@ _Avoid_: Stale link, retracted link (a retraction deletes the observation)
 A raid tier whose evidence for one character is stored indefinitely and never
 re-queried. A tier becomes terminal only when its current-content window has
 closed, the run that read it reported no limitation for it, and every kill in
-it has settled. A raid with no catalogued window is never terminal. It is
+it has settled. Best parses are the exception on the second point: a rankings
+zone that answered cleanly is terminal even when the history scan fell short.
+A raid with no catalogued window is never terminal. It is
 recorded per collection domain, so a fix to one kind of evidence re-collects
 that kind alone. The percentiles it freezes are treated as final by policy,
 not because a ranking cannot move.
