@@ -2257,6 +2257,60 @@ export function createEvidenceRepositories(
         );
       },
 
+      async openRunCost(opening) {
+        // The request counts default to zero, so they are written as null:
+        // unknown until the attempt records them. `recorded_at` is left at the
+        // opening when the row is cancelled, which keeps it ahead of the
+        // attempts that followed.
+        await pool.query(
+          `INSERT INTO character_evidence_run_costs (
+             run_id, attempt, outcome, credentials,
+             points_limit_per_hour, points_remaining_before,
+             points_reset_in_seconds_before,
+             request_cap_used, parse_request_cap_used,
+             mode, origin, tier_search_raid_id,
+             queue_wait_ms, slot_wait_ms,
+             history_scan_requests, history_actor_requests,
+             zone_rankings_requests, fight_parses_requests,
+             ranking_identities_requests, guild_attendance_requests,
+             guild_report_requests, report_hydration_requests,
+             raiderio_logged_encounter_requests, character_guilds_requests
+           )
+           VALUES ($1, $2, 'running', $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                   $12, $13, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, NULL)
+           ON CONFLICT (run_id, attempt) DO NOTHING`,
+          [
+            opening.runId,
+            opening.attempt,
+            opening.credentials,
+            opening.pointsLimitPerHour,
+            opening.pointsRemainingBefore,
+            opening.pointsResetInSecondsBefore,
+            opening.requestCapUsed,
+            opening.parseRequestCapUsed,
+            opening.mode,
+            opening.origin,
+            opening.tierSearchRaidId,
+            opening.queueWaitMs,
+            opening.slotWaitMs
+          ]
+        );
+      },
+
+      async closeCancelledRunCosts() {
+        const result = await pool.query(
+          `UPDATE character_evidence_run_costs cost
+              SET outcome = 'cancelled'
+             FROM character_evidence_runs run
+            WHERE run.id = cost.run_id
+              AND cost.outcome = 'running'
+              AND (run.attempt > cost.attempt
+                   OR run.status NOT IN ('queued', 'running', 'retrying'))`
+        );
+        return result.rowCount ?? 0;
+      },
+
       async clearExpiredRunCosts(cutoff) {
         if (Number.isNaN(cutoff.valueOf())) {
           throw new RangeError("character_evidence_run_cost_cutoff_invalid");

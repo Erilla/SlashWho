@@ -5,6 +5,7 @@ import type {
   CharacterRaiderIoFirstKillInput,
   EvidenceRunPhase,
   EvidenceRunCost,
+  EvidenceRunCostOpening,
   RaiderIoLoggedEncounterAnswers,
   StagedEvidenceCollection,
   StoredKillTier,
@@ -27,6 +28,7 @@ import { supportedRaidCatalogue, type CharacterKey } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  COST_OPENING_WAIT_MS,
   createApplicantEvidenceJobHandler,
   type ApplicantEvidenceJobHandlerOptions,
   type ApplicantEvidenceStore
@@ -199,6 +201,7 @@ function store(
     async recordRunCost(cost) {
       costs.push(cost);
     },
+    async openRunCost() {},
     async stageCollection(runId, payload) {
       staged.set(runId, payload);
     },
@@ -1553,6 +1556,7 @@ describe("applicant evidence job handler", () => {
       hydratedFightUrls: vi.fn().mockResolvedValue([]),
       collectedTierZones: vi.fn().mockResolvedValue([]),
       recordRunCost: vi.fn().mockResolvedValue(undefined),
+      openRunCost: vi.fn().mockResolvedValue(undefined),
       storedEvidenceTiers: vi.fn().mockResolvedValue({ kills: [], wipes: [] }),
       terminalTiers: vi.fn().mockResolvedValue([]),
       markTerminalTiers: vi.fn().mockResolvedValue(undefined)
@@ -2809,6 +2813,7 @@ describe("applicant evidence job handler", () => {
         async fail() {},
         async recordLimitation() {},
         async recordRunCost() {},
+        async openRunCost() {},
         async storedEvidenceTiers() {
           return { kills: [], wipes: [] };
         },
@@ -3861,6 +3866,206 @@ describe("applicant evidence job handler", () => {
         ]);
       });
 
+      describe("the opening row (#890)", () => {
+        // An aborted attempt records no cost, so without this row a deploy's
+        // spend reads as an outsider's at the next handover.
+        const working = (signal = new AbortController().signal) => ({
+          attempt: 2,
+          maxAttempts: 3,
+          signal,
+          slotWaitMs: 0
+        });
+        const collected = {
+          kind: "evidence" as const,
+          parsedFightUrls: [],
+          troubledRaidIds: { parses: [], tierBests: [] },
+          tierBests: [],
+          kills: [],
+          wipes: []
+        };
+
+        it("is written before anything is collected, with what is already known", async () => {
+          const order: string[] = [];
+          const openings: EvidenceRunCostOpening[] = [];
+          const { costs, store: evidence } = recordingStore({
+            async openRunCost(opening) {
+              order.push("opened");
+              openings.push(opening);
+            }
+          });
+          await handlerFor({
+            ...baseOptions(),
+            evidence,
+            warcraftLogs: {
+              ...openGate,
+              getRateLimit: async () => ({
+                kind: "rate_limit" as const,
+                limitPerHour: 18_000,
+                pointsSpentThisHour: 1_000,
+                pointsResetInSeconds: 949
+              }),
+              getFirstKillReports: async () => {
+                order.push("collected");
+                return collected;
+              }
+            }
+          }).execute("run-open-1", working());
+
+          expect(order).toEqual(["opened", "collected"]);
+          expect(openings).toEqual([
+            {
+              runId: "run-open-1",
+              attempt: 2,
+              credentials: "own",
+              mode: "full",
+              origin: "unknown",
+              tierSearchRaidId: null,
+              pointsLimitPerHour: 18_000,
+              pointsRemainingBefore: 17_000,
+              pointsResetInSecondsBefore: 949,
+              requestCapUsed: costs[0]!.requestCapUsed,
+              parseRequestCapUsed: costs[0]!.parseRequestCapUsed,
+              // Not measured is null; a measured zero stays zero.
+              queueWaitMs: null,
+              slotWaitMs: 0
+            }
+          ]);
+        });
+
+        it("is not written for an attempt the points gate refuses", async () => {
+          const openRunCost = vi.fn(async () => {});
+          const { store: evidence } = recordingStore({ openRunCost });
+          await expect(
+            handlerFor({
+              ...baseOptions(),
+              evidence,
+              pointsReserve: 500,
+              warcraftLogs: {
+                getFirstKillReports: async () => collected,
+                getRateLimit: async () => ({
+                  kind: "rate_limit" as const,
+                  limitPerHour: 18_000,
+                  pointsSpentThisHour: 17_900,
+                  pointsResetInSeconds: 60
+                })
+              }
+            }).execute("run-open-2", working())
+          ).rejects.toThrow();
+          expect(openRunCost).not.toHaveBeenCalled();
+        });
+
+        it("does not fail the run when it cannot be written", async () => {
+          const records: Array<Record<string, unknown>> = [];
+          const { costs, store: evidence } = recordingStore({
+            async openRunCost() {
+              throw new Error("insert failed");
+            }
+          });
+          await handlerFor({
+            ...baseOptions(),
+            evidence,
+            logger: recordingLogger((record) => records.push(record))
+          }).execute("run-open-3", working());
+
+          expect(costs).toHaveLength(1);
+          expect(records).toEqual([
+            {
+              event: "evidence_run_cost_open_failed",
+              runId: "run-open-3",
+              errorName: "Error",
+              errorCode: null
+            },
+            expect.objectContaining({ outcome: "complete" })
+          ]);
+        });
+
+        it("stops waiting for a slow write and collects", async () => {
+          vi.useFakeTimers();
+          try {
+            const records: Array<Record<string, unknown>> = [];
+            const { costs, store: evidence } = recordingStore({
+              openRunCost: () => new Promise<void>(() => {})
+            });
+            const execution = handlerFor({
+              ...baseOptions(),
+              evidence,
+              logger: recordingLogger((record) => records.push(record))
+            }).execute("run-open-4", working());
+            await vi.advanceTimersByTimeAsync(COST_OPENING_WAIT_MS - 1);
+            expect(costs).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            await execution;
+
+            expect(costs).toHaveLength(1);
+            expect(records[0]).toEqual({
+              event: "evidence_run_cost_open_failed",
+              runId: "run-open-4",
+              errorName: "Error",
+              errorCode: "evidence_run_cost_open_timed_out"
+            });
+          } finally {
+            vi.useRealTimers();
+          }
+        });
+
+        it("ends at once on an abort while the write is in flight", async () => {
+          // Break caught: a deploy landing on a slow insert would spend the
+          // shutdown budget on a measurement and lose the outcome.
+          const controller = new AbortController();
+          let rejectWrite!: (error: Error) => void;
+          let started!: () => void;
+          const writing = new Promise<void>((resolve) => (started = resolve));
+          const getFirstKillReports = vi.fn(async () => collected);
+          const records: Array<Record<string, unknown>> = [];
+          const { costs, store: evidence } = recordingStore({
+            openRunCost: () => {
+              started();
+              return new Promise<void>((_, reject) => (rejectWrite = reject));
+            }
+          });
+          const execution = handlerFor({
+            ...baseOptions(),
+            evidence,
+            warcraftLogs: { ...openGate, getFirstKillReports },
+            logger: recordingLogger((record) => records.push(record))
+          }).execute("run-open-5", working(controller.signal));
+          await writing;
+          controller.abort(new Error("worker_shutdown"));
+
+          // Never settled by the write: it is still pending here.
+          await expect(execution).rejects.toThrow("worker_shutdown");
+          expect(getFirstKillReports).not.toHaveBeenCalled();
+          expect(costs).toEqual([]);
+          expect(records).toEqual([
+            expect.objectContaining({ outcome: "cancelled" })
+          ]);
+          // A late failure is logged, never an unhandled rejection.
+          rejectWrite(new Error("late"));
+          await vi.waitFor(() => expect(records).toHaveLength(2));
+        });
+
+        it("is all a cancelled collection writes", async () => {
+          const controller = new AbortController();
+          const openRunCost = vi.fn(async () => {});
+          const { costs, store: evidence } = recordingStore({ openRunCost });
+          await expect(
+            handlerFor({
+              ...baseOptions(),
+              evidence,
+              warcraftLogs: {
+                ...openGate,
+                getFirstKillReports: async () => {
+                  controller.abort(new Error("worker_shutdown"));
+                  throw controller.signal.reason;
+                }
+              }
+            }).execute("run-open-6", working(controller.signal))
+          ).rejects.toThrow("worker_shutdown");
+          expect(openRunCost).toHaveBeenCalledOnce();
+          expect(costs).toEqual([]);
+        });
+      });
+
       it("completes the run when the cost cannot be stored", async () => {
         // A measurement that could not be written is not a run that failed.
         const published: string[] = [];
@@ -3932,6 +4137,7 @@ describe("applicant evidence job handler", () => {
         async fail() {},
         async recordLimitation() {},
         async recordRunCost() {},
+        async openRunCost() {},
         async storedEvidenceTiers() {
           return { kills: [], wipes: [] };
         },

@@ -142,6 +142,8 @@ const allowlist = new Set([
   "republished",
   // Staged collections whose publish failed (#872).
   "republishFailed",
+  // Cost rows of attempts that ended without recording one (#890).
+  "cancelledRunCosts",
   // The applicant watcher's poll and drain counts.
   "baseline",
   "rebaselined",

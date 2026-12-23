@@ -102,6 +102,7 @@ export type {
   EvidenceMonitorPhase,
   EvidenceMonitorRun,
   EvidenceRunCost,
+  EvidenceRunCostOpening,
   RaiderIoRankingsFailureCounts,
   EvidenceReservationResult,
   EvidenceRunCredentials,

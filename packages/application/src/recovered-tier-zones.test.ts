@@ -94,6 +94,7 @@ function character(
     async fail() {},
     async recordLimitation() {},
     async recordRunCost() {},
+    async openRunCost() {},
     async stageCollection(_id, payload) {
       staged = JSON.parse(JSON.stringify(payload)) as StagedEvidenceCollection;
     },

@@ -7,6 +7,7 @@ import type {
   DiscoveryWorkContext,
   EmptyAttendanceSearch,
   EvidenceRunCost,
+  EvidenceRunCostOpening,
   EvidenceRunOrigin,
   EvidenceRunPhase,
   RaiderIoFirstKillsPublication,
@@ -280,6 +281,11 @@ export type ApplicantEvidenceStore = {
    * deployment logs (#342).
    */
   recordRunCost(cost: EvidenceRunCost): Promise<void>;
+  /**
+   * Opens this attempt's cost row before it collects, so one cancelled by a
+   * deploy still leaves a row (#890). `recordRunCost` replaces it.
+   */
+  openRunCost(opening: EvidenceRunCostOpening): Promise<void>;
   /**
    * Verified kills whose night an attendance search covered to the end and
    * found empty since `searchedSince` (#434). Optional: a store without it
@@ -784,6 +790,9 @@ type EvidenceJobRecord = {
   limitationQuery: WarcraftLogsQueryType | null;
   durationMs: number;
 } & BestEffortFailureFields;
+
+/** How long an attempt waits for its opening cost row to be written (#890). */
+export const COST_OPENING_WAIT_MS = 1_000;
 
 /**
  * What one attempt has learned about itself so far. The phases of `execute`
@@ -1291,6 +1300,62 @@ export function createApplicantEvidenceJobHandler(
   }
 
   /**
+   * Opens the attempt's cost row before it collects anything (#890). An aborted
+   * attempt records no cost, by design, so this is all that says it ran.
+   *
+   * Waited for no longer than `COST_OPENING_WAIT_MS`, and not past an abort: a
+   * slow database must not hold up the collection or the shutdown. A write
+   * left behind may still land, and never overwrites a recorded cost.
+   */
+  async function openCost(state: AttemptState, runId: string): Promise<void> {
+    const { context, record, tierSearchRaidId } = state;
+    const { signal } = context;
+    if (signal.aborted) return;
+    const failed = (error: unknown) =>
+      logFailure(
+        options.logger,
+        { event: "evidence_run_cost_open_failed", runId: state.job.runId },
+        error
+      );
+    let stopWaiting = () => {};
+    const waitedEnough = new Promise<void>((resolve) => {
+      const onAbort = () => resolve();
+      const timer = setTimeout(() => {
+        failed(new Error("evidence_run_cost_open_timed_out"));
+        resolve();
+      }, COST_OPENING_WAIT_MS);
+      signal.addEventListener("abort", onAbort, { once: true });
+      stopWaiting = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+      };
+    });
+    // `bestEffort` never rejects, so the write left behind by the race cannot
+    // surface as an unhandled rejection.
+    const written = bestEffort(
+      () =>
+        options.evidence.openRunCost({
+          runId,
+          attempt: context.attempt,
+          credentials: state.credentials,
+          mode: tierSearchRaidId === undefined ? "full" : "tier_search",
+          origin: record.origin ?? "unknown",
+          tierSearchRaidId: tierSearchRaidId ?? null,
+          pointsLimitPerHour: record.pointsLimitPerHour,
+          pointsRemainingBefore: record.pointsRemainingBefore,
+          pointsResetInSecondsBefore: record.pointsResetInSecondsBefore,
+          requestCapUsed: record.requestCapUsed,
+          parseRequestCapUsed: record.parseRequestCapUsed,
+          queueWaitMs: record.queueWaitMs,
+          slotWaitMs: record.slotWaitMs
+        }),
+      failed
+    );
+    await Promise.race([written, waitedEnough]);
+    stopWaiting();
+  }
+
+  /**
    * Stores what this attempt spent and the configuration it spent it under,
    * so the points budget can be re-derived by query (#342).
    */
@@ -1639,6 +1704,8 @@ export function createApplicantEvidenceJobHandler(
             terminalRaidIds.tierBests.delete(String(rankingsZone.zoneId));
           }
         }
+        await openCost(state, run.id);
+        activeContext.signal.throwIfAborted();
         state.collectionBegan = true;
         // This must match reservation exactly. Rebuilding only the WCL subset
         // makes real provider ids unknown to the ledger that owns them.
@@ -2902,7 +2969,8 @@ export function createApplicantEvidenceJobHandler(
         // cancelled run a deliberately tight budget to record its outcome
         // before the container goes, and the catch above already spends one
         // database write inside it. A lost cost row costs a sample; a lost
-        // outcome costs the run, so this never competes for that window.
+        // outcome costs the run, so this never competes for that window. The
+        // row `openCost` left says the attempt ran, and the sweep closes it.
         if (state.claimedRunId !== undefined && !activeContext.signal.aborted) {
           await recordCost(state, state.claimedRunId);
         }

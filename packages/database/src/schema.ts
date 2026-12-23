@@ -1364,7 +1364,11 @@ export const characterEvidenceRunCosts = pgTable(
     recordedAt: timestamp("recorded_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
-    /** How the attempt ended, as the `evidence_job` record names it. */
+    /**
+     * How the attempt ended, as the `evidence_job` record names it. `running`
+     * is an attempt that has not recorded its end; the five-minute sweep makes
+     * it `cancelled` once nothing can be working on it (#890).
+     */
     outcome: text("outcome").notNull(),
     /**
      * Whose allowance was spent, as a class rather than an identity: the scan
@@ -1410,8 +1414,11 @@ export const characterEvidenceRunCosts = pgTable(
      */
     requestCapUsed: integer("request_cap_used").notNull(),
     parseRequestCapUsed: integer("parse_request_cap_used").notNull(),
-    /** The per-class upstream request counts already on the log line. */
-    historyScanRequests: integer("history_scan_requests").default(0).notNull(),
+    /**
+     * The per-class upstream request counts already on the log line. Null only
+     * on a `running` or `cancelled` row, whose counts are unknown, not zero.
+     */
+    historyScanRequests: integer("history_scan_requests").default(0),
     /**
      * `ReportActors`, at most one per history page, loading the actors of the
      * page's reports that hold a Mythic encounter fight (#712). Part of the
@@ -1419,25 +1426,19 @@ export const characterEvidenceRunCosts = pgTable(
      * `history_scan_requests`. Rows from before #712 read zero: their pages
      * carried actors themselves.
      */
-    historyActorRequests: integer("history_actor_requests")
-      .default(0)
-      .notNull(),
-    zoneRankingsRequests: integer("zone_rankings_requests")
-      .default(0)
-      .notNull(),
-    fightParsesRequests: integer("fight_parses_requests").default(0).notNull(),
-    rankingIdentitiesRequests: integer("ranking_identities_requests")
-      .default(0)
-      .notNull(),
+    historyActorRequests: integer("history_actor_requests").default(0),
+    zoneRankingsRequests: integer("zone_rankings_requests").default(0),
+    fightParsesRequests: integer("fight_parses_requests").default(0),
+    rankingIdentitiesRequests: integer("ranking_identities_requests").default(
+      0
+    ),
     /**
      * Attendance recovery, counted apart from `history_scan_requests`, which
      * before this column counted it too: the three share one scan cap, and a
      * row from before the split reads zero here with its recovery inside the
      * history count.
      */
-    guildAttendanceRequests: integer("guild_attendance_requests")
-      .default(0)
-      .notNull(),
+    guildAttendanceRequests: integer("guild_attendance_requests").default(0),
     /**
      * `GuildReports`, one per page of a guild's reports from the night of a
      * kill attendance recovery searches for (#712). Recovery walked attendance
@@ -1445,10 +1446,8 @@ export const characterEvidenceRunCosts = pgTable(
      * `guild_attendance_requests` and read zero here. Tier searches still walk
      * attendance.
      */
-    guildReportRequests: integer("guild_report_requests").default(0).notNull(),
-    reportHydrationRequests: integer("report_hydration_requests")
-      .default(0)
-      .notNull(),
+    guildReportRequests: integer("guild_report_requests").default(0),
+    reportHydrationRequests: integer("report_hydration_requests").default(0),
     /**
      * What recovery was asked to do and what it yielded. Null means the step
      * did not run -- Raider.IO not asked, or no attendance searched -- and is
@@ -1515,14 +1514,10 @@ export const characterEvidenceRunCosts = pgTable(
     /** Raider.IO logged-encounter reads (#732). Zero on a run that read none. */
     raiderIoLoggedEncounterRequests: integer(
       "raiderio_logged_encounter_requests"
-    )
-      .default(0)
-      .notNull(),
+    ).default(0),
     blizzardAchievementsRequests: integer("blizzard_achievements_requests"),
     /** `CharacterGuilds`, which only a tier search reads. */
-    characterGuildsRequests: integer("character_guilds_requests")
-      .default(0)
-      .notNull(),
+    characterGuildsRequests: integer("character_guilds_requests").default(0),
     /**
      * What a tier search was asked for and what it yielded. Null on a run that
      * searched no tier, and never a zero for one: a search not made is not a
@@ -1572,6 +1567,10 @@ export const characterEvidenceRunCosts = pgTable(
     check(
       "character_evidence_run_costs_credentials_check",
       sql`${table.credentials} in ('own', 'visitor')`
+    ),
+    check(
+      "character_evidence_run_costs_requests_check",
+      sql`${table.outcome} IN ('running', 'cancelled') OR num_nulls(${table.historyScanRequests}, ${table.historyActorRequests}, ${table.zoneRankingsRequests}, ${table.fightParsesRequests}, ${table.rankingIdentitiesRequests}, ${table.guildAttendanceRequests}, ${table.guildReportRequests}, ${table.reportHydrationRequests}, ${table.raiderIoLoggedEncounterRequests}, ${table.characterGuildsRequests}) = 0`
     )
   ]
 );

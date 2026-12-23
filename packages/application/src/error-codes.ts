@@ -81,6 +81,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "evidence_phase_transition_invalid",
   "evidence_phase_unknown",
   "evidence_points_budget_low",
+  "evidence_run_cost_open_timed_out",
   "expected_row_missing",
   "fingerprint_admission_dispatch_limit_out_of_range",
   "fingerprint_admission_enqueue_not_created",

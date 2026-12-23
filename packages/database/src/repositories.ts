@@ -1132,6 +1132,31 @@ export type RaiderIoRankingsFailureCounts = Readonly<{
 }>;
 
 /**
+ * What is known of an attempt before it collects anything (#890): the budget
+ * it was given and the allowance it opened on. Stored as a `running` cost row,
+ * so an attempt cancelled by a deploy still leaves one.
+ */
+export type EvidenceRunCostOpening = Readonly<
+  Pick<
+    EvidenceRunCost,
+    | "runId"
+    | "attempt"
+    | "credentials"
+    | "pointsLimitPerHour"
+    | "pointsRemainingBefore"
+    | "requestCapUsed"
+    | "parseRequestCapUsed"
+  > & {
+    pointsResetInSecondsBefore: number | null;
+    mode: EvidenceRunMode;
+    origin: EvidenceRunOrigin;
+    tierSearchRaidId: string | null;
+    queueWaitMs: number | null;
+    slotWaitMs: number | null;
+  }
+>;
+
+/**
  * What one attempt of an evidence run spent, and the configuration it spent it
  * under. Written once per attempt, from the same record the `evidence_job` log
  * line is built from, so the table and the log can never disagree.
@@ -1705,6 +1730,18 @@ export interface EvidenceRepository {
    * cheaper than a lost run.
    */
   recordRunCost(cost: EvidenceRunCost): Promise<void>;
+  /**
+   * Opens an attempt's cost row as `running`, with its spend and request
+   * counts null (#890). `recordRunCost` replaces it. Never overwrites a row, so
+   * one that lands late cannot undo a recorded cost.
+   */
+  openRunCost(opening: EvidenceRunCostOpening): Promise<void>;
+  /**
+   * Marks `cancelled` every `running` cost row whose attempt has ended: its
+   * run was claimed by a later attempt, or is no longer active. Returns how
+   * many. The attempt itself may still record its cost, which then wins.
+   */
+  closeCancelledRunCosts(): Promise<number>;
   /**
    * Drops cost rows recorded before `cutoff`. Retention is deliberately weeks
    * rather than years: the question this table answers is always "what does a

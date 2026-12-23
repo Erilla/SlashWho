@@ -634,6 +634,10 @@ function createMemoryRepositories(): Repositories {
         return 0;
       },
       async recordRunCost() {},
+      async openRunCost() {},
+      async closeCancelledRunCosts() {
+        return 0;
+      },
       async pruneSupersededEvidence() {
         throw new Error("not_used");
       },

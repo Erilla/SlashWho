@@ -1143,6 +1143,14 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
   } catch (error) {
     logFailure(logger, { event: "evidence_recovery_failed" }, error);
   }
+  // After recovery, so a run it has just settled has its cost row closed on
+  // the same tick (#890). Guarded like the rest: this is only bookkeeping.
+  let cancelledRunCosts = 0;
+  try {
+    cancelledRunCosts = await repositories.evidence.closeCancelledRunCosts();
+  } catch (error) {
+    logFailure(logger, { event: "evidence_run_cost_close_failed" }, error);
+  }
   let resumed: number;
   try {
     resumed = await resumeWaitingEvidence(repositories.evidence, queue, {
@@ -1161,6 +1169,7 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
         released,
         republished,
         republishFailed,
+        cancelledRunCosts,
         durationMs: elapsedMs(clock, sweepStartedAt)
       },
       error
@@ -1177,6 +1186,7 @@ async function evidenceResumeSweep(context: WorkerContext): Promise<void> {
     released,
     republished,
     republishFailed,
+    cancelledRunCosts,
     durationMs: elapsedMs(clock, sweepStartedAt)
   });
 }
