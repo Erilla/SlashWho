@@ -4,16 +4,23 @@
  * limitation. It knows nothing about characters, reports or rankings.
  */
 import {
+  bodyFailureCause,
   classifyResponse,
   createClientCredentialsTokenSource,
   isUpstreamFailure,
   nonEmptyString,
   record,
+  reportFailure,
   reportTimeout,
   requestDeadline,
+  responseFailureEvent,
   type ThrottleObserver,
   type TimeoutObserver,
-  type UpstreamFailure
+  type UpstreamCallKind,
+  type UpstreamFailure,
+  type UpstreamFailureEvent,
+  type UpstreamFailureObserver,
+  type UpstreamGraphqlCode
 } from "@slashwho/upstream-http";
 
 import type { WarcraftLogsLimitation } from "./types";
@@ -154,10 +161,65 @@ function graphQlErrorLimitation(value: unknown): WarcraftLogsLimitation | null {
   return { kind: "limitation", code: "unavailable" };
 }
 
+/**
+ * An error envelope's cause, for the log. Only a member of the closed set
+ * ever leaves here: the code and message are matched, never passed on. A
+ * query over the complexity ceiling is told by its message, whose wording is
+ * the GraphQL library's own.
+ */
+function graphqlCode(value: unknown): UpstreamGraphqlCode {
+  const error = firstGraphQlError(value);
+  if (/\bquery complexity\b/.test(error?.message ?? "")) return "complexity";
+  switch (error?.code) {
+    case "UNAUTHORIZED":
+    case "UNAUTHENTICATED":
+      return "unauthorized";
+    case "BAD_USER_INPUT":
+    case "GRAPHQL_PARSE_FAILED":
+    case "GRAPHQL_VALIDATION_FAILED":
+      return "validation";
+    case "INTERNAL_SERVER_ERROR":
+      return "internal";
+    default:
+      return error?.message === "internal server error" ? "internal" : "other";
+  }
+}
+
+const callKinds: ReadonlyMap<string, UpstreamCallKind> = new Map([
+  ["ResolveCharacter", "resolve_character"],
+  ["ResolveCharacterById", "resolve_character_by_id"],
+  ["RecentReports", "recent_reports"],
+  ["ReportActors", "report_actors"],
+  ["GuildAttendance", "guild_attendance"],
+  ["GuildReports", "guild_reports"],
+  ["CharacterGuilds", "character_guilds"],
+  ["ReportByCode", "report_by_code"],
+  ["HistoricRaidZones", "historic_raid_zones"],
+  ["HistoricZoneRankings", "historic_zone_rankings"],
+  ["HistoricEncounterRankings", "historic_encounter_rankings"],
+  ["HistoricRankedReport", "historic_ranked_report"],
+  ["ReportFightParses", "report_fight_parses"],
+  ["CharacterZoneParses", "character_zone_parses"],
+  ["RateLimit", "rate_limit"],
+  ["RankingCharacterIdentities", "ranking_character_identities"]
+]);
+
+/** The kind of request a query is, by the operation name `queries.ts` gave it. */
+export function queryCallKind(query: string): UpstreamCallKind {
+  const operation = /^\s*query\s+(\w+)/.exec(query)?.[1];
+  return (operation && callKinds.get(operation)) || "other";
+}
+
 export type GraphqlVariables = Record<
   string,
   string | number | readonly number[]
 >;
+
+/** A refused token, and what to report if it is refused again. */
+type AuthRejected = Readonly<{
+  kind: "auth_rejected";
+  event: UpstreamFailureEvent;
+}>;
 
 export type WarcraftLogsTransport = Readonly<{
   graphql(
@@ -178,6 +240,8 @@ export function createTransport(
     requestDeadlineMs?: number;
     /** Called for each request its own deadline ended, token included. */
     onTimeout?: TimeoutObserver;
+    /** Called for each request that failed, token included (#895). */
+    onFailure?: UpstreamFailureObserver;
   }>
 ): WarcraftLogsTransport {
   const baseUrl = options.baseUrl;
@@ -192,7 +256,8 @@ export function createTransport(
     url: new URL("/oauth/token", baseUrl ?? "https://www.warcraftlogs.com"),
     clientId: options.clientId,
     clientSecret: options.clientSecret,
-    onThrottle: options.onThrottle
+    onThrottle: options.onThrottle,
+    onFailure: options.onFailure
   });
 
   function graphqlUrl(): URL {
@@ -228,7 +293,8 @@ export function createTransport(
    * refusal drops the cached token and asks once more with a fresh one. A
    * refusal that survives that is ours to fix, not the character's: it reads
    * as `unavailable`, which retries, never as `private`, which does not and
-   * which lets a stored kill go (#563).
+   * which lets a stored kill go (#563). Only that second refusal is reported
+   * as a failure: the first is recovered from.
    */
   async function graphql(
     query: string,
@@ -236,24 +302,34 @@ export function createTransport(
     signal?: AbortSignal
   ): Promise<GraphqlResult> {
     const first = await graphqlOnce(query, variables, signal);
-    if (first !== "auth_rejected") return first;
+    if (first.kind !== "auth_rejected") return first;
     const second = await graphqlOnce(query, variables, signal);
-    return second === "auth_rejected" ? authLimitation : second;
+    if (second.kind !== "auth_rejected") return second;
+    reportFailure(options.onFailure, second.event);
+    return authLimitation;
   }
 
   async function graphqlOnce(
     query: string,
     variables: GraphqlVariables,
     signal?: AbortSignal
-  ): Promise<GraphqlResult | "auth_rejected"> {
+  ): Promise<GraphqlResult | AuthRejected> {
     const token = await accessToken(signal);
     if (typeof token !== "string") return token;
     signal?.throwIfAborted();
-    const rejected = () => {
+    const callKind = queryCallKind(query);
+    const report = (event: Omit<UpstreamFailureEvent, "callKind">) =>
+      reportFailure(options.onFailure, { callKind, ...event });
+    const rejected = (
+      cause: Pick<UpstreamFailureEvent, "status" | "graphqlCode">
+    ): AuthRejected => {
       // Only the token this request carried. A concurrent request may
       // already have replaced it with a fresh one.
       tokens.invalidate(token);
-      return "auth_rejected" as const;
+      return {
+        kind: "auth_rejected",
+        event: { callKind, failureKind: "auth_rejected", ...cause }
+      };
     };
 
     // Each attempt, the auth retry included, has a deadline of its own, so
@@ -265,6 +341,7 @@ export function createTransport(
     const deadline = requestDeadline(deadlineMs, signal);
     const timedOut = () => {
       reportTimeout(options.onTimeout);
+      report({ failureKind: "timeout" });
       return timeoutLimitation;
     };
     let response: Response;
@@ -284,23 +361,39 @@ export function createTransport(
     } catch {
       if (signal?.aborted) throw signal.reason;
       if (deadline.expired()) return timedOut();
+      report({ failureKind: "network" });
       return { kind: "limitation", code: "unavailable" };
     }
 
     signal?.throwIfAborted();
-    if (response.status === 401) return rejected();
-    if (!response.ok) return responseLimitation(response, options.onThrottle);
+    if (response.status === 401) return rejected({ status: 401 });
+    if (!response.ok) {
+      reportFailure(
+        options.onFailure,
+        responseFailureEvent(callKind, response)
+      );
+      return responseLimitation(response, options.onThrottle);
+    }
     let body: unknown;
     try {
       body = await deadline.race(response.json());
-    } catch {
+    } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (deadline.expired()) return timedOut();
+      report({ failureKind: bodyFailureCause(error) });
       return { kind: "limitation", code: "schema_drift" };
     }
     signal?.throwIfAborted();
-    if (graphQlAuthRejected(body)) return rejected();
-    return graphQlErrorLimitation(body) ?? { kind: "success", value: body };
+    if (graphQlAuthRejected(body)) {
+      return rejected({ graphqlCode: graphqlCode(body) });
+    }
+    const limitation = graphQlErrorLimitation(body);
+    if (!limitation) return { kind: "success", value: body };
+    // A missing or private thing is an answer about it, not a failure.
+    if (limitation.code === "unavailable") {
+      report({ failureKind: "graphql_error", graphqlCode: graphqlCode(body) });
+    }
+    return limitation;
   }
 
   return { graphql };

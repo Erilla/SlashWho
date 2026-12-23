@@ -1,5 +1,11 @@
 import { requestDeadline, type RequestDeadline } from "./deadline";
 import { createUpstreamError, type UpstreamFailure } from "./failure";
+import {
+  bodyFailureCause,
+  reportFailure,
+  type UpstreamFailureEvent,
+  type UpstreamFailureObserver
+} from "./failure-event";
 import { finiteNumber, nonEmptyString, record } from "./narrow";
 import { classifyResponse, type ThrottleObserver } from "./response";
 
@@ -11,6 +17,13 @@ export type ClientCredentialsTokenSourceOptions = Readonly<{
   clientId: string;
   clientSecret: string;
   onThrottle?: ThrottleObserver | undefined;
+  /**
+   * Called for a token request that failed, by each caller still waiting on
+   * it and in that caller's own async context, always with the same event
+   * object: every run the failure reaches can name it, and none counts it
+   * twice.
+   */
+  onFailure?: UpstreamFailureObserver | undefined;
   /** How long one token request may take. Defaults to 15 seconds. */
   deadlineMs?: number;
 }>;
@@ -50,15 +63,34 @@ export function createClientCredentialsTokenSource(
   let cached: CachedToken | undefined;
   let pending: Promise<string> | undefined;
 
-  const fail = (failure: UpstreamFailure) =>
-    createUpstreamError(options.provider, failure);
+  // What each thrown failure is reported as; a throttle has no entry.
+  const events = new WeakMap<object, UpstreamFailureEvent>();
+
+  const fail = (
+    failure: UpstreamFailure,
+    event?: Omit<UpstreamFailureEvent, "callKind">
+  ) => {
+    const error = createUpstreamError(options.provider, failure);
+    if (event) events.set(error, { callKind: "token", ...event });
+    return error;
+  };
+  const timedOut = () => fail(tokenTimeout, { failureKind: "timeout" });
 
   async function token(signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted();
     pending ??= fetchToken(requestDeadline(deadlineMs)).finally(() => {
       pending = undefined;
     });
-    const value = await pending;
+    let value: string;
+    try {
+      value = await pending;
+    } catch (error) {
+      // A caller that has given up is not waiting on this any more.
+      if (!signal?.aborted && typeof error === "object" && error !== null) {
+        reportFailure(options.onFailure, events.get(error));
+      }
+      throw error;
+    }
     signal?.throwIfAborted();
     return value;
   }
@@ -85,25 +117,43 @@ export function createClientCredentialsTokenSource(
         })
       );
     } catch {
-      throw fail(deadline.expired() ? tokenTimeout : { kind: "transient" });
+      throw deadline.expired()
+        ? timedOut()
+        : fail({ kind: "transient" }, { failureKind: "network" });
     }
 
-    if (deadline.expired()) throw fail(tokenTimeout);
+    if (deadline.expired()) throw timedOut();
     if (!response.ok) {
       // The token endpoint answers for our credentials, never for the thing
       // a caller asked about: a refusal here is ours, so it must not read as
       // `not_found` or `forbidden`, which are statements about that thing
       // (#563).
-      const failure = classifyResponse(response, options.onThrottle);
+      let throttled = false;
+      const failure = classifyResponse(response, (event) => {
+        throttled = true;
+        options.onThrottle?.(event);
+      });
+      const { status } = response;
       throw fail(
-        failure.kind === "transient"
-          ? failure
-          : { kind: "transient", status: response.status }
+        failure.kind === "transient" ? failure : { kind: "transient", status },
+        throttled
+          ? undefined
+          : {
+              // The endpoint refusing our credentials, as against failing.
+              failureKind:
+                status === 400 || status === 401 || status === 403
+                  ? "auth_rejected"
+                  : "http_status",
+              status
+            }
       );
     }
 
+    let parsed = false;
     try {
-      const body = record(await deadline.race(response.json()));
+      const json: unknown = await deadline.race(response.json());
+      parsed = true;
+      const body = record(json);
       if (deadline.expired()) throw new Error("token_deadline");
       const value = body && nonEmptyString(body.access_token);
       const expiresIn = body && finiteNumber(body.expires_in);
@@ -115,9 +165,12 @@ export function createClientCredentialsTokenSource(
         expiresAt: Date.now() + Math.max(0, expiresIn * 1_000 - 60_000)
       };
       return value;
-    } catch {
-      if (deadline.expired()) throw fail(tokenTimeout);
-      throw fail({ kind: "schema_drift" });
+    } catch (error) {
+      if (deadline.expired()) throw timedOut();
+      throw fail(
+        { kind: "schema_drift" },
+        { failureKind: parsed ? "unexpected_shape" : bodyFailureCause(error) }
+      );
     }
   }
 

@@ -8,13 +8,15 @@ import {
   logFailure,
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
+  failureReporter,
   throttleReporter,
   timeoutCounter,
   type ApplicantDossierService,
   type ApplicationConfig,
   type BotDossierService,
   type SearchService,
-  type StructuredLogger
+  type StructuredLogger,
+  type UpstreamFailureObserver
 } from "@slashwho/application";
 import {
   createDiscoveryQueue,
@@ -170,6 +172,7 @@ export type WebContainerDependencies = Readonly<{
     timeoutMs: number;
     accessKey?: string | undefined;
     onThrottle?(event: { retryAfterMs: number | undefined }): void;
+    onFailure?: UpstreamFailureObserver;
   }): RaiderIoGateway;
   createBlizzardGateway(options: {
     fetch: typeof globalThis.fetch;
@@ -177,6 +180,7 @@ export type WebContainerDependencies = Readonly<{
     clientSecret: string;
     baseUrl?: string | undefined;
     onThrottle?(event: { retryAfterMs: number | undefined }): void;
+    onFailure?: UpstreamFailureObserver;
     onTimeout?(): void;
     requestLimits?: RequestLimits;
   }): BlizzardGateway;
@@ -187,6 +191,7 @@ export type WebContainerDependencies = Readonly<{
     clientSecret: string;
     baseUrl?: string;
     onThrottle?(event: { retryAfterMs: number | undefined }): void;
+    onFailure?: UpstreamFailureObserver;
     onTimeout?(): void;
   }): Pick<WarcraftLogsGateway, "resolveCharacterById">;
   createApplicantDossierService(options: {
@@ -316,7 +321,8 @@ export async function createWebContainer(
       baseUrl: config.dossier.raiderIoBaseUrl,
       timeoutMs: config.dossier.raiderIoTimeoutMs,
       accessKey: config.dossier.raiderIoAccessKey,
-      onThrottle: throttleReporter(webLogger, "raiderio")
+      onThrottle: throttleReporter(webLogger, "raiderio"),
+      onFailure: failureReporter(webLogger, "raiderio")
     });
     const searches = dependencies.createSearchService({
       repositories,
@@ -335,6 +341,7 @@ export async function createWebContainer(
         clientSecret: config.dossier.blizzardClientSecret,
         baseUrl: config.dossier.blizzardBaseUrl,
         onThrottle: throttleReporter(webLogger, "blizzard"),
+        onFailure: failureReporter(webLogger, "blizzard"),
         onTimeout: timeoutCounter("blizzard"),
         requestLimits: BLIZZARD_WEB_REQUEST_LIMITS
       }),
@@ -356,11 +363,12 @@ export async function createWebContainer(
       dependencies.createWarcraftLogsGateway ?? createWarcraftLogsClient;
     const characterIds = createCharacterIdResolver({
       credentials: config.dossier.warcraftLogs,
-      createGateway: (credentials) =>
+      createGateway: (credentials, keySource) =>
         createWarcraftLogsGateway({
           fetch: globalThis.fetch,
           ...credentials,
           onThrottle: throttleReporter(webLogger, "warcraftlogs"),
+          onFailure: failureReporter(webLogger, "warcraftlogs", keySource),
           onTimeout: timeoutCounter("warcraftlogs")
         })
     });

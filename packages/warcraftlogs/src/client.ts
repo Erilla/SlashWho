@@ -1,7 +1,8 @@
 import type { CharacterKey } from "@slashwho/domain";
 import type {
   ThrottleObserver,
-  TimeoutObserver
+  TimeoutObserver,
+  UpstreamFailureObserver
 } from "@slashwho/upstream-http";
 
 import { stopAfterFirstTimeout, type ClientContext } from "./collect/context";
@@ -37,6 +38,8 @@ export type CreateWarcraftLogsClientOptions = Readonly<{
   requestDeadlineMs?: number;
   /** Called for each request its own deadline ended, to be counted. */
   onTimeout?: TimeoutObserver;
+  /** Called for each request that failed, token included (#895). */
+  onFailure?: UpstreamFailureObserver;
   /** Times each request for `onRequest`. Injected so tests control it. */
   monotonic?: () => number;
 }>;
@@ -60,7 +63,8 @@ export function createWarcraftLogsClient(
     ...(options.requestDeadlineMs === undefined
       ? {}
       : { requestDeadlineMs: options.requestDeadlineMs }),
-    ...(options.onTimeout ? { onTimeout: options.onTimeout } : {})
+    ...(options.onTimeout ? { onTimeout: options.onTimeout } : {}),
+    ...(options.onFailure ? { onFailure: options.onFailure } : {})
   });
   const ctx: ClientContext = {
     graphql,

@@ -7,6 +7,7 @@ import {
   DB_POOL_EXHAUSTED_FIELD,
   DB_POOL_WAIT_FIELDS,
   RANKINGS_FAILURE_FIELDS,
+  failureFields,
   throttleFields,
   timeoutFields,
   WORK_USAGE_FIELDS
@@ -149,6 +150,31 @@ const expectedPerformanceFields = [
   "warcraftLogsRetryAfterMaxMs",
   "blizzardTimeoutCalls",
   "warcraftLogsTimeoutCalls",
+  "raiderIoFailedCalls",
+  "raiderIoFailedNetworkCalls",
+  "raiderIoFailedAuthCalls",
+  "raiderIoFailedHttpCalls",
+  "raiderIoFailedMalformedCalls",
+  "raiderIoFailedShapeCalls",
+  "raiderIoTimeoutCalls",
+  "blizzardFailedCalls",
+  "blizzardFailedNetworkCalls",
+  "blizzardFailedAuthCalls",
+  "blizzardFailedHttpCalls",
+  "blizzardFailedMalformedCalls",
+  "blizzardFailedShapeCalls",
+  "warcraftLogsFailedCalls",
+  "warcraftLogsFailedNetworkCalls",
+  "warcraftLogsFailedAuthCalls",
+  "warcraftLogsFailedHttpCalls",
+  "warcraftLogsFailedMalformedCalls",
+  "warcraftLogsFailedShapeCalls",
+  "warcraftLogsFailedGraphqlCalls",
+  "keySource",
+  "callKind",
+  "failureKind",
+  "graphqlCode",
+  "suppressed",
   "cacheHits",
   "cacheMisses",
   "cacheShared",
@@ -702,6 +728,42 @@ it("allowlists every upstream timeout count a web request can be charged", () =>
   ]);
   expect(timeoutFields.filter((field) => !allowedFields.has(field))).toEqual(
     []
+  );
+});
+
+it("writes every upstream_failure field and failure count (#895)", () => {
+  // Break caught: the counts are template literals the source scan cannot
+  // see, so a missing allowlist entry would drop them from http_request.
+  const lines: string[] = [];
+  const logger = createWebLogger({
+    write: (line: string) => void lines.push(line)
+  });
+  const failure = {
+    event: "upstream_failure",
+    provider: "warcraftlogs",
+    keySource: "own",
+    callKind: "recent_reports",
+    failureKind: "graphql_error",
+    status: 200,
+    graphqlCode: "complexity",
+    suppressed: 3,
+    correlationId: "c-1"
+  };
+  const counted: Record<string, unknown> = { event: "http_request" };
+  failureFields.forEach((field, index) => {
+    counted[field] = index + 1;
+  });
+
+  logger.warn(failure);
+  logger.warn(counted);
+
+  // Whole records, so no `droppedFields` either.
+  expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual(
+    [failure, counted].map((record) => ({
+      level: 40,
+      time: expect.any(Number),
+      ...record
+    }))
   );
 });
 

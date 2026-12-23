@@ -5,14 +5,20 @@ import {
   type CharacterKey
 } from "@slashwho/domain";
 import {
+  bodyFailureCause,
   classifyResponse,
   createUpstreamError,
   isUpstreamFailure,
+  reportFailure,
   reportThrottle,
+  responseFailureEvent,
   retryAfterMs,
   type ThrottleObserver,
+  type UpstreamCallKind,
   type UpstreamError,
-  type UpstreamFailure
+  type UpstreamFailure,
+  type UpstreamFailureCause,
+  type UpstreamFailureObserver
 } from "@slashwho/upstream-http";
 import { z } from "zod";
 import {
@@ -346,6 +352,8 @@ export type CreateRaiderIoClientOptions = {
   timeoutMs: number;
   accessKey?: string | undefined;
   onThrottle?: ThrottleObserver;
+  /** Called for each request that failed (#895). */
+  onFailure?: UpstreamFailureObserver;
 };
 
 function createRaiderIoError(failure: UpstreamFailure): UpstreamError {
@@ -475,6 +483,7 @@ export function createRaiderIoClient(
   }
 
   async function request<T>(
+    callKind: UpstreamCallKind,
     url: URL,
     normalize: (value: unknown) => T,
     signal?: AbortSignal,
@@ -490,6 +499,17 @@ export function createRaiderIoClient(
     const requestSignal = signal
       ? AbortSignal.any([signal, timeoutSignal])
       : timeoutSignal;
+    const report = (failureKind: UpstreamFailureCause) =>
+      reportFailure(options.onFailure, { callKind, failureKind });
+    // This request ended with no usable answer: by its own timeout, which is
+    // told from the caller's abort by which signal fired and never by an
+    // error's name, or by the network.
+    const interrupted = () => {
+      report(timeoutSignal.aborted ? "timeout" : "network");
+      return Object.assign(createRaiderIoError({ kind: "transient" }), {
+        rankingTimeout: timeoutSignal.aborted
+      });
+    };
     let response: Response;
     try {
       reportPhysicalRequest(onPhysicalRequest);
@@ -508,9 +528,7 @@ export function createRaiderIoClient(
       });
     } catch {
       if (signal?.aborted) throw signal.reason;
-      throw Object.assign(createRaiderIoError({ kind: "transient" }), {
-        rankingTimeout: timeoutSignal.aborted
-      });
+      throw interrupted();
     }
 
     signal?.throwIfAborted();
@@ -551,17 +569,12 @@ export function createRaiderIoClient(
         } catch (error) {
           if (signal?.aborted) throw signal.reason;
           if (requestSignal.aborted || !(error instanceof SyntaxError)) {
-            throw Object.assign(createRaiderIoError({ kind: "transient" }), {
-              rankingTimeout: timeoutSignal.aborted
-            });
+            throw interrupted();
           }
           // Only malformed JSON retains the status classification.
         }
         signal?.throwIfAborted();
-        if (requestSignal.aborted)
-          throw Object.assign(createRaiderIoError({ kind: "transient" }), {
-            rankingTimeout: timeoutSignal.aborted
-          });
+        if (requestSignal.aborted) throw interrupted();
         if (
           typeof body === "object" &&
           body !== null &&
@@ -571,21 +584,38 @@ export function createRaiderIoClient(
           throw new GuildNotFound();
         }
       }
+      // A private profile's 403 and a thing that is not there are answers. A
+      // guild endpoint's 404 is neither: it says "not found" with a 400 (#908).
+      if (guildPath && response.status === 404) {
+        if (guildBackoff === undefined)
+          reportFailure(options.onFailure, {
+            callKind,
+            failureKind: "http_status",
+            status: 404
+          });
+      } else if (
+        guildBackoff === undefined &&
+        !(callKind === "user_profile" && response.status === 403)
+      ) {
+        reportFailure(
+          options.onFailure,
+          responseFailureEvent(callKind, response)
+        );
+      }
       throw createRaiderIoError(failure);
     }
 
     let value: unknown;
+    let read = false;
     try {
       value = await response.json();
+      read = true;
       signal?.throwIfAborted();
       return normalize(value);
-    } catch {
+    } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      if (requestSignal.aborted) {
-        throw Object.assign(createRaiderIoError({ kind: "transient" }), {
-          rankingTimeout: timeoutSignal.aborted
-        });
-      }
+      if (requestSignal.aborted) throw interrupted();
+      report(read ? "unexpected_shape" : bodyFailureCause(error));
       throw createRaiderIoError({ kind: "schema_drift" });
     }
   }
@@ -612,6 +642,7 @@ export function createRaiderIoClient(
       .join("/");
 
     return request(
+      "character",
       new URL(`/${path}`, baseUrl),
       (value) => normalizeCharacterResponse(value, validKey),
       signal
@@ -638,6 +669,7 @@ export function createRaiderIoClient(
       .join("/");
     try {
       const characterId = await request(
+        "character",
         new URL(`/${path}`, baseUrl),
         (value) =>
           rosterProfileResponseSchema.parse(value).characterDetails.character
@@ -657,6 +689,7 @@ export function createRaiderIoClient(
     signal?: AbortSignal
   ): Promise<RaiderIoProfile> {
     const profile = await request(
+      "user_profile",
       profileUrl(ownerId),
       normalizeProfileResponse,
       signal
@@ -665,6 +698,10 @@ export function createRaiderIoClient(
       profile.validationName.toLocaleLowerCase("en-US") !==
       ownerId.toLocaleLowerCase("en-US")
     ) {
+      reportFailure(options.onFailure, {
+        callKind: "user_profile",
+        failureKind: "unexpected_shape"
+      });
       throw createRaiderIoError({ kind: "schema_drift" });
     }
     return {
@@ -679,6 +716,7 @@ export function createRaiderIoClient(
   ): Promise<RaiderIoProfile | null> {
     try {
       const profile = await request(
+        "user_profile",
         profileUrl(value),
         normalizeProfileResponse,
         signal
@@ -754,6 +792,7 @@ export function createRaiderIoClient(
           outcomes[index] = {
             kind: "kills",
             kills: await request(
+              "raid_progress",
               url,
               normalizeHistoricRaidProgress,
               options.signal,
@@ -832,12 +871,14 @@ export function createRaiderIoClient(
         const pair = await awaitRankingsPair(
           Promise.allSettled([
             request(
+              "guild_rankings",
               ranksUrl,
               (value) => guildBossRanksSchema.parse(value),
               signal,
               onPhysicalRequest
             ),
             request(
+              "guild_profile",
               profileUrl,
               (value) => guildEncountersSchema.parse(value),
               signal,
@@ -891,6 +932,7 @@ export function createRaiderIoClient(
     try {
       // The application owns the bounded, expiring ranking cache.
       const rows = await request(
+        "boss_rankings",
         url,
         (value) => normalizeBossRankings(value, bossSlug),
         signal,
@@ -925,6 +967,7 @@ export function createRaiderIoClient(
     );
     try {
       return await request(
+        "logged_encounter",
         url,
         normalizeLoggedEncounter,
         signal,

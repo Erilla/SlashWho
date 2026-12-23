@@ -81,13 +81,32 @@ describe("fingerprint parser pool", () => {
     }
   );
 
+  it.each(["{ not json", "", '{"achievements":['])(
+    "tells a body that is not JSON (%j) from another shape, on a thread and off it (#895)",
+    async (body) => {
+      pool = createFingerprintParserPool(1);
+      await expect(pool.parse(encode(body))).resolves.toBe("malformed");
+      await expect(pool.parse(encode({ other: 1 }))).resolves.toBeNull();
+      const fallbacks: ParserFallback[] = [];
+      const threadless = createFingerprintParserPool(1, {
+        onFallback: (fallback) => fallbacks.push(fallback),
+        createWorker: () => {
+          throw new Error("no threads");
+        }
+      });
+      await expect(threadless.parse(encode(body))).resolves.toBe("malformed");
+      await expect(threadless.parse(encode({ other: 1 }))).resolves.toBeNull();
+      expect(fallbacks).toHaveLength(2);
+    }
+  );
+
   it("keeps an available numeric zero distinct from a missing entry", async () => {
     pool = createFingerprintParserPool(1);
     const parsed = await pool.parse(
       encode({ achievements: [{ id: 2, completed_timestamp: 0 }] })
     );
-    expect(parsed?.get(2)).toBe(0);
-    expect(parsed?.has(3)).toBe(false);
+    // The whole map: 2 is a measured zero, and nothing stands in for a miss.
+    expect(parsed).toEqual(new Map([[2, 0]]));
   });
 
   it("answers many concurrent parses each with its own body", async () => {

@@ -166,6 +166,8 @@ export { RANKINGS_FAILURE_FIELDS } from "./rankings-failure-counts";
 export type { MeasurementScope, MeasurementScopeOptions } from "./measurement";
 export {
   attributeThrottlesTo,
+  failureFields,
+  failureReporter,
   bindThrottleScope,
   DB_POOL_EXHAUSTED_FIELD,
   DB_POOL_WAIT_FIELDS,
@@ -182,6 +184,7 @@ export {
 export type {
   ThrottledProvider,
   ThrottleUnit,
+  UpstreamKeySource,
   TimedOutProvider
 } from "./throttle-attribution";
 export { measuredRepositories } from "./measured-repositories";
@@ -244,3 +247,4 @@ export {
   databasePoolErrorLogger,
   discoveryQueueEventLoggers
 } from "./database-error-logging";
+export type { UpstreamFailureObserver } from "@slashwho/upstream-http";

@@ -12,6 +12,7 @@ import {
   attributeThrottlesTo,
   timeoutCounter,
   decryptCredential,
+  failureReporter,
   throttleReporter,
   databasePoolErrorLogger,
   discoveryQueueEventLoggers,
@@ -504,6 +505,7 @@ export function createFingerprintIntegration(
       clientSecret: config.blizzardClientSecret,
       baseUrl: config.blizzardBaseUrl,
       onThrottle: throttleReporter(logger, "blizzard"),
+      onFailure: failureReporter(logger, "blizzard"),
       onTimeout: timeoutCounter("blizzard"),
       requestLimits: BLIZZARD_WORKER_REQUEST_LIMITS,
       fingerprintParser: parserPool
@@ -537,7 +539,8 @@ export function createRaiderIoGateway(
     baseUrl: config.raiderIoBaseUrl,
     timeoutMs: config.raiderIoTimeoutMs,
     accessKey: config.raiderIoAccessKey,
-    onThrottle: throttleReporter(logger, "raiderio")
+    onThrottle: throttleReporter(logger, "raiderio"),
+    onFailure: failureReporter(logger, "raiderio")
   });
 }
 
@@ -555,6 +558,7 @@ export function createEvidenceGateway(
     clientSecret: config.warcraftLogsClientSecret,
     baseUrl: config.warcraftLogsBaseUrl,
     onThrottle: throttleReporter(logger, "warcraftlogs"),
+    onFailure: failureReporter(logger, "warcraftlogs"),
     onTimeout: timeoutCounter("warcraftlogs")
   });
 }
@@ -859,6 +863,7 @@ function buildHandlers(
         clientSecret: credentials.clientSecret,
         baseUrl: config.warcraftLogsBaseUrl,
         onThrottle: throttleReporter(logger, "warcraftlogs"),
+        onFailure: failureReporter(logger, "warcraftlogs", "visitor"),
         onTimeout: timeoutCounter("warcraftlogs")
       }),
     decryptionKey: config.evidenceJobCredentialEncryptionKey,
