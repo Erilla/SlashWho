@@ -107,9 +107,11 @@ function characterFailure(
 ): UpstreamFailureKind | UpstreamFailureCode | "unexpected" {
   if (isTimeout(error)) return "timeout";
   if (!isUpstreamFailure(error)) return "unexpected";
-  return error.kind === "transient"
-    ? (error.failureCode ?? error.kind)
-    : error.kind;
+  if (error.kind !== "transient") return error.kind;
+  // The Raider.IO client marks its own deadline with this, not `failureCode`.
+  if ("rankingTimeout" in error && error.rankingTimeout === true)
+    return "timeout";
+  return error.failureCode ?? error.kind;
 }
 
 /**

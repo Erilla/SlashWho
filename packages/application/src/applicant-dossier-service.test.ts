@@ -16,7 +16,7 @@ import type {
 } from "@slashwho/database";
 import type { WarcraftLogsGateway } from "@slashwho/warcraftlogs";
 import type { BlizzardGateway } from "@slashwho/blizzard";
-import type { RaiderIoGateway } from "@slashwho/raiderio";
+import { createRaiderIoClient, type RaiderIoGateway } from "@slashwho/raiderio";
 import type { CharacterKey } from "@slashwho/contracts";
 import { supportedRaidCatalogue } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
@@ -5868,6 +5868,35 @@ describe("swallowed read-path failures (#861)", () => {
       ).resolves.toEqual({ kind: "not_ready" });
       expect(scope.totals()).toHaveProperty("raiderIoCharacterFailure", cause);
     }
+  });
+
+  it("marks the real Raider.IO client's own deadline as a timeout (#859)", async () => {
+    // Break caught: the client marks its deadline with `rankingTimeout`, not
+    // `failureCode`, so the 10 s waits this counts read as any outage.
+    const client = createRaiderIoClient({
+      baseUrl: "https://raider.io",
+      timeoutMs: 5,
+      fetch: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new Error("aborted"))
+          );
+        })
+    });
+    const { dossiers, raiderio } = fixture({
+      storedEvidence: false,
+      activeDiscoveryRun: true
+    });
+    vi.mocked(raiderio.getCharacter).mockImplementation(client.getCharacter);
+    const scope = createMeasurementScope();
+
+    await expect(
+      dossiers.readInitial(root, undefined, undefined, scope)
+    ).resolves.toEqual({ kind: "not_ready" });
+    expect(scope.totals()).toHaveProperty(
+      "raiderIoCharacterFailure",
+      "timeout"
+    );
   });
 
   it("marks no failure on an ordinary not-ready read (#859)", async () => {
