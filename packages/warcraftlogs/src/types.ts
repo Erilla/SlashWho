@@ -50,6 +50,20 @@ export type WarcraftLogsLimitation = Readonly<{
   code: WarcraftLogsLimitationCode;
   retryAfterMs?: number;
   failureCode?: WarcraftLogsFailureCode;
+  /**
+   * Set false when asking again would only meet the same answer, though the
+   * code usually earns a retry: a report that is gone, or one in a zone
+   * Warcraft Logs ranks nobody in (#850). Such a limitation never schedules a
+   * run of its own. Absent, the code decides.
+   */
+  retryable?: false;
+  /**
+   * Set on a `private` or `not_found` read from an HTTP 403 or 404: the API
+   * refused the request, as a firewall or an outage does, and said nothing
+   * about the thing asked for. One in a GraphQL answer is about that thing
+   * and carries no mark (#850).
+   */
+  fromHttpStatus?: true;
 }>;
 
 /**

@@ -37,9 +37,9 @@ export type GraphqlResult = GraphqlSuccess | WarcraftLogsLimitation;
 function failureLimitation(failure: UpstreamFailure): WarcraftLogsLimitation {
   switch (failure.kind) {
     case "not_found":
-      return { kind: "limitation", code: "not_found" };
+      return { kind: "limitation", code: "not_found", fromHttpStatus: true };
     case "forbidden":
-      return { kind: "limitation", code: "private" };
+      return { kind: "limitation", code: "private", fromHttpStatus: true };
     case "schema_drift":
       return { kind: "limitation", code: "schema_drift" };
     case "transient":

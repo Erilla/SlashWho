@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { collectionProgress } from "./collection-progress";
 import {
   contractLimitation,
-  contractLimitationCode
+  contractLimitationCode,
+  mergeLimitations
 } from "./dossier-limitations";
 
 const character = { region: "eu", realm: "silvermoon", name: "ryii" } as const;
@@ -65,6 +66,44 @@ describe("contractLimitation", () => {
       affects: "cutting_edge",
       recovery: "none"
     });
+  });
+});
+
+describe("mergeLimitations", () => {
+  const gone = {
+    source: "warcraft_logs",
+    character,
+    code: "parse_unavailable",
+    observedAt: "2026-12-23T10:00:00.000Z",
+    recovery: "none"
+  } as const;
+  const outage = {
+    source: "warcraft_logs",
+    character,
+    code: "parse_unavailable",
+    observedAt: "2026-12-23T11:00:00.000Z",
+    retryAt: "2026-12-23T11:15:00.000Z"
+  } as const;
+
+  it.each([
+    ["first", [gone, outage]],
+    ["last", [outage, gone]]
+  ])("keeps the retry one name has, the other %s (#850)", (_name, items) => {
+    // Break caught: a deleted report under one name hid the retry another
+    // name's outage had scheduled.
+    const merged = mergeLimitations(items);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      observedAt: items[0]!.observedAt,
+      retryAt: outage.retryAt
+    });
+    expect(contractLimitation(merged[0]!).recovery).toBe("automatic");
+  });
+
+  it("promises no retry when no name has one", () => {
+    expect(mergeLimitations([gone, gone])).toMatchObject([
+      { recovery: "none" }
+    ]);
   });
 });
 

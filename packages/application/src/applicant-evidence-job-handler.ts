@@ -72,7 +72,7 @@ import {
 import {
   drivingParseLimitation,
   drivingLimitation,
-  retryDelayMsFor
+  limitationRetryDelayMs
 } from "./limitation-retry-policy";
 import { measuredRepositories } from "./measured-repositories";
 import { createMeasurementScope, type MeasurementScope } from "./measurement";
@@ -473,7 +473,7 @@ export type ApplicantEvidenceJobHandlerOptions = Readonly<{
    * How long a run stopped by something outside itself -- an unreachable
    * upstream, or throttling that carried no `Retry-After` -- waits before it
    * is collectable again. Applied only where upstream supplied no hint of its
-   * own; see `retryDelayMsFor` for which codes get one and which are left
+   * own; see `limitation-retry-policy` for which codes get one and which are left
    * alone.
    */
   transientRetryMs: number;
@@ -874,19 +874,9 @@ export function createApplicantEvidenceJobHandler(
    * knows better than a configured default when upstream will be ready.
    */
   function retryDelayMs(
-    limitation:
-      | Readonly<{ code: WarcraftLogsLimitationCode; retryAfterMs?: number }>
-      | null
-      | undefined
+    limitation: Parameters<typeof limitationRetryDelayMs>[0] | undefined
   ): number | null {
-    if (!limitation) return null;
-    return (
-      limitation.retryAfterMs ??
-      retryDelayMsFor(limitation.code, {
-        transientRetryMs: options.transientRetryMs,
-        capRetryMs: options.capRetryMs
-      })
-    );
+    return limitation ? limitationRetryDelayMs(limitation, options) : null;
   }
 
   function newRecord(

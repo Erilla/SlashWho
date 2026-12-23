@@ -44,25 +44,40 @@ import type { WarcraftLogsLimitationCode } from "@slashwho/warcraftlogs";
  * and more specific failure. Nothing is discarded either way -- the rest are
  * recorded on the run, which is the point.
  */
-export function drivingLimitation<
-  T extends Readonly<{
-    code: WarcraftLogsLimitationCode;
-    retryAfterMs?: number;
-  }>
->(
+export function drivingLimitation<T extends RetriedLimitation>(
   limitations: readonly T[],
   options: Readonly<{ transientRetryMs: number; capRetryMs: number }>
 ): T | undefined {
   return (
     limitations.find(
-      (limitation) =>
-        (limitation.retryAfterMs ??
-          retryDelayMsFor(limitation.code, options)) !== null
+      (limitation) => limitationRetryDelayMs(limitation, options) !== null
     ) ?? limitations[0]
   );
 }
 
 export const drivingParseLimitation = drivingLimitation;
+
+/** What the retry policy reads of a limitation. */
+type RetriedLimitation = Readonly<{
+  code: WarcraftLogsLimitationCode;
+  retryAfterMs?: number;
+  retryable?: false;
+}>;
+
+/**
+ * How long one limitation defers the character, or `null` when waiting cannot
+ * help. The one rule for it: `drivingLimitation` chooses by it and the
+ * handler schedules by it. A limitation marked as one asking again will not
+ * clear gets none, whatever else it carries. Otherwise an upstream
+ * `Retry-After` wins over the code's default.
+ */
+export function limitationRetryDelayMs(
+  limitation: RetriedLimitation,
+  options: Readonly<{ transientRetryMs: number; capRetryMs: number }>
+): number | null {
+  if (limitation.retryable === false) return null;
+  return limitation.retryAfterMs ?? retryDelayMsFor(limitation.code, options);
+}
 
 export function retryDelayMsFor(
   code: WarcraftLogsLimitationCode,
