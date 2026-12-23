@@ -553,6 +553,59 @@ describe("durable discovery queue", () => {
     expect(schedules.rows[0]?.count).toBe("1");
   });
 
+  it.each(["web", "worker"] as const)(
+    "enqueues from the web and runs cron on the worker when the %s starts first",
+    async (first) => {
+      // Break caught: an enqueue-only web that needed the worker's internal
+      // cron queue, or that left the schema half built for it, would fail
+      // whichever service lost the deploy race.
+      const database = `start_order_${first}`;
+      await applicationPool.query(`CREATE DATABASE ${database}`);
+      const url = new URL(connectionString);
+      url.pathname = `/${database}`;
+      const pool = new Pool({ connectionString: url.toString() });
+      cleanup.push(() => pool.end());
+      const cronState = async () =>
+        (
+          await pool.query<{ fired: boolean; cronQueue: boolean }>(
+            `SELECT (SELECT cron_on IS NOT NULL FROM pgboss.version) AS fired,
+               EXISTS (
+                 SELECT 1 FROM pgboss.queue WHERE name = '__pgboss__send-it'
+               ) AS "cronQueue"`
+          )
+        ).rows[0];
+
+      const web = createDiscoveryQueue({
+        connectionString: url.toString(),
+        enqueueOnly: true
+      });
+      const worker = createDiscoveryQueue({ connectionString: url.toString() });
+      cleanup.push(
+        () => web.stop({ graceful: false, timeoutMs: 1_000 }),
+        () => worker.stop({ graceful: false, timeoutMs: 1_000 })
+      );
+      const handled: string[] = [];
+      const startWorker = async () => {
+        await worker.start();
+        await worker.scheduleMaintenanceCleanup(async () => {});
+        await worker.work(async ({ runId }) => {
+          handled.push(runId);
+        });
+      };
+
+      if (first === "worker") await startWorker();
+      await web.start();
+      if (first === "web")
+        expect(await cronState()).toEqual({ fired: false, cronQueue: false });
+      await web.enqueue({ runId: "from-the-web", key });
+      if (first === "web") await startWorker();
+
+      await eventually(async () => handled.length === 1);
+      expect(handled).toEqual(["from-the-web"]);
+      await eventually(async () => (await cronState())?.fired === true);
+    }
+  );
+
   it("moves a job through created, active, retry, and failed states", async () => {
     // Break caught: failed work could bypass retry or exceed the five-attempt bound.
     const queue = createDiscoveryQueue({ connectionString });
