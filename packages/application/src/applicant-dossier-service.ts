@@ -2279,27 +2279,9 @@ export function createApplicantDossierService(options: {
     },
 
     async listRecentSearches(limit, scope) {
-      const searches =
+      return (
         (await scopedRepositories(scope).recentSearches?.listRecent(limit)) ??
-        [];
-      const groups = scopedRepositories(scope).groupReads;
-      return Promise.all(
-        searches.map(async (search) => {
-          const group = await groups.read(search.key, new Date());
-          if (!group) return search;
-          const facts = groupMemberFacts(group, search.key);
-          return {
-            ...search,
-            inProgress:
-              facts.runs.some((run) =>
-                ["queued", "running", "retrying"].includes(run.status)
-              ) ||
-              group.activeEvidenceKeys.some((key) => {
-                const id = group.graph.idOf(key);
-                return id !== undefined && facts.ids.has(id);
-              })
-          };
-        })
+        []
       );
     },
 

@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import {
   canonicalCharacterId,
   familyOf,
+  groupPageMembers,
   rejectedPairKey,
   type CharacterKey,
   type GroupGraph,
@@ -9,11 +10,13 @@ import {
   type ObservationSource
 } from "@slashwho/domain";
 import {
+  COUNTING_LINKS,
   COUNTING_LINKS_WITH_STRENGTH,
   OBSERVED_NOT_EXPIRED,
   PAIR_NOT_REJECTED
 } from "./counting-links";
 import { mapRun, type RunRow } from "./mappers";
+import { activeRunSql } from "./discovery-runs";
 import type { DiscoveryRun, StoredSnapshot } from "./repositories";
 import { loadSnapshot } from "./snapshots";
 import { withConsistentRead, type Queryable } from "./sql";
@@ -55,6 +58,131 @@ export function createGroupReadRepository(pool: Pool): GroupReadRepository {
     read: (key, at) =>
       withConsistentRead(pool, (client) => loadGroupRead(client, key, at))
   };
+}
+
+/**
+ * The observers in $1's own expired observed links, each with its far end,
+ * which stays on that observer's page and no other (#903).
+ */
+const EXPIRED_OWN_LINKS = `SELECT DISTINCT e.observed_from_character_id AS observer,
+      CASE WHEN e.character_low_id = e.observed_from_character_id THEN e.character_high_id ELSE e.character_low_id END AS far_end,
+      e.source
+    FROM character_connections e
+    WHERE e.kind = 'observed' AND NOT (${OBSERVED_NOT_EXPIRED("e.observed_at")})
+      AND ${PAIR_NOT_REJECTED("e.character_low_id", "e.character_high_id")}
+      AND e.observed_from_character_id = ANY($1::uuid[])`;
+
+/**
+ * Which of `rootIds` have an active discovery or evidence run on any of their
+ * page's members. The queries are the same few however many roots there are
+ * (#971), and `groupPageMembers` decides each page, as it does for
+ * `loadGroupRead`, so a list and the dossier it opens agree.
+ *
+ * The caller passes characters that are not suppressed, on a client holding
+ * one consistent read.
+ */
+export async function loadRootsInProgress(
+  client: Queryable,
+  rootIds: readonly string[]
+): Promise<ReadonlySet<string>> {
+  if (rootIds.length === 0) return new Set();
+  const grouped = await client.query<{ id: string; group_id: string }>(
+    `SELECT member.character_id AS id, member.group_id
+    FROM character_group_members member
+    WHERE member.group_id IN (
+      SELECT group_id FROM character_group_members WHERE character_id = ANY($1::uuid[]))`,
+    [rootIds]
+  );
+  const groupedIds = grouped.rows.map((row) => row.id);
+  // The newest snapshot a completed run published, as `loadGroupRead` picks it.
+  const memberships = await client.query<{ root: string; id: string }>(
+    `SELECT root.id AS root, membership.character_id AS id
+    FROM unnest($1::uuid[]) AS root(id)
+    CROSS JOIN LATERAL (
+      SELECT s.id FROM snapshots s JOIN discovery_runs r ON r.id = s.discovery_run_id
+      WHERE s.root_character_id = root.id AND r.status = 'complete'
+      ORDER BY s.refreshed_at DESC, s.id DESC LIMIT 1
+    ) latest
+    JOIN snapshot_characters membership ON membership.snapshot_id = latest.id`,
+    [rootIds]
+  );
+  const expired = await client.query<{
+    observer: string;
+    far_end: string;
+    source: ObservationSource;
+  }>(EXPIRED_OWN_LINKS, [rootIds]);
+  const ids = [
+    ...new Set([
+      ...rootIds,
+      ...groupedIds,
+      ...memberships.rows.map((row) => row.id),
+      ...expired.rows.map((row) => row.far_end)
+    ])
+  ];
+  const states = await client.query<{
+    id: string;
+    suppressed: boolean;
+    active: boolean;
+  }>(
+    `SELECT c.id,
+      EXISTS (SELECT 1 FROM suppressed_characters s
+        WHERE s.region = c.region AND s.realm_slug = c.realm_slug AND s.normalized_name = c.normalized_name
+        AND (s.expires_at IS NULL OR s.expires_at > now())) AS suppressed,
+      EXISTS (SELECT 1 FROM discovery_runs r
+        WHERE r.root_region = c.region AND r.root_realm_slug = c.realm_slug AND r.root_normalized_name = c.normalized_name
+        AND r.status IN ${activeRunSql})
+      OR EXISTS (SELECT 1 FROM character_evidence_runs e
+        WHERE e.region = c.region AND e.realm_slug = c.realm_slug AND e.normalized_name = c.normalized_name
+        AND e.status IN ${activeRunSql}) AS active
+    FROM characters c WHERE c.id = ANY($1::uuid[])`,
+    [ids]
+  );
+  // A page is walked through its stored group only.
+  const links = await client.query<{ a: string; b: string }>(
+    `SELECT a, b FROM (${COUNTING_LINKS}) links WHERE a = ANY($1::uuid[]) AND b = ANY($1::uuid[])`,
+    [groupedIds]
+  );
+  const rejected = await client.query<{ low: string; high: string }>(
+    `SELECT DISTINCT character_low_id AS low, character_high_id AS high
+    FROM character_connections WHERE kind = 'rejected'
+      AND character_low_id = ANY($1::uuid[]) AND character_high_id = ANY($1::uuid[])`,
+    [ids]
+  );
+  const snapshotMembers = new Map<string, string[]>();
+  for (const row of memberships.rows)
+    snapshotMembers.set(row.root, [
+      ...(snapshotMembers.get(row.root) ?? []),
+      row.id
+    ]);
+  const expiredOwnLinks = new Map<
+    string,
+    { farEnd: string; strength: ReturnType<typeof familyOf> }[]
+  >();
+  for (const row of expired.rows)
+    expiredOwnLinks.set(row.observer, [
+      ...(expiredOwnLinks.get(row.observer) ?? []),
+      { farEnd: row.far_end, strength: familyOf(row.source) }
+    ]);
+  const graph = {
+    groupOf: new Map(grouped.rows.map((row) => [row.id, row.group_id])),
+    links: links.rows,
+    suppressed: new Set(
+      states.rows.filter((row) => row.suppressed).map((row) => row.id)
+    ),
+    snapshotMembers,
+    expiredOwnLinks,
+    rejectedPairs: new Set(
+      rejected.rows.map((row) => rejectedPairKey(row.low, row.high))
+    )
+  };
+  const active = new Set(
+    states.rows.filter((row) => row.active).map((row) => row.id)
+  );
+  return new Set(
+    rootIds.filter((rootId) =>
+      [...groupPageMembers(rootId, graph)].some((id) => active.has(id))
+    )
+  );
 }
 
 /** All response membership facts on the caller's client, before any provider call. */
@@ -99,16 +227,7 @@ export async function loadGroupRead(
     observer: string;
     far_end: string;
     source: ObservationSource;
-  }>(
-    `SELECT DISTINCT e.observed_from_character_id AS observer,
-      CASE WHEN e.character_low_id = e.observed_from_character_id THEN e.character_high_id ELSE e.character_low_id END AS far_end,
-      e.source
-    FROM character_connections e
-    WHERE e.kind = 'observed' AND NOT (${OBSERVED_NOT_EXPIRED("e.observed_at")})
-      AND ${PAIR_NOT_REJECTED("e.character_low_id", "e.character_high_id")}
-      AND e.observed_from_character_id = $1`,
-    [root.id]
-  );
+  }>(EXPIRED_OWN_LINKS, [[root.id]]);
   const ids = [
     ...new Set([
       root.id,

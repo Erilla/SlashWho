@@ -334,9 +334,9 @@ export interface RecentDossierSearch {
   displayName: string | null;
   searchedAt: Date;
   /**
-   * Whether the dossier is still being researched: the character's discovery
-   * run, or an evidence run for it or any member of its current snapshot, is
-   * queued, running or retrying.
+   * Whether the dossier is still being researched: a discovery or evidence run
+   * for the character, or for any other member of its page, is queued, running
+   * or retrying.
    */
   inProgress: boolean;
 }
