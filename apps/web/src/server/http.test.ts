@@ -9,19 +9,27 @@ import {
 import { DatabasePoolExhaustedError } from "@slashwho/database";
 import { describe, expect, it, vi } from "vitest";
 
-import { dossierStartResponseSchema } from "@slashwho/contracts";
+import {
+  dossierStartResponseSchema,
+  publicErrorCodeSchema,
+  publicErrorHttpStatus,
+  publicErrorMessages
+} from "@slashwho/contracts";
 
 import {
+  apiError,
   etagOf,
   ifNoneMatch,
   jsonNoStore,
   notModified,
+  publicReadAuthorizationResponse,
   resolveCharacterRoute,
   sharedRequestTracker,
   startResultResponse,
   withHttpRequest
 } from "./http";
 import { errorName } from "./error-name";
+import { createWebLogger } from "./logger";
 
 const silentLogger = { info: () => {}, warn: () => {} };
 /** Opts a request into Server-Timing with the gate on. */
@@ -129,6 +137,7 @@ describe("startResultResponse", () => {
   it("carries a throttle's retry delay", async () => {
     const response = startResultResponse({
       kind: "rate_limited",
+      limiter: "public_read",
       retryAfterSeconds: 7
     });
     expect(response.status).toBe(429);
@@ -141,6 +150,109 @@ describe("startResultResponse", () => {
       code: "suppressed_character"
     });
     expect(await errorCode(response)).toBe("suppressed_character");
+  });
+});
+
+describe("refusal causes on http_request (#859)", () => {
+  /** The record as the real web logger writes it, allowlist included. */
+  async function recorded(action: () => Promise<Response>) {
+    const lines: string[] = [];
+    const response = await withHttpRequest(
+      "dossier_start",
+      action,
+      createWebLogger({ write: (line: string) => lines.push(line) })
+    );
+    expect(lines).toHaveLength(1);
+    const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(record).not.toHaveProperty("droppedFields");
+    return { response, record };
+  }
+
+  it("records every public error code, and answers exactly as before", async () => {
+    // Break caught: 404, 409 and 503 each cover several codes, and the
+    // record carried the status alone.
+    for (const code of publicErrorCodeSchema.options) {
+      const { response, record } = await recorded(async () => apiError(code));
+      expect(record).toMatchObject({
+        code,
+        status: publicErrorHttpStatus[code]
+      });
+      expect(record).not.toHaveProperty("limiter");
+      expect(record).not.toHaveProperty("retryAfterMs");
+      expect(response.status).toBe(publicErrorHttpStatus[code]);
+      expect([...response.headers.keys()].sort()).toEqual([
+        "cache-control",
+        "content-type",
+        "x-request-id"
+      ]);
+      expect(await response.json()).toEqual({
+        error: { code, message: publicErrorMessages[code] }
+      });
+    }
+  });
+
+  it("records which limiter refused a start, and for how long", async () => {
+    for (const limiter of ["public_read", "search_reservation"] as const) {
+      const { response, record } = await recorded(async () =>
+        startResultResponse({
+          kind: "rate_limited",
+          limiter,
+          retryAfterSeconds: 7
+        })
+      );
+      expect(record).toMatchObject({
+        status: 429,
+        code: "rate_limited",
+        limiter,
+        retryAfterMs: 7_000
+      });
+      expect(response.headers.get("retry-after")).toBe("7");
+      expect(await response.text()).not.toContain(limiter);
+    }
+  });
+
+  it("records which limiter an authorisation was refused by", async () => {
+    const { record } = await recorded(async () =>
+      publicReadAuthorizationResponse({
+        allowed: false,
+        limiter: "tier_search",
+        retryAfterSeconds: 90
+      })!
+    );
+    expect(record).toMatchObject({
+      code: "rate_limited",
+      limiter: "tier_search",
+      retryAfterMs: 90_000
+    });
+  });
+
+  it("records the code of the fixed error a thrown request is answered with", async () => {
+    const thrown = await recorded(async () => {
+      throw new Error("boom");
+    });
+    expect(thrown.record).toMatchObject({ status: 500, code: "search_failed" });
+    const unreadable = await recorded(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error("boom"));
+            }
+          }),
+          { headers: { "content-type": "application/json" } }
+        )
+    );
+    expect(unreadable.record).toMatchObject({
+      status: 500,
+      code: "search_failed"
+    });
+  });
+
+  it("records no code for a request that was not refused", async () => {
+    const { record } = await recorded(async () => Response.json({ ok: true }));
+    for (const field of ["code", "limiter", "retryAfterMs"]) {
+      expect(record).not.toHaveProperty(field);
+    }
   });
 });
 

@@ -55,6 +55,7 @@ export async function POST(
           );
         case "rate_limited":
           return apiError("rate_limited", {
+            limiter: result.limiter,
             retryAfterSeconds: result.retryAfterSeconds
           });
         case "invalid":

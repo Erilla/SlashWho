@@ -122,6 +122,14 @@ const allowlist = new Set([
   "responseBytes",
   "readKind",
   "readTrigger",
+  // Why a request was refused (#859): its public error code, the caller
+  // allowance behind a 429 (the limiter's name, never the caller's bucket),
+  // the tier-search state behind a 409 or 503, and how the Raider.IO check
+  // behind a not-ready initial read failed. Closed literals only.
+  "code",
+  "limiter",
+  "tierSearchState",
+  "raiderIoCharacterFailure",
   "assembleBuildMs",
   "assembleBuildCalls",
   "assembleBuildMaxCallMs",
@@ -139,7 +147,8 @@ const allowlist = new Set([
   "assembledFirstKills",
   "runJoined",
   // upstream_throttle: a fixed literal from a closed provider set, and the
-  // upstream's own Retry-After -- never user data.
+  // upstream's own Retry-After -- never user data. On a refused http_request
+  // `retryAfterMs` is the wait the visitor was given (#859).
   "provider",
   "retryAfterMs",
   // Throttles counted on the request that hit them: counts and the largest

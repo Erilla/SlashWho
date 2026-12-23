@@ -259,6 +259,28 @@ A failure record names its cause with `errorName` (the error's class) and
 none), never the error's message (#870). The allowlist and redaction run at
 every level.
 
+A refused `http_request` says why in closed names (#859): `code` is the public
+error code it answered with, and `retryAfterMs` the wait it gave. A 429 also
+names the `limiter` that refused it, a tier search's 409 or 503 its
+`tierSearchState` (it answers with a state, not a code), and an initial
+dossier read whose Raider.IO check failed `raiderIoCharacterFailure`, which an
+ordinary `discovery_not_ready` never carries. To count refusals by cause:
+
+```bash
+railway logs -e test -s web --json -n 5000 --since 24h | node -e '
+const counts = {};
+for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
+  let r; try { r = JSON.parse(line); } catch { continue; }
+  if (r.event !== "http_request" || r.status < 400) continue;
+  const key = [r.endpoint, r.status, r.readKind, r.code, r.limiter,
+    r.tierSearchState, r.raiderIoCharacterFailure].map((v) => v ?? "-").join(" ");
+  counts[key] = (counts[key] ?? 0) + 1;
+}
+console.table(counts);'
+```
+
+It reads the current deployment only, and at most 5,000 lines.
+
 ## Backups
 
 **Production currently has no backups, and this is a known, accepted gap.**
