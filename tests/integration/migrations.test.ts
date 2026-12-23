@@ -194,7 +194,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-53).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-54).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -248,7 +248,8 @@ describe("database migrations", () => {
       { idx: 81, tag: "0082_reserve_read_slot" },
       { idx: 82, tag: "0083_reserve_read_slot_async_commit" },
       { idx: 83, tag: "0084_superseded_evidence_pruned_at" },
-      { idx: 84, tag: "0085_evidence_run_slot_wait" }
+      { idx: 84, tag: "0085_evidence_run_slot_wait" },
+      { idx: 85, tag: "0086_evidence_run_cost_opening" }
     ]);
   });
 
@@ -404,6 +405,63 @@ describe("database migrations", () => {
       await member(1, "skipped_rejected");
       await member(2, "skipped_cross_group");
       await expect(member(3, "rejected")).rejects.toThrow();
+    } finally {
+      await stop();
+    }
+  });
+
+  it("lets only an unfinished cost row leave its request counts out (#890)", async () => {
+    // Break caught: a CHECK that refused a row already stored, or one the
+    // worker being replaced still writes, would fail the deploy or lose costs.
+    const { pool, stop } = await startPostgres();
+    try {
+      await runMigrationsThrough(pool, "0085_evidence_run_slot_wait");
+      const run = await pool.query<{ id: string }>(
+        `INSERT INTO character_evidence_runs (region, realm_slug, normalized_name)
+         VALUES ('eu', 'hyjal', 'costmigration') RETURNING id`
+      );
+      const id = run.rows[0]!.id;
+      // What the previous worker sends: every outcome it has, all counts given
+      // or left to their zero default, never null.
+      const finished = (attempt: number, outcome: string) =>
+        pool.query(
+          `INSERT INTO character_evidence_run_costs
+             (run_id, attempt, outcome, credentials, points_spent,
+              request_cap_used, parse_request_cap_used, history_scan_requests)
+           VALUES ($1, $2, $3, 'own', 12.5, 300, 24, 7)`,
+          [id, attempt, outcome]
+        );
+      const outcomes = [
+        "complete",
+        "partial",
+        "unexpected_error",
+        "points_budget_low",
+        "unknown"
+      ];
+      for (const [index, outcome] of outcomes.entries())
+        await finished(index + 1, outcome);
+      const stored = `SELECT * FROM character_evidence_run_costs
+                       WHERE attempt <= ${outcomes.length} ORDER BY attempt`;
+      const before = (await pool.query(stored)).rows;
+
+      await runMigrations(pool);
+
+      expect((await pool.query(stored)).rows).toEqual(before);
+      for (const [index, outcome] of outcomes.entries())
+        await finished(index + 11, outcome);
+      const withoutCounts = (attempt: number, outcome: string) =>
+        pool.query(
+          `INSERT INTO character_evidence_run_costs
+             (run_id, attempt, outcome, credentials, request_cap_used,
+              parse_request_cap_used, history_scan_requests)
+           VALUES ($1, $2, $3, 'own', 300, 24, NULL)`,
+          [id, attempt, outcome]
+        );
+      await withoutCounts(21, "running");
+      await withoutCounts(22, "cancelled");
+      await expect(withoutCounts(23, "complete")).rejects.toThrow(
+        "character_evidence_run_costs_requests_check"
+      );
     } finally {
       await stop();
     }

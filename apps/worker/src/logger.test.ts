@@ -1028,7 +1028,11 @@ describe("worker logger", () => {
       event: "applicant_sheet_poll",
       deferredReasons: noDeferrals(POLL_DEFERRAL_REASONS)
     });
-    logger.info({ event: "evidence_resume_sweep", republishFailed: 1 });
+    logger.info({
+      event: "evidence_resume_sweep",
+      republishFailed: 1,
+      cancelledRunCosts: 2
+    });
 
     const line = (record: Record<string, unknown>) => ({
       level: 30,
@@ -1075,7 +1079,11 @@ describe("worker logger", () => {
           error: 0
         }
       }),
-      line({ event: "evidence_resume_sweep", republishFailed: 1 })
+      line({
+        event: "evidence_resume_sweep",
+        republishFailed: 1,
+        cancelledRunCosts: 2
+      })
     ]);
   });
 });

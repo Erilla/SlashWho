@@ -541,6 +541,10 @@ function runtimeFakes(
   const releaseAbandoned = vi.fn(
     async (runIds: readonly string[]) => runIds.length
   );
+  const closeCancelledRunCosts = vi.fn(async () => {
+    sweepOrder.push("closeCancelledRunCosts");
+    return 0;
+  });
   // No stage by default, so recovery releases -- the arms these tests exercise
   // are about which runs it judges abandoned, not what it does with the scan.
   const stagedCollection = vi.fn(
@@ -550,6 +554,7 @@ function runtimeFakes(
     evidence: {
       clearStaleCredentials: cleanup.evidence,
       clearExpiredRunCosts: cleanup.evidenceRunCosts,
+      closeCancelledRunCosts,
       pruneSupersededEvidence: cleanup.evidencePrune,
       async clearSettledCollectionStages() {
         return 0;
@@ -676,6 +681,7 @@ function runtimeFakes(
     activeEvidenceRuns,
     settledEvidenceJobs,
     sweepOrder,
+    closeCancelledRunCosts,
     listActive,
     releaseAbandoned,
     stagedCollection,
@@ -2898,7 +2904,11 @@ describe("worker runtime", () => {
 
     await fakes.evidenceResumeHandler?.();
 
-    expect(fakes.sweepOrder).toEqual(["listActive", "listResumable"]);
+    expect(fakes.sweepOrder).toEqual([
+      "listActive",
+      "closeCancelledRunCosts",
+      "listResumable"
+    ]);
     await runtime.stop();
   });
 
@@ -2956,7 +2966,39 @@ describe("worker runtime", () => {
       released: 1,
       republished: 0,
       republishFailed: 0,
+      cancelledRunCosts: 0,
       durationMs: expect.any(Number)
+    });
+    await runtime.stop();
+  });
+
+  it("counts the cost rows it closed, and survives failing to (#890)", async () => {
+    const fakes = runtimeFakes();
+    fakes.closeCancelledRunCosts.mockResolvedValueOnce(3);
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = await createWorkerRuntime(
+      config,
+      fakes.dependencies,
+      logger
+    );
+
+    await fakes.evidenceResumeHandler?.();
+    fakes.closeCancelledRunCosts.mockRejectedValueOnce(
+      new RangeError("private-value")
+    );
+    await fakes.evidenceResumeHandler?.();
+
+    expect(
+      written(logger, "evidence_resume_sweep").map(
+        ({ record }) => record.cancelledRunCosts
+      )
+    ).toEqual([3, 0]);
+    // The resume pass still ran on the tick whose close failed.
+    expect(fakes.listResumable).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith({
+      event: "evidence_run_cost_close_failed",
+      errorName: "RangeError",
+      errorCode: null
     });
     await runtime.stop();
   });
@@ -2994,6 +3036,7 @@ describe("worker runtime", () => {
         released: 0,
         republished: 0,
         republishFailed: 0,
+        cancelledRunCosts: 0,
         durationMs: 25
       },
       {
@@ -3001,6 +3044,7 @@ describe("worker runtime", () => {
         released: 0,
         republished: 0,
         republishFailed: 0,
+        cancelledRunCosts: 0,
         durationMs: 25,
         errorName: "TypeError",
         errorCode: null
@@ -4568,6 +4612,7 @@ describe("worker runtime", () => {
       released: 0,
       republished: 1,
       republishFailed: 0,
+      cancelledRunCosts: 0,
       durationMs: expect.any(Number)
     });
     expect(fakes.releaseAbandoned).not.toHaveBeenCalled();

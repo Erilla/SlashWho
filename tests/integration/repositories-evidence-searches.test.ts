@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import type { CharacterKey } from "@slashwho/domain";
 import type { Pool } from "pg";
-import type { EvidenceRunCost } from "../../packages/database/src";
+import type {
+  EvidenceRunCost,
+  EvidenceRunCostOpening
+} from "../../packages/database/src";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   rootKey,
@@ -1541,6 +1544,170 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       return result.rows as ReadonlyArray<Record<string, unknown>>;
     }
 
+    function opening(
+      runId: string,
+      overrides: Partial<EvidenceRunCostOpening> = {}
+    ): EvidenceRunCostOpening {
+      return {
+        runId,
+        attempt: 1,
+        credentials: "own",
+        mode: "full",
+        origin: "dossier_read",
+        tierSearchRaidId: null,
+        pointsLimitPerHour: 18_000,
+        pointsRemainingBefore: 17_000,
+        pointsResetInSecondsBefore: 3_000,
+        requestCapUsed: 300,
+        parseRequestCapUsed: 24,
+        queueWaitMs: 7_200,
+        slotWaitMs: 0,
+        ...overrides
+      };
+    }
+
+    describe("the row an attempt opens before it collects (#890)", () => {
+      const requestColumns = [
+        "history_scan_requests",
+        "history_actor_requests",
+        "zone_rankings_requests",
+        "fight_parses_requests",
+        "ranking_identities_requests",
+        "guild_attendance_requests",
+        "guild_report_requests",
+        "report_hydration_requests",
+        "raiderio_logged_encounter_requests",
+        "character_guilds_requests"
+      ];
+      const unknown = {
+        points_spent: null,
+        points_remaining_after: null,
+        raiderio_historic_outcome: null,
+        tier_search_outcome: null,
+        raiderio_historic_requests: null,
+        duration_ms: null,
+        warcraft_logs_ms: null,
+        db_ms: null,
+        ...Object.fromEntries(requestColumns.map((name) => [name, null]))
+      };
+      const known = {
+        credentials: "own",
+        origin: "dossier_read",
+        points_limit_per_hour: 18_000,
+        points_remaining_before: 17_000,
+        points_reset_in_seconds_before: 3_000,
+        request_cap_used: 300,
+        parse_request_cap_used: 24,
+        queue_wait_ms: 7_200,
+        slot_wait_ms: 0
+      };
+
+      async function claimedRun(key: CharacterKey, attempt = 1) {
+        const runId = await reserveRun(key, new Date());
+        await repositories.evidence.claim(runId, attempt);
+        return runId;
+      }
+
+      it("closes an attempt its run has moved past, and leaves the current one", async () => {
+        const runId = await claimedRun(rootKey);
+        await repositories.evidence.openRunCost(opening(runId));
+        const [opened] = await rows();
+        expect(opened).toMatchObject({
+          outcome: "running",
+          ...known,
+          ...unknown
+        });
+        // The attempt may still be working: nothing says it has ended.
+        await expect(
+          repositories.evidence.closeCancelledRunCosts()
+        ).resolves.toBe(0);
+
+        await repositories.evidence.claim(runId, 2);
+        await repositories.evidence.openRunCost(opening(runId, { attempt: 2 }));
+        await expect(
+          repositories.evidence.closeCancelledRunCosts()
+        ).resolves.toBe(1);
+
+        expect(await rows()).toEqual([
+          expect.objectContaining({
+            attempt: 1,
+            outcome: "cancelled",
+            ...known,
+            ...unknown,
+            // Still the opening time, so it sorts before what followed.
+            recorded_at: opened!.recorded_at
+          }),
+          expect.objectContaining({ attempt: 2, outcome: "running" })
+        ]);
+        await expect(
+          repositories.evidence.closeCancelledRunCosts()
+        ).resolves.toBe(0);
+      });
+
+      it("closes the last attempt of a run that never gets another", async () => {
+        const runId = await claimedRun(rootKey);
+        await repositories.evidence.openRunCost(opening(runId));
+        await repositories.evidence.releaseAbandoned([runId]);
+
+        await expect(
+          repositories.evidence.closeCancelledRunCosts()
+        ).resolves.toBe(1);
+        expect(await rows()).toEqual([
+          expect.objectContaining({ outcome: "cancelled", ...unknown })
+        ]);
+      });
+
+      it("gives way to the attempt's own cost, however late, and never undoes it", async () => {
+        // A sweep between the publication and the cost write closes a row the
+        // attempt is about to complete; an opening write can also land last.
+        const runId = await claimedRun(rootKey);
+        await repositories.evidence.openRunCost(opening(runId));
+        await repositories.evidence.fail(runId, "collection_failed");
+        await repositories.evidence.closeCancelledRunCosts();
+        await repositories.evidence.recordRunCost(cost(runId));
+        await repositories.evidence.openRunCost(opening(runId));
+        await expect(
+          repositories.evidence.closeCancelledRunCosts()
+        ).resolves.toBe(0);
+
+        expect(await rows()).toEqual([
+          expect.objectContaining({
+            outcome: "published",
+            points_spent: 760.25,
+            history_scan_requests: 12,
+            character_guilds_requests: 0
+          })
+        ]);
+      });
+
+      it("goes with its run, so none can outlive it", async () => {
+        const runId = await claimedRun(rootKey);
+        await repositories.evidence.openRunCost(opening(runId));
+        await pool.query("DELETE FROM character_evidence_runs WHERE id = $1", [
+          runId
+        ]);
+        expect(await rows()).toEqual([]);
+      });
+
+      it("tells the scheduler nothing about recovery or a tier search", async () => {
+        const runId = await claimedRun(rootKey);
+        await repositories.evidence.openRunCost(opening(runId));
+        await repositories.evidence.publish(runId, {
+          state: "complete",
+          limitationCode: null,
+          parseLimitationCode: null,
+          kills: [],
+          wipes: [],
+          tierBests: [],
+          completedAt: new Date()
+        });
+        await repositories.evidence.closeCancelledRunCosts();
+        await expect(
+          repositories.evidence.lastRaiderIoRecoveryAt(rootKey)
+        ).resolves.toBeNull();
+      });
+    });
+
     it("dates the newest published run whose Raider.IO lookup answered", async () => {
       // A stale dossier read goes light only while attendance recovery has
       // been asked recently (#540), so a lookup that failed, a run that never
@@ -2022,8 +2189,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the ten queries the document describes", () => {
-        expect(queries).toHaveLength(10);
+      it("finds exactly the eleven queries the document describes", () => {
+        expect(queries).toHaveLength(11);
       });
 
       it("breaks down rankings failures by class, leaving out uncounted rows (#892)", async () => {
@@ -2070,6 +2237,138 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
             thrown: "1"
           }
         ]);
+      });
+
+      describe("with a cancelled attempt between two finished ones (#890)", () => {
+        const minutesAgo = (minutes: number) =>
+          new Date(Date.now() - minutes * 60_000);
+        const at = (runId: string, attempt: number, when: Date) =>
+          pool.query(
+            `UPDATE character_evidence_run_costs SET recorded_at = $3
+              WHERE run_id = $1 AND attempt = $2`,
+            [runId, attempt, when]
+          );
+
+        /** The deploy: 400 points spent by an attempt nothing measured. */
+        async function seed(
+          cancelled: Partial<EvidenceRunCostOpening> = {}
+        ): Promise<string> {
+          const timings = {
+            durationMs: 60_000,
+            queueWaitMs: null,
+            slotWaitMs: null,
+            warcraftLogsMs: null,
+            warcraftLogsHistoricAliasMs: null,
+            dbMs: null,
+            dbMaxCallName: null
+          };
+          const first = await reserveRun(altKey, new Date());
+          await repositories.evidence.recordRunCost(
+            cost(first, {
+              pointsSpent: 1_000,
+              pointsRemainingBefore: 17_000,
+              pointsRemainingAfter: 16_000,
+              timings
+            })
+          );
+          await at(first, 1, minutesAgo(30));
+          const second = await reserveRun(rootKey, new Date());
+          await repositories.evidence.claim(second, 1);
+          await repositories.evidence.openRunCost(
+            opening(second, { pointsRemainingBefore: 15_999, ...cancelled })
+          );
+          await at(second, 1, minutesAgo(25));
+          await repositories.evidence.claim(second, 2);
+          await repositories.evidence.closeCancelledRunCosts();
+          await repositories.evidence.recordRunCost(
+            cost(second, {
+              attempt: 2,
+              pointsSpent: 1_000,
+              pointsRemainingBefore: 15_599,
+              pointsRemainingAfter: 14_599,
+              timings
+            })
+          );
+          await at(second, 2, minutesAgo(10));
+          return second;
+        }
+
+        it("names it in the handover whose gap it explains", async () => {
+          await seed();
+          const result = await pool.query<{
+            unaccounted_spend: string | null;
+            cancelled_between: string | null;
+          }>(queries[1] as string);
+          expect(
+            result.rows.map((row) => [
+              row.unaccounted_spend,
+              row.cancelled_between
+            ])
+          ).toEqual([
+            [null, null],
+            ["400.00", "1"]
+          ]);
+        });
+
+        it("bounds its spend from the next opening reading", async () => {
+          const runId = await seed();
+          const result = await pool.query(queries[10] as string);
+          expect(result.rows).toEqual([
+            expect.objectContaining({
+              run_id: runId,
+              attempt: 1,
+              spent_upper_bound: "400.00"
+            })
+          ]);
+        });
+
+        it("leaves its spend unknown across the hourly reset", async () => {
+          await seed({ pointsResetInSecondsBefore: 600 });
+          const result = await pool.query(queries[10] as string);
+          expect(result.rows).toEqual([
+            expect.objectContaining({ spent_upper_bound: null })
+          ]);
+        });
+
+        it("counts it as unmeasured spend, and a running attempt nowhere", async () => {
+          const runId = await seed();
+          await repositories.evidence.claim(runId, 3);
+          await repositories.evidence.openRunCost(
+            opening(runId, { attempt: 3 })
+          );
+
+          const spend = await pool.query(queries[0] as string);
+          expect(spend.rows).toEqual([
+            expect.objectContaining({
+              attempts: "3",
+              measured: "2",
+              p50: "1000.00",
+              max_spent: "1000.00",
+              reset_crossed: "0"
+            })
+          ]);
+          // Recovery and the other providers: unknown is not "never asked".
+          for (const index of [2, 4]) {
+            const result = await pool.query<{ attempts: string }>(
+              queries[index] as string
+            );
+            expect(result.rows.map((row) => row.attempts)).toEqual(["2"]);
+          }
+          const timing = await pool.query(queries[6] as string);
+          expect(timing.rows).toEqual([
+            expect.objectContaining({ attempts: "3" })
+          ]);
+          const origins = await pool.query<{
+            attempts: string;
+            unmeasured: string;
+          }>(queries[8] as string);
+          expect(
+            origins.rows.reduce((sum, row) => sum + Number(row.attempts), 0)
+          ).toBe(3);
+          expect(
+            origins.rows.reduce((sum, row) => sum + Number(row.unmeasured), 0)
+          ).toBe(1);
+        });
       });
 
       it("says which searches the queue is working for", async () => {

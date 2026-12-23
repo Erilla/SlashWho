@@ -17,9 +17,11 @@ One row per **attempt**, keyed `(run_id, attempt)`. A retry pays for its own
 collection, so collapsing a run's attempts would hide exactly the spend the
 retry cost ceiling is set from.
 
-The row is written from the same record the `evidence_job` log line is built
-from, at the same moment, so the two can never disagree. It carries no region,
-realm or name: it is reachable from the run only by id.
+The row is opened as `running` just before the attempt collects anything, and
+replaced when it ends (#890). The final row is written from the same record the
+`evidence_job` log line is built from, at the same moment, so the two can never
+disagree. It carries no region, realm or name: it is reachable from the run
+only by id.
 
 Retention is **28 days**, swept by the worker's maintenance cleanup. Weeks, not
 years, and deliberately: the question is always _what does a run cost now_, and
@@ -31,6 +33,35 @@ read queues a light run instead of a full one only when a published run's
 Raider.IO lookup answered (`raiderio_historic_outcome = 'evidence'`) within
 the last seven days. Retention must stay above that week, or a settled
 character falls back to a full run before the week is out.
+
+### Cancelled attempts
+
+A deploy that stops a running attempt leaves it no time to measure its spend or
+write its cost. The opening row is what remains:
+
+- `running`: the attempt has not recorded its end. It may still be working, or
+  be waiting for its retry. **Never count it as finished.**
+- `cancelled`: the attempt ended without recording a cost. The five-minute
+  evidence sweep sets this once the run has moved to a later attempt or is no
+  longer active, so a run that never gets another attempt is covered too. The
+  sweep's log line counts them in `cancelledRunCosts`.
+
+Both hold what was known at the start: the caps, the credentials class, the
+origin, the opening allowance reading, and the queue and slot waits. The spend,
+the closing reading, every request count and the other timings are null.
+**They are unknown, never zero.** Their `recorded_at` is when the row was
+opened; a finished row's is when the attempt ended.
+
+`cancelled` is nearly always a deploy, but it also covers a hard-killed worker
+and an attempt whose final cost write failed. The log tells them apart: a
+deploy logs `evidence_job` with `outcome: "cancelled"`, a failed write logs
+`evidence_run_cost_record_failed`, and a hard kill logs nothing.
+
+An attempt stopped before its row was opened leaves none. It had at most read
+its opening allowance and identity. One whose opening write failed
+also leaves none, and one whose write took over a second may not; both log
+`evidence_run_cost_open_failed`.
+Attempts cancelled before #890 left no row and are not backfilled.
 
 ### Reading the columns
 
@@ -95,14 +126,15 @@ SELECT credentials,
        ) AS reset_unchecked
 FROM character_evidence_run_costs
 WHERE recorded_at >= now() - interval '1 day'
+  AND outcome <> 'running'
 GROUP BY credentials, request_cap_used, parse_request_cap_used,
          limitation_code, parse_limitation_code
 ORDER BY attempts DESC;
 ```
 
 `attempts` minus `measured` is how many rows in that group have no spend
-reading at all. The percentiles are over the measured rows only, because
-PostgreSQL's ordered-set aggregates skip nulls — which is the behaviour wanted
+reading at all, cancelled attempts included. The percentiles are over the
+measured rows only, because PostgreSQL's ordered-set aggregates skip nulls — which is the behaviour wanted
 here, and the reason the two counts are reported side by side rather than one
 being inferred from the other.
 
@@ -205,16 +237,24 @@ for `rateLimitData` would look exactly like that, and a uniform offset is
 never what real contamination looks like.
 
 ```sql
-WITH handovers AS (
+WITH attempts AS (
+  SELECT *,
+         count(*) FILTER (WHERE outcome = 'cancelled') OVER (
+           ORDER BY recorded_at, run_id, attempt
+         ) AS cancelled_so_far
+  FROM character_evidence_run_costs
+  WHERE recorded_at >= now() - interval '1 day'
+    AND credentials = 'own'
+),
+handovers AS (
   SELECT recorded_at,
          run_id,
          attempt,
          points_remaining_before,
-         lag(points_remaining_after) OVER w AS previous_remaining_after
-  FROM character_evidence_run_costs
-  WHERE recorded_at >= now() - interval '1 day'
-    AND credentials = 'own'
-    AND points_remaining_before IS NOT NULL
+         lag(points_remaining_after) OVER w AS previous_remaining_after,
+         cancelled_so_far - lag(cancelled_so_far) OVER w AS cancelled_between
+  FROM attempts
+  WHERE points_remaining_before IS NOT NULL
     AND points_remaining_after IS NOT NULL
   WINDOW w AS (ORDER BY recorded_at, run_id, attempt)
 )
@@ -228,7 +268,8 @@ SELECT recorded_at,
        ) AS raw_gap,
        round(
          (previous_remaining_after - points_remaining_before - 1)::numeric, 2
-       ) AS unaccounted_spend
+       ) AS unaccounted_spend,
+       cancelled_between
 FROM handovers
 ORDER BY recorded_at, run_id, attempt;
 ```
@@ -236,6 +277,11 @@ ORDER BY recorded_at, run_id, attempt;
 A row whose `unaccounted_spend` is above about `0.01` is the marker. Scoped to
 `credentials = 'own'` on purpose: a visitor's run draws on their own account's
 counter, so its readings are not comparable to the worker's or to each other's.
+
+`cancelled_between` is how many cancelled attempts opened between the two
+readings (#890). When it is above zero, the gap holds their spend: suspect the
+deploy that stopped them before an outsider. [What a cancelled attempt
+spent](#what-a-cancelled-attempt-spent) bounds how much.
 
 One more reading of a wide gap, worth knowing before blaming a third party:
 an attempt whose closing measurement failed has a null `points_remaining_after`
@@ -492,6 +538,7 @@ SELECT raiderio_historic_outcome,
        max(raiderio_historic_ms) AS raiderio_max_ms
 FROM character_evidence_run_costs
 WHERE recorded_at >= now() - interval '7 days'
+  AND outcome NOT IN ('running', 'cancelled')
 GROUP BY raiderio_historic_outcome
 ORDER BY attempts DESC;
 ```
@@ -721,6 +768,7 @@ SELECT tier_search_outcome,
 FROM character_evidence_run_costs
 WHERE mode = 'tier_search'
   AND recorded_at >= now() - interval '28 days'
+  AND outcome NOT IN ('running', 'cancelled')
 GROUP BY tier_search_outcome
 ORDER BY searches DESC;
 ```
@@ -777,6 +825,7 @@ SELECT mode,
        ) AS mean_warcraft_logs
 FROM character_evidence_run_costs
 WHERE recorded_at >= now() - interval '7 days'
+  AND outcome NOT IN ('running', 'cancelled')
 GROUP BY mode
 ORDER BY attempts DESC;
 ```
@@ -899,6 +948,7 @@ SELECT mode,
        round(avg(db_ms)::numeric) AS mean_db_ms
 FROM character_evidence_run_costs
 WHERE recorded_at >= now() - interval '7 days'
+  AND outcome <> 'running'
 GROUP BY mode
 ORDER BY attempts DESC;
 ```
@@ -953,6 +1003,7 @@ SELECT origin,
        count(*) - count(points_spent) AS unmeasured
 FROM character_evidence_run_costs
 WHERE recorded_at >= now() - interval '7 days'
+  AND outcome <> 'running'
 GROUP BY origin
 ORDER BY points_spent DESC NULLS LAST;
 ```
@@ -1001,6 +1052,66 @@ ORDER BY runs DESC;
 from this file and runs them verbatim against a seeded database. A column
 renamed out from under them fails the integration suite rather than leaving a
 document that silently stopped being true.
+
+## What a cancelled attempt spent
+
+Its spend was never measured, so `points_spent` stays null. What can be derived
+is an **upper bound**: its opening reading less the next opening reading on the
+same counter. Anything else that spent points in between, such as another run
+or a person using the same credentials, is inside that figure too.
+
+```sql
+WITH openings AS (
+  SELECT run_id,
+         attempt,
+         outcome,
+         points_limit_per_hour,
+         points_remaining_before,
+         points_reset_in_seconds_before,
+         CASE
+           WHEN outcome IN ('running', 'cancelled') THEN recorded_at
+           ELSE recorded_at - duration_ms * interval '1 millisecond'
+         END AS opened_at
+  FROM character_evidence_run_costs
+  WHERE recorded_at >= now() - interval '7 days'
+    AND credentials = 'own'
+    AND points_remaining_before IS NOT NULL
+)
+SELECT cancelled.run_id,
+       cancelled.attempt,
+       cancelled.opened_at,
+       CASE
+         WHEN next.points_limit_per_hour = cancelled.points_limit_per_hour
+          AND next.opened_at < cancelled.opened_at
+                + cancelled.points_reset_in_seconds_before * interval '1 second'
+                - interval '1 minute'
+         THEN round(
+           (cancelled.points_remaining_before
+             - next.points_remaining_before)::numeric, 2
+         )
+       END AS spent_upper_bound
+FROM openings cancelled
+LEFT JOIN LATERAL (
+  SELECT later.points_limit_per_hour,
+         later.points_remaining_before,
+         later.opened_at
+  FROM openings later
+  WHERE later.opened_at > cancelled.opened_at
+  ORDER BY later.opened_at
+  LIMIT 1
+) next ON true
+WHERE cancelled.outcome = 'cancelled'
+ORDER BY cancelled.opened_at, cancelled.run_id;
+```
+
+Null means it cannot be bounded: no later attempt has opened, the hourly
+counter reset in between, or the limit changed. The minute's margin covers the
+time between a reading and its row. No point is taken off for the reading, as
+the handover query does: an opening reading is charged after it is reported, so
+the cancelled attempt's own is part of what it spent.
+
+Never add this figure to `points_spent`, or settle a cap from it. The applicant
+watcher's reserve and the percentiles above read measured spend only.
 
 ## Swallowed best-effort failures (#872)
 
