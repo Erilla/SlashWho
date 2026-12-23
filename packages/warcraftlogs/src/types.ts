@@ -383,6 +383,13 @@ export type WarcraftLogsReportResult =
         /** `CharacterZoneParses`, including zones the zone budget never reached. */
         tierBests: readonly string[];
       }>;
+      /**
+       * The rankings zones this read asked for and got a clean answer from,
+       * including one that ranked the character nowhere. Said outright rather
+       * than left to the absence of trouble, which a zone nobody asked for
+       * also has. Absent means none.
+       */
+      answeredTierZones?: readonly string[];
       limitation?: WarcraftLogsLimitation;
       parseLimitation?: WarcraftLogsLimitation;
       /**

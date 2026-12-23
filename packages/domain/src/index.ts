@@ -94,6 +94,7 @@ export { specIconUrl } from "./spec-icon-catalogue";
 export {
   tierBestRaidId,
   warcraftLogsRaidFilter,
+  warcraftLogsRankingsZoneConcluded,
   warcraftLogsRankingsZoneForEvidence,
   warcraftLogsRankingsZoneForRaid
 } from "./warcraftlogs-raid-filters";

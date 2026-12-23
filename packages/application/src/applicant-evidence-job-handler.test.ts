@@ -2517,7 +2517,11 @@ describe("applicant evidence job handler", () => {
         parsedFightUrls: [],
         kills: [],
         wipes: [],
-        tierBests: []
+        tierBests: [],
+        troubledRaidIds: {
+          parses: [] as string[],
+          tierBests: [] as string[]
+        }
       }))
     ) {
       let calls = 0;

@@ -11,6 +11,7 @@ import {
   tierBestRaidId,
   warcraftLogsRaidFilter,
   warcraftLogsRankingsZoneForEvidence,
+  warcraftLogsRankingsZoneConcluded,
   warcraftLogsRankingsZoneForRaid
 } from "./warcraftlogs-raid-filters";
 import snapshot from "./warcraftlogs-zones.generated.json";
@@ -206,6 +207,22 @@ describe("warcraftLogsRaidFilter", () => {
 });
 
 describe("Warcraft Logs rankings zones (#975)", () => {
+  it("concludes a zone only once every raid it holds has closed", () => {
+    const at = (time: string) => new Date(time);
+    // Zone 46 holds three raids, all closed on 2026-08-19 at 23:00.
+    expect(
+      warcraftLogsRankingsZoneConcluded(46, at("2026-08-19T22:59:59.000Z"))
+    ).toBe(false);
+    expect(
+      warcraftLogsRankingsZoneConcluded(46, at("2026-08-19T23:00:00.000Z"))
+    ).toBe(true);
+    // Zone 53 is open, and zone 9999 holds nothing the catalogue knows.
+    for (const zoneId of [53, 9999])
+      expect(
+        warcraftLogsRankingsZoneConcluded(zoneId, at("2030-01-01T00:00:00Z"))
+      ).toBe(false);
+  });
+
   // Pinned by name: a structural check passes over transposed ids.
   it.each([
     ["The Venomous Abyss", 53],

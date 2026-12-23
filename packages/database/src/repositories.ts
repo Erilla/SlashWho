@@ -1109,6 +1109,12 @@ export interface StagedEvidenceCollection {
     parses: readonly string[];
     tierBests: readonly string[];
   }>;
+  /**
+   * Rankings zones the run found settled for tier bests. Decided when it
+   * collected, because it takes stored kills the stage does not hold. Absent
+   * means none, which only costs a zone being asked for again.
+   */
+  settledTierZones?: readonly string[];
 }
 
 /** Rankings lookup failures by closed class; `total` is their sum (#892). */

@@ -188,6 +188,74 @@ describe("tierZonePlan, for a zone ranking several raids (#975)", () => {
   });
 });
 
+describe("tierZonePlan, recovering finished raids (#978)", () => {
+  const at = new Date("2026-12-23T12:00:00.000Z");
+  const recovery = (
+    ...storedKills: readonly WarcraftLogsFirstKillEvidence[]
+  ) => ({ storedKills, at, settleMs: 7 * 24 * 60 * 60 * 1_000 });
+  const stored = kill({ ...nerubar, killedAt: "2024-10-01T00:00:00.000Z" });
+  const newer = kill({ ...manaforge, killedAt: "2025-09-01T00:00:00.000Z" });
+
+  it("puts every zone the run found before a recovered one", () => {
+    // The recovered zone's kill is the newer: order is by need, not by date.
+    const plan = tierZonePlan([stored], {
+      parseRequestCap: 3,
+      recovery: recovery(newer)
+    });
+    expect(plan.zones.map((zone) => zone.zoneId)).toEqual([38]);
+    expect(plan.unreached.map((zone) => zone.zoneId)).toEqual([44]);
+  });
+
+  it("asks once for a zone both found and stored", () => {
+    const plan = tierZonePlan([stored], {
+      parseRequestCap: 24,
+      recovery: recovery(stored, newer)
+    });
+    expect(plan.zones).toEqual([
+      expect.objectContaining({ zoneId: 38 }),
+      {
+        zoneId: 44,
+        raidName: "Manaforge Omega",
+        latestKilledAt: newer.killedAt
+      }
+    ]);
+  });
+
+  it("recovers nothing read, marked, out of window or still open", () => {
+    const plan = (
+      kills: readonly WarcraftLogsFirstKillEvidence[],
+      options: Partial<Parameters<typeof tierZonePlan>[1]> = {}
+    ) =>
+      tierZonePlan([], {
+        parseRequestCap: 24,
+        recovery: recovery(...kills),
+        ...options
+      });
+    const nothing = { zones: [], unreached: [] };
+    expect(plan([newer]).zones).toHaveLength(1);
+    expect(
+      plan([newer], {
+        collectedTierZones: new Map([["44", "2025-10-01T00:00:00.000Z"]])
+      })
+    ).toEqual(nothing);
+    expect(
+      plan([newer], { terminalRaidIds: { tierBests: new Set(["44"]) } })
+    ).toEqual(nothing);
+    expect(
+      plan([kill({ ...nerubar, killedAt: "2026-06-01T00:00:00.000Z" })])
+    ).toEqual(nothing);
+    expect(
+      plan([
+        kill({
+          raidId: "3004",
+          raidName: "The Venomous Abyss",
+          killedAt: "2026-10-01T00:00:00.000Z"
+        })
+      ])
+    ).toEqual(nothing);
+  });
+});
+
 describe("parseGroupPlan", () => {
   it("groups by report and orders first kills before repeats, newest first", () => {
     const plan = parseGroupPlan(

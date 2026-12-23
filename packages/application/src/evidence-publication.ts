@@ -94,7 +94,8 @@ export type EvidencePublication = Readonly<{
  */
 export function toStagedCollection(
   publication: EvidencePublication,
-  troubledRaidIds: StagedEvidenceCollection["troubledRaidIds"]
+  troubledRaidIds: StagedEvidenceCollection["troubledRaidIds"],
+  settledTierZones: readonly string[] = []
 ): StagedEvidenceCollection {
   return {
     state: publication.state,
@@ -132,7 +133,8 @@ export function toStagedCollection(
       : {}),
     parsedFightUrls: publication.parsedFightUrls,
     completedAt: publication.completedAt.toISOString(),
-    ...(troubledRaidIds ? { troubledRaidIds } : {})
+    ...(troubledRaidIds ? { troubledRaidIds } : {}),
+    ...(settledTierZones.length > 0 ? { settledTierZones } : {})
   };
 }
 
@@ -224,6 +226,9 @@ export function terminalTiersFromStage(
     kills: staged.kills,
     scanSkipped: staged.scanSkipped === true,
     scanLimitation: staged.limitationCode,
-    troubledRaidIds: staged.troubledRaidIds
+    troubledRaidIds: staged.troubledRaidIds,
+    ...(staged.settledTierZones
+      ? { settledTierZones: staged.settledTierZones }
+      : {})
   });
 }

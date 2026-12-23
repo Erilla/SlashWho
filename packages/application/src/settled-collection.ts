@@ -12,6 +12,8 @@ import {
   type CharacterKey
 } from "@slashwho/domain";
 
+import { killParsesAreAsked } from "./asked-parses";
+
 /**
  * How long a settled character may go without a run that asked Raider.IO.
  *
@@ -42,6 +44,28 @@ function tierBestKeysByRaidId(
   return (raidId) => [...(keys.get(raidId) ?? [raidId])];
 }
 
+/**
+ * Whether collection would ever ask for a stored kill's parses. A `raidId`
+ * nothing here names, or one filed under several names, is asked for unless
+ * every name says otherwise.
+ */
+function parsesAskedByRaidId(
+  stored: readonly HeldKillIdentity[]
+): (kill: EvidenceSettlementKill) => boolean {
+  const names = new Map<string, Set<string>>();
+  for (const { raidId, raidName } of stored) {
+    if (raidName === undefined) continue;
+    names.set(raidId, (names.get(raidId) ?? new Set()).add(raidName));
+  }
+  return ({ raidId, killedAt }) => {
+    const known = [...(names.get(raidId) ?? [])];
+    return (
+      known.length === 0 ||
+      known.some((raidName) => killParsesAreAsked({ killedAt, raidName }))
+    );
+  };
+}
+
 export type SettledCollectionEvidence = Pick<
   Repositories["evidence"],
   | "storedEvidenceTiers"
@@ -53,7 +77,12 @@ export type SettledCollectionEvidence = Pick<
 /**
  * Whether every tier the character holds kills in is finished in every
  * domain: terminal for kills, parses and tier bests, each kill's fight
- * hydrated, and each tier's bests collected after its newest kill.
+ * hydrated, and each tier's stored bests collected after its newest kill.
+ *
+ * The last two are asked only of kills whose parses collection asks for: one
+ * outside its raid's content window is never hydrated, so waiting for it would
+ * wait for ever. A tier marked with no bests stored has none to wait for
+ * either -- it answered with nothing, or was never worth asking (#978).
  *
  * What is left for a run to find is then only a raid night newer than the
  * newest thing held, which the newest page of reports answers.
@@ -76,6 +105,7 @@ export async function killTiersAreSettled(options: {
   >;
 }): Promise<boolean> {
   const kills = options.completed.kills;
+  const askedKills = kills.filter(parsesAskedByRaidId(options.stored));
   const raidIds = new Set(kills.map((kill) => kill.raidId));
   const tierBestKeys = tierBestKeysByRaidId(options.stored);
   const terminalByDomain = new Map<EvidenceCollectionDomain, Set<string>>();
@@ -100,13 +130,14 @@ export async function killTiersAreSettled(options: {
     options.evidence.collectedTierZones(options.key)
   ]);
   const hydratedUrls = new Set(hydrated);
-  if (!kills.every((kill) => hydratedUrls.has(kill.fightUrl))) return false;
+  if (!askedKills.every((kill) => hydratedUrls.has(kill.fightUrl)))
+    return false;
 
   const zones = new Map(collectedZones);
-  return kills.every((kill) =>
+  return askedKills.every((kill) =>
     tierBestKeys(kill.raidId).every((key) => {
       const collectedAt = zones.get(key);
-      return collectedAt !== undefined && collectedAt > kill.killedAt;
+      return collectedAt === undefined || collectedAt > kill.killedAt;
     })
   );
 }
