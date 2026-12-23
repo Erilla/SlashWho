@@ -612,6 +612,210 @@ describe("DossierPageClient live evidence", () => {
     ).toHaveTextContent("Ryii: failed: could not be queued");
   });
 
+  it("holds every tier when a search is refused by the limit, until it resets", async () => {
+    // Break caught (#853): a 429 threw, so the page said the search failed
+    // and left the button inviting the same press again.
+    vi.useFakeTimers();
+    const settled = withEvidenceState(expanded, "complete");
+    const raid = settled.raids[0]!;
+    const two = {
+      ...settled,
+      raids: [raid, { ...raid, raidId: "second", raidName: "Second tier" }]
+    };
+    const fetchMock = vi.fn(async () =>
+      Response.json(
+        { error: { code: "rate_limited", message: "Too many requests." } },
+        { status: 429, headers: { "retry-after": "600" } }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <DossierPageClient
+        identity={identity}
+        initialDossier={two}
+        jobId={null}
+      />
+    );
+    const button = (name: string) =>
+      screen.getByRole("button", { name: `Search guild logs for ${name}` });
+
+    await act(async () => button(raid.raidName).click());
+
+    for (const name of [raid.raidName, "Second tier"]) {
+      expect(button(name)).toBeDisabled();
+      expect(button(name)).toHaveAccessibleDescription(
+        /^Search limit reached\. You can search again at /
+      );
+    }
+    expect(screen.queryByText(/could not be queued/)).not.toBeInTheDocument();
+
+    await act(() => vi.advanceTimersByTimeAsync(599_000));
+    expect(button("Second tier")).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(button(raid.raidName)).toBeEnabled();
+    expect(button("Second tier")).toBeEnabled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, "later", "1e300"])(
+    "gives no reset time for a refusal whose Retry-After is %s",
+    async (retryAfter) => {
+      const settled = withEvidenceState(expanded, "complete");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(null, {
+              status: 429,
+              headers: retryAfter ? { "retry-after": retryAfter } : {}
+            })
+        )
+      );
+      render(
+        <DossierPageClient
+          identity={identity}
+          initialDossier={settled}
+          jobId={null}
+        />
+      );
+      const button = screen.getByRole("button", {
+        name: /^Search guild logs for/
+      });
+
+      await userEvent.click(button);
+
+      expect(
+        await screen.findByText(/The time it resets is not known/)
+      ).toBeVisible();
+      expect(button).toBeEnabled();
+    }
+  );
+
+  it("lets a limit with no time left be tried again at once", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, { status: 429, headers: { "retry-after": "0" } })
+      )
+    );
+    render(
+      <DossierPageClient
+        identity={identity}
+        initialDossier={withEvidenceState(expanded, "complete")}
+        jobId={null}
+      />
+    );
+    const button = screen.getByRole("button", {
+      name: /^Search guild logs for/
+    });
+
+    await act(async () => button.click());
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    expect(button).toBeEnabled();
+    expect(screen.getByText("You can search again now.")).toBeVisible();
+  });
+
+  it.each(["the search fails", "polling stops"])(
+    "frees a tier held by another tier's search when %s",
+    async (ending) => {
+      vi.useFakeTimers();
+      const settled = withEvidenceState(expanded, "complete");
+      const raid = settled.raids[0]!;
+      const withSearch = (state: "running" | "failed") => ({
+        ...settled,
+        raids: [
+          {
+            ...raid,
+            tierSearch: {
+              state: state === "running" ? state : ("searched" as const),
+              searchedAt: "2026-09-23T06:00:00.000Z",
+              searchableAgainAt: "2026-09-24T06:00:00.000Z",
+              characters: [{ key: identity, displayName: "Ryii", state }]
+            }
+          },
+          { ...raid, raidId: "second", raidName: "Second tier" }
+        ]
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          ending === "polling stops"
+            ? Response.json({}, { status: 404 })
+            : Response.json(withSearch("failed"))
+        )
+      );
+      render(
+        <DossierPageClient
+          identity={identity}
+          initialDossier={withSearch("running")}
+          jobId={null}
+        />
+      );
+      const second = screen.getByRole("button", {
+        name: "Search guild logs for Second tier"
+      });
+      expect(second).toBeDisabled();
+      expect(second).toHaveAccessibleDescription(/is being searched/);
+
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+
+      expect(second).toBeEnabled();
+    }
+  );
+
+  it("holds a tier while its character is busy and frees it without a reload", async () => {
+    vi.useFakeTimers();
+    const settled = withEvidenceState(expanded, "complete");
+    const collecting = withEvidenceState(expanded, "scanning");
+    let read = collecting;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? Response.json(
+            {
+              state: "busy",
+              searchableAgainAt: null,
+              characters: [
+                {
+                  key: identity,
+                  displayName: "Ryii",
+                  outcome: "busy",
+                  searchableAgainAt: null
+                }
+              ]
+            },
+            { status: 409 }
+          )
+        : Response.json(read)
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    // Shown before the collection began, so the press is what finds it.
+    render(
+      <DossierPageClient
+        identity={identity}
+        initialDossier={settled}
+        jobId={null}
+      />
+    );
+    const button = screen.getByRole("button", {
+      name: /^Search guild logs for/
+    });
+    expect(button).toBeEnabled();
+
+    await act(async () => button.click());
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(
+      /This character's evidence is being collected/
+    );
+
+    read = settled;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAccessibleDescription(/being collected/);
+  });
+
   it("follows a tier search in flight for a character the list does not show", async () => {
     // Break caught (#449): polling followed only the listed characters, so a
     // search queued for one beyond the display cap was never seen to finish.

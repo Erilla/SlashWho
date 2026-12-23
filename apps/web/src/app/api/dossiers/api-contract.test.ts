@@ -536,6 +536,17 @@ describe("GET /api/dossiers/evidence-runs", () => {
     );
   }
 
+  it("reads allowance waits only for a page following a tier search (#853)", async () => {
+    const read = vi.spyOn(dossiers, "readEvidenceRunProgress");
+    await GET_EVIDENCE_RUNS(progressRequest(runId));
+    await GET_EVIDENCE_RUNS(progressRequest(`${runId}&search=1`));
+    expect(read.mock.calls.map((call) => (call as unknown[])[2])).toEqual([
+      { tierSearch: false },
+      { tierSearch: true }
+    ]);
+    read.mockRestore();
+  });
+
   it("reports each watched run's progress and nothing else, never cached", async () => {
     const response = await GET_EVIDENCE_RUNS(
       progressRequest(`${runId},${otherRunId.toUpperCase()},${runId}`)

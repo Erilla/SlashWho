@@ -7,7 +7,7 @@ import type {
   DossierTierSearchOutcome,
   DossierTierSearchResponse
 } from "@slashwho/contracts";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +16,10 @@ import {
   tierSearchView
 } from "./dossier-tier-search-control";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const searchedAt = "2026-09-23T06:00:00.000Z";
 const searchableAgainAt = "2026-09-24T06:00:00.000Z";
@@ -336,5 +339,170 @@ describe("DossierTierSearchControl", () => {
       )
     );
     expect(screen.getByRole("button")).toBeEnabled();
+  });
+
+  const now = new Date(2026, 11, 23, 14, 0, 0);
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+  const time = (value: Date) =>
+    value.toLocaleTimeString(undefined, { timeStyle: "short" });
+  function waiting(until?: Date): DossierTierSearch {
+    const value = tier("queued", [["Ryii", "waiting"]]);
+    return {
+      ...value,
+      characters: value.characters.map((character) => ({
+        ...character,
+        ...(until ? { waitingUntil: until.toISOString() } : {})
+      }))
+    };
+  }
+  const control = (
+    props: Partial<Parameters<typeof DossierTierSearchControl>[0]> = {}
+  ) => (
+    <DossierTierSearchControl
+      onSearch={vi.fn().mockResolvedValue(null)}
+      raidName="Nerub-ar Palace"
+      {...props}
+    />
+  );
+
+  it("says until when a deferred search is waiting, and when that has passed", async () => {
+    // Break caught (#853): a search put off for the hourly allowance said
+    // only "queued", with no reason and no time, for over an hour.
+    vi.useFakeTimers({ now });
+    render(control({ tierSearch: waiting(at(20)) }));
+
+    expect(screen.getByRole("button")).toHaveTextContent("Search waiting");
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      `Waiting for the hourly Warcraft Logs allowance: next try at ${time(at(20))}.`
+    );
+    expect(screen.getByRole("list")).toHaveTextContent(
+      `Ryii: waiting for the hourly Warcraft Logs allowance; next try at ${time(at(20))}`
+    );
+
+    await act(() => vi.advanceTimersByTimeAsync(20 * 60_000));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "it should start again shortly"
+    );
+  });
+
+  it.each([
+    ["no time", undefined],
+    ["a malformed time", "soon"]
+  ])("invents no time for a waiting search given %s", (_name, waitingUntil) => {
+    const value = waiting();
+    render(
+      control({
+        tierSearch: {
+          ...value,
+          characters: value.characters.map((character) => ({
+            ...character,
+            ...(waitingUntil ? { waitingUntil } : {})
+          }))
+        }
+      })
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "the time of the next try is not known"
+    );
+    expect(screen.getByRole("status")).not.toHaveTextContent(/\d:\d|Invalid/);
+  });
+
+  it("names the date of a time that is not today, and never rounds it down", () => {
+    vi.useFakeTimers({ now });
+    const tomorrow = new Date(2026, 11, 24, 1, 5, 20);
+    render(control({ tierSearch: waiting(tomorrow) }));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      new Date(2026, 11, 24, 1, 6).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short"
+      })
+    );
+  });
+
+  it("explains a limit to whoever pressed, and frees the button when it resets", async () => {
+    // Break caught (#853): a 429 read as a failure, so visitors pressed again.
+    vi.useFakeTimers({ now });
+    const retryAt = at(12).getTime();
+    const { rerender } = render(control());
+    // The region is there before it has anything to say, or its first words
+    // would never be announced.
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+
+    await act(async () => screen.getByRole("button").click());
+    rerender(control({ limit: { retryAt, over: false } }));
+
+    const message = `Search limit reached. You can search again at ${time(at(12))}.`;
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(screen.getByRole("button")).toHaveAccessibleDescription(message);
+    expect(screen.getByRole("status")).toHaveTextContent(message);
+    expect(screen.queryByText(/could not be queued/)).not.toBeInTheDocument();
+
+    rerender(control({ limit: { retryAt, over: true } }));
+    expect(screen.getByRole("button")).toBeEnabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "You can search again now."
+    );
+  });
+
+  it("shows other tiers the limit without announcing it for each of them", () => {
+    vi.useFakeTimers({ now });
+    render(control({ limit: { retryAt: at(12).getTime(), over: false } }));
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(screen.getByRole("button")).toHaveAccessibleDescription(
+      /^Search limit reached/
+    );
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  it("invents no reset time for a limit that gave none, and holds nothing", async () => {
+    const limit = { retryAt: null, over: false };
+    render(control({ limit }));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+
+    await userEvent.click(screen.getByRole("button"));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Search limit reached. The time it resets is not known. Try again later."
+    );
+    expect(screen.getByRole("button")).toBeEnabled();
+  });
+
+  it("holds the button while the dossier is busy, says why, then lets go", () => {
+    const { rerender } = render(
+      control({ hold: { kind: "all_busy", count: 1 } })
+    );
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(screen.getByRole("button")).toHaveAccessibleDescription(
+      "This character's evidence is being collected. This tier can be searched once that finishes."
+    );
+
+    rerender(control({ hold: { kind: "all_busy", count: 3 } }));
+    expect(screen.getByRole("button")).toHaveAccessibleDescription(
+      /^Every character's evidence/
+    );
+
+    rerender(control({ hold: { kind: "other_tier", raidName: "Uldir" } }));
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(screen.getByRole("button")).toHaveAccessibleDescription(
+      "Uldir is being searched. This tier can be searched once that finishes."
+    );
+
+    rerender(control());
+    expect(screen.getByRole("button")).toBeEnabled();
+    expect(screen.getByRole("button")).not.toHaveAccessibleDescription(/being/);
+  });
+
+  it("does not say a collection is still running once the page saw it end", () => {
+    const pressed = answer("busy", [["Ryii", "busy"]]);
+    const status = (collecting: boolean) =>
+      tierSearchView(
+        undefined,
+        pressed,
+        new Map([["eu/silvermoon/ryii", collecting]])
+      ).characters[0]!.status;
+    expect(status(true)).toBe("skipped: another collection is running for it");
+    expect(status(false)).toBe(
+      "skipped: another collection was running for it"
+    );
   });
 });

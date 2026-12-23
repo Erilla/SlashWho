@@ -5270,13 +5270,23 @@ describe("applicant dossier tier search across characters", () => {
     });
     expect(allowanceWaits).toHaveBeenCalledWith([runId]);
 
-    allowanceWaits.mockResolvedValue([{ runId, retryAt: null }]);
-    const unknown = (await searchOf())!.characters[0]!;
-    expect(unknown.state).toBe("waiting");
-    expect(unknown).not.toHaveProperty("waitingUntil");
+    // A queue that fails or stalls costs the time, never the wait or the
+    // dossier.
+    vi.mocked(repositories.evidence.readRunProgress!).mockResolvedValue([
+      { id: runId, key: root, status: "running", deferred: true, phases: [] }
+    ]);
+    const stalled = () => new Promise<never>(() => {});
+    for (const read of [() => Promise.reject(new Error("down")), stalled]) {
+      allowanceWaits.mockImplementation(read);
+      const unknown = (await searchOf())!.characters[0]!;
+      expect(unknown.state).toBe("waiting");
+      expect(unknown).not.toHaveProperty("waitingUntil");
+    }
 
-    // The queue being unreadable costs the wait, never the dossier.
-    allowanceWaits.mockRejectedValue(new Error("queue_down"));
+    // With nothing readable about the wait, the run speaks for itself.
+    vi.mocked(repositories.evidence.readRunProgress!).mockRejectedValue(
+      new Error("down")
+    );
     expect(await searchOf()).toMatchObject({ state: "running" });
   });
 
@@ -5317,7 +5327,14 @@ describe("applicant dossier tier search across characters", () => {
     ]);
     Object.assign(repositories, { evidenceWaits: { allowanceWaits } });
 
-    const progress = await dossiers.readEvidenceRunProgress(ids);
+    await dossiers.readEvidenceRunProgress(ids);
+    expect(allowanceWaits).not.toHaveBeenCalled();
+    const tierSearch = { tierSearch: true };
+    const progress = await dossiers.readEvidenceRunProgress(
+      ids,
+      undefined,
+      tierSearch
+    );
 
     expect(allowanceWaits).toHaveBeenCalledExactlyOnceWith([ids[1], ids[2]]);
     expect(progress.map((item) => item.waitingUntil)).toEqual([
@@ -5328,9 +5345,17 @@ describe("applicant dossier tier search across characters", () => {
     ]);
 
     allowanceWaits.mockRejectedValue(new Error("queue_down"));
-    const degraded = await dossiers.readEvidenceRunProgress(ids);
-    expect(degraded).toHaveLength(4);
-    expect(degraded[1]).not.toHaveProperty("waitingUntil");
+    const degraded = await dossiers.readEvidenceRunProgress(
+      ids,
+      undefined,
+      tierSearch
+    );
+    expect(degraded.map((item) => item.waitingUntil)).toEqual([
+      undefined,
+      null,
+      null,
+      undefined
+    ]);
   });
 
   it("marks a character with nothing collected as a search that cannot run", async () => {

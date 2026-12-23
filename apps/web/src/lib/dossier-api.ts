@@ -30,9 +30,15 @@ export function dossierJobApiPath(jobId: string): string {
   return `/api/dossiers/jobs/${encodeURIComponent(jobId)}`;
 }
 
-/** Where a dossier's evidence runs have got to (#690). */
-export function evidenceRunsApiPath(ids: readonly string[]): string {
-  return `/api/dossiers/evidence-runs?ids=${ids.map(encodeURIComponent).join(",")}`;
+/**
+ * Where a dossier's evidence runs have got to (#690), and with `tierSearch`
+ * which of its searches are waiting for the hourly allowance (#853).
+ */
+export function evidenceRunsApiPath(
+  ids: readonly string[],
+  tierSearch = false
+): string {
+  return `/api/dossiers/evidence-runs?ids=${ids.map(encodeURIComponent).join(",")}${tierSearch ? "&search=1" : ""}`;
 }
 
 /**

@@ -45,6 +45,11 @@ import {
   retryAfterMilliseconds,
   useAuthoritativePoll
 } from "../../../../../lib/use-authoritative-poll";
+import {
+  collectingCharacters,
+  tierSearchHold,
+  type TierSearchLimit
+} from "../../../../../lib/tier-search-hold";
 import { useCharacterVisibility } from "../../../../../lib/use-character-visibility";
 import { DossierCharacterList } from "../../../../../components/dossier-character-list";
 import { DossierRejectedList } from "../../../../../components/dossier-rejected-list";
@@ -155,6 +160,14 @@ function hasLiveTierSearch(value: ApplicantDossier | null): boolean {
         raid.tierSearch?.state === "running"
     ) ?? false
   );
+}
+
+/** When a refusal says to ask again, or null when it gives no usable time. */
+function retryAtFrom(response: Response): number | null {
+  const delayMs = retryAfterMilliseconds(response);
+  if (delayMs === undefined) return null;
+  const at = Date.now() + delayMs;
+  return Number.isNaN(new Date(at).getTime()) ? null : at;
 }
 
 /** Whether the dossier is only the submitted character, with nothing linked. */
@@ -827,10 +840,16 @@ function DossierPageState({
           // No credentials: the route reads no provider, so the visitor's
           // keys have no reason to travel with every ask.
           progress = await parseDossierResponse(
-            await fetch(evidenceRunsApiPath(watched), {
-              cache: "no-store",
-              signal
-            }),
+            await fetch(
+              evidenceRunsApiPath(
+                watched,
+                hasLiveTierSearch(lastRead.current.dossier)
+              ),
+              {
+                cache: "no-store",
+                signal
+              }
+            ),
             evidenceRunProgressResponseSchema
           );
         } catch (caught) {
@@ -980,6 +999,24 @@ function DossierPageState({
     onSnapshot: applyFreshDossier,
     onTerminalError: applyDossierError
   });
+
+  // The limit is the caller's, not a tier's, so one refusal holds every tier
+  // until it resets (#853). With no time given nothing is held: the page
+  // could not say when to let go.
+  const [tierLimit, setTierLimit] = useState<TierSearchLimit | null>(null);
+  useEffect(() => {
+    if (!tierLimit || tierLimit.over || tierLimit.retryAt === null) return;
+    const { retryAt } = tierLimit;
+    const timeout = setTimeout(
+      () => setTierLimit({ retryAt, over: Date.now() >= retryAt }),
+      Math.min(Math.max(0, retryAt - Date.now()), maxTimerDelayMs)
+    );
+    return () => clearTimeout(timeout);
+  }, [tierLimit]);
+  const collecting = useMemo(
+    () => collectingCharacters(dossier?.characters ?? []),
+    [dossier]
+  );
 
   const visibleError = error ?? initialError;
   const research = dossier?.research;
@@ -1218,6 +1255,14 @@ function DossierPageState({
                 limitations={dossier.limitations}
                 {...(canAddCharacters
                   ? {
+                      tierSearchContext: {
+                        collecting,
+                        // Polling that stopped sees nothing finish, so it
+                        // must not hold a button only it could release.
+                        holdFor: (raidId: string) =>
+                          pollStopped ? null : tierSearchHold(dossier, raidId),
+                        limit: tierLimit
+                      },
                       onSearchTier: async (raidId: string) => {
                         // 409 (busy, or nothing to search from) and 503 (no
                         // search could be queued) are answers, with each
@@ -1228,12 +1273,28 @@ function DossierPageState({
                           { method: "POST" },
                           { answers: [409, 503] }
                         );
+                        if (
+                          result.kind === "refused" &&
+                          result.response.status === 429
+                        ) {
+                          setTierLimit({
+                            retryAt: retryAtFrom(result.response),
+                            over: false
+                          });
+                          return null;
+                        }
                         if (result.kind !== "ok") {
                           throw new Error("tier_search_failed");
                         }
-                        // Re-read so the tier shows the search in flight and the
-                        // page's polling follows it.
-                        if (result.data.state === "queued")
+                        setTierLimit(null);
+                        // Re-read so the tier shows the search in flight, or
+                        // what the characters are busy with, and the page's
+                        // polling follows it.
+                        if (
+                          result.data.state === "queued" ||
+                          result.data.state === "running" ||
+                          result.data.state === "busy"
+                        )
                           await refreshDossier("tier-search");
                         return result.data;
                       }
