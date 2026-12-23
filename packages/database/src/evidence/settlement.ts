@@ -97,8 +97,14 @@ export function createSchedulingReads(
       loadSchedulingHydratedUrls(client, selected, before),
     async storedEvidenceTiers(key: CharacterKey) {
       const kills = selected
-        ? await client.query<{ raid_id: string }>(
-            `SELECT DISTINCT raid_id FROM character_mythic_kills WHERE evidence_run_id = $1`,
+        ? await client.query<{
+            raid_id: string;
+            raid_name: string;
+            boss_name: string;
+            journal_boss_id: string | null;
+          }>(
+            `SELECT DISTINCT raid_id, raid_name, boss_name, journal_boss_id
+               FROM character_mythic_kills WHERE evidence_run_id = $1`,
             [selected.snapshotRunId]
           )
         : { rows: [] };
@@ -135,7 +141,12 @@ export function createSchedulingReads(
         values
       );
       return {
-        kills: kills.rows.map((row) => ({ raidId: row.raid_id })),
+        kills: kills.rows.map((row) => ({
+          raidId: row.raid_id,
+          raidName: row.raid_name,
+          bossName: row.boss_name,
+          journalBossId: row.journal_boss_id
+        })),
         wipes: wipes.rows.map((row) => ({ raidId: row.raid_id })),
         ...(scan.rows[0]?.completed_at
           ? { lastCleanKillScanAt: scan.rows[0].completed_at.toISOString() }

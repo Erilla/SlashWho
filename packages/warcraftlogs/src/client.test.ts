@@ -472,7 +472,8 @@ function performanceReport(
 }
 
 /**
- * Synthetic Warcraft Logs zone ids, each standing for a real windowed tier.
+ * Synthetic ids standing for the instance each fight of a real windowed tier
+ * is in. The rankings zones asked for them are `rankedZoneIds` (#975).
  *
  * A zone is asked for Mythic rankings only when the catalogue can place it in
  * a content window that reaches the Mythic era, so a made-up zone name is no
@@ -487,6 +488,9 @@ const windowedZones = {
   },
   103: { raidName: "Manaforge Omega", killedAt: "2025-09-01T00:00:00.000Z" }
 } as const;
+
+/** Nerub-ar Palace, Liberation of Undermine and Manaforge Omega. */
+const rankedZoneIds = { 101: 38, 102: 42, 103: 44 } as const;
 
 type WindowedZoneId = keyof typeof windowedZones;
 
@@ -1774,17 +1778,17 @@ describe("Warcraft Logs gateway", () => {
       parseRequestCap: 8
     });
 
-    expect(zoneIds).toEqual([1047]);
+    expect(zoneIds).toEqual([38]);
     expect(result.kind).toBe("evidence");
     if (result.kind !== "evidence") return;
     expect(result.tierBests).toEqual([
       {
-        raidId: "1047",
+        raidId: "38",
         raidName: "Nerub-ar Palace",
         bossId: "3306",
         bossName: "Plexus Sentinel",
         rankingsUrl:
-          "https://www.warcraftlogs.com/character/eu/silvermoon/sentinel#zone=1047&boss=3306&difficulty=5",
+          "https://www.warcraftlogs.com/character/eu/silvermoon/sentinel#zone=38&boss=3306&difficulty=5",
         performance: {
           spec: {
             name: "Destruction",
@@ -1797,12 +1801,12 @@ describe("Warcraft Logs gateway", () => {
         }
       },
       {
-        raidId: "1047",
+        raidId: "38",
         raidName: "Nerub-ar Palace",
         bossId: "3307",
         bossName: "Loom'ithar",
         rankingsUrl:
-          "https://www.warcraftlogs.com/character/eu/silvermoon/sentinel#zone=1047&boss=3307&difficulty=5",
+          "https://www.warcraftlogs.com/character/eu/silvermoon/sentinel#zone=38&boss=3307&difficulty=5",
         performance: {
           spec: {
             name: "Destruction",
@@ -1892,7 +1896,7 @@ describe("Warcraft Logs gateway", () => {
       parseRequestCap: 5
     });
 
-    expect(zoneIds).toEqual([103, 102]);
+    expect(zoneIds).toEqual([rankedZoneIds[103], rankedZoneIds[102]]);
     expect(reportCodes).toEqual(["report-103", "report-102"]);
     expect(result).toMatchObject({
       kind: "evidence",
@@ -1933,13 +1937,13 @@ describe("Warcraft Logs gateway", () => {
       parseRequestCap: 5,
       // Both newest zones collected after their newest kill; 101 is not.
       collectedTierZones: new Map([
-        ["103", "2026-06-01T00:00:00.000Z"],
-        ["102", "2026-06-01T00:00:00.000Z"]
+        ["44", "2026-06-01T00:00:00.000Z"],
+        ["42", "2026-06-01T00:00:00.000Z"]
       ])
     });
 
     // The deeper tier the newest two were displacing, and nothing re-read.
-    expect(zoneIds).toEqual([101]);
+    expect(zoneIds).toEqual([rankedZoneIds[101]]);
     // One pending zone fits the budget of two, so the cap is not raised.
     expect(result).toMatchObject({ kind: "evidence" });
     expect(result).not.toHaveProperty("parseLimitation");
@@ -2193,11 +2197,11 @@ describe("Warcraft Logs gateway", () => {
       terminalRaidIds: {
         kills: new Set(),
         parses: new Set(),
-        tierBests: new Set(["103"])
+        tierBests: new Set(["44"])
       }
     });
 
-    expect(zoneIds).toEqual([102]);
+    expect(zoneIds).toEqual([rankedZoneIds[102]]);
     // A terminal zone is dropped before the budget is measured, so it cannot
     // raise a cap either.
     expect(result).not.toHaveProperty("parseLimitation");
@@ -2227,7 +2231,7 @@ describe("Warcraft Logs gateway", () => {
       terminalRaidIds: {
         kills: new Set(),
         parses: new Set(["1047"]),
-        tierBests: new Set(["1047"])
+        tierBests: new Set(["38"])
       }
     });
 
@@ -2281,7 +2285,7 @@ describe("Warcraft Logs gateway", () => {
         variables?: { zoneID?: number; code?: string };
       };
       if (body.query.includes("CharacterZoneParses")) {
-        return body.variables?.zoneID === 103
+        return body.variables?.zoneID === rankedZoneIds[103]
           ? jsonResponse({
               data: { characterData: { character: { damage: {} } } }
             })
@@ -2304,7 +2308,7 @@ describe("Warcraft Logs gateway", () => {
     if (result.kind !== "evidence") throw new Error("expected evidence");
     expect(result.troubledRaidIds).toEqual({
       parses: [],
-      tierBests: ["103"]
+      tierBests: ["44"]
     });
   });
 
@@ -2374,23 +2378,38 @@ describe("Warcraft Logs gateway", () => {
   it("attributes zones beyond the zone budget to the tier bests domain", async () => {
     // The zone budget is the routine shortfall on a veteran, so it must land in
     // the domain it actually describes rather than blocking every domain.
-    const zoneIds = [1041, 1042, 1043, 1044, 1045, 1046, 1047];
-    const reports = zoneIds.map((zoneId, index) => {
+    const raids = [
+      ["Manaforge Omega", "2025-09-01"],
+      ["Liberation of Undermine", "2025-04-01"],
+      ["Nerub-ar Palace", "2024-10-01"],
+      ["Amirdrassil, the Dream's Hope", "2023-12-01"],
+      ["Aberrus, the Shadowed Crucible", "2023-06-01"],
+      ["Vault of the Incarnates", "2023-01-01"],
+      ["Sepulcher of the First Ones", "2022-04-01"]
+    ] as const;
+    const reports = raids.map(([raidName, killedOn], index) => {
+      const zoneId = 1041 + index;
       const report = performanceReport(
         [26 + index],
-        index < zoneIds.length - 1,
+        index < raids.length - 1,
         `report-${zoneId}`,
         3306 + index,
-        1_728_086_400_000 - index * 86_400_000
+        Date.parse(`${killedOn}T00:00:00.000Z`)
       ) as {
         data: {
           characterData: {
-            character: { recentReports: { data: { zone: { id: number } }[] } };
+            character: {
+              recentReports: {
+                data: { zone: { id: number; name: string } }[];
+              };
+            };
           };
         };
       };
-      report.data.characterData.character.recentReports.data[0]!.zone.id =
-        zoneId;
+      const zone =
+        report.data.characterData.character.recentReports.data[0]!.zone;
+      zone.id = zoneId;
+      zone.name = raidName;
       return report;
     });
     const page = structuredClone(reports[0]!) as {
@@ -2431,10 +2450,10 @@ describe("Warcraft Logs gateway", () => {
     if (result.kind !== "evidence") throw new Error("expected evidence");
     // The two newest zones are affordable and read cleanly; the five older
     // ones are never reached, and that shortfall is tier-bests trouble.
-    expect(result.troubledRaidIds.tierBests).not.toContain("1041");
-    expect(result.troubledRaidIds.tierBests).not.toContain("1042");
+    expect(result.troubledRaidIds.tierBests).not.toContain("44");
+    expect(result.troubledRaidIds.tierBests).not.toContain("42");
     expect(result.troubledRaidIds.tierBests).toEqual(
-      expect.arrayContaining(["1043", "1044", "1045", "1046", "1047"])
+      expect.arrayContaining(["38", "35", "33", "31", "29"])
     );
   });
 
@@ -2466,10 +2485,10 @@ describe("Warcraft Logs gateway", () => {
       requestCap: 3,
       parseRequestCap: 5,
       // Collected before the 2025-09-01 kill, so the zone is still pending.
-      collectedTierZones: new Map([["103", "2025-04-01T00:00:00.000Z"]])
+      collectedTierZones: new Map([["44", "2025-04-01T00:00:00.000Z"]])
     });
 
-    expect(zoneIds).toEqual([103]);
+    expect(zoneIds).toEqual([rankedZoneIds[103]]);
   });
 
   it("keeps hydrating fights after a zone-rankings response is malformed", async () => {
@@ -2607,30 +2626,9 @@ describe("Warcraft Logs gateway", () => {
     // Break caught: an unreadable tier response ended the zone loop, so every
     // older tier lost its best parses to one zone the decoder could not read.
     const zoneIds: number[] = [];
-    const zones = [
-      { zoneId: 102, startTime: 1_728_086_400_000 },
-      { zoneId: 103, startTime: 1_728_172_800_000 }
-    ];
-    const reports = zones.map(({ zoneId, startTime }, index) => {
-      const report = performanceReport(
-        [26],
-        index === 0,
-        `report-${zoneId}`,
-        3300 + zoneId,
-        startTime
-      ) as {
-        data: {
-          characterData: {
-            character: {
-              recentReports: { data: { zone: { id: number } }[] };
-            };
-          };
-        };
-      };
-      report.data.characterData.character.recentReports.data[0]!.zone.id =
-        zoneId;
-      return report;
-    });
+    const reports = ([102, 103] as const).map((zoneId) =>
+      windowedZoneReport(zoneId, zoneId === 102)
+    );
     let page = 0;
     const { client } = clientFor((url, init) => {
       if (url.pathname === "/oauth/token") return token();
@@ -2641,7 +2639,7 @@ describe("Warcraft Logs gateway", () => {
       if (body.query.includes("CharacterZoneParses")) {
         const zoneId = body.variables?.zoneID ?? -1;
         zoneIds.push(zoneId);
-        return zoneId === 103
+        return zoneId === rankedZoneIds[103]
           ? jsonResponse({
               data: { characterData: { character: { damage: {} } } }
             })
@@ -2667,12 +2665,12 @@ describe("Warcraft Logs gateway", () => {
       parseRequestCap: 8
     });
 
-    expect(zoneIds).toEqual([103, 102]);
+    expect(zoneIds).toEqual([rankedZoneIds[103], rankedZoneIds[102]]);
     expect(result).toMatchObject({
       kind: "evidence",
       tierBests: [
         {
-          raidId: "102",
+          raidId: "42",
           bossId: "3402",
           performance: { damage: { state: "available", percentile: 88 } }
         }

@@ -36,7 +36,8 @@ function kill(
   };
 }
 
-// Real windowed tiers, so the catalogue can place each in the Mythic era.
+// Real windowed tiers, so the catalogue can place each in the Mythic era. The
+// raid ids stand for in-game instances: rankings zones are 38, 42 and 44.
 const nerubar = { raidId: "101", raidName: "Nerub-ar Palace" };
 const undermine = { raidId: "102", raidName: "Liberation of Undermine" };
 const manaforge = { raidId: "103", raidName: "Manaforge Omega" };
@@ -53,23 +54,23 @@ describe("tierZonePlan", () => {
   it("reaches the newest zones first with half the budget left after identities", () => {
     // (5 - 1) / 2 = 2 zones.
     const plan = tierZonePlan(kills, { parseRequestCap: 5 });
-    expect(zoneIds(plan.zones)).toEqual([103, 102]);
-    expect(zoneIds(plan.unreached)).toEqual([101]);
+    expect(zoneIds(plan.zones)).toEqual([44, 42]);
+    expect(zoneIds(plan.unreached)).toEqual([38]);
   });
 
   it("buys no zones from a budget with nothing to spare", () => {
     const plan = tierZonePlan(kills, { parseRequestCap: 2 });
     expect(plan.zones).toEqual([]);
-    expect(zoneIds(plan.unreached)).toEqual([103, 102, 101]);
+    expect(zoneIds(plan.unreached)).toEqual([44, 42, 38]);
   });
 
   it("drops terminal and already collected zones before measuring the budget", () => {
     const plan = tierZonePlan(kills, {
       parseRequestCap: 3,
-      terminalRaidIds: { tierBests: new Set(["103"]) },
-      collectedTierZones: new Map([["102", "2025-05-01T00:00:00.000Z"]])
+      terminalRaidIds: { tierBests: new Set(["44"]) },
+      collectedTierZones: new Map([["42", "2025-05-01T00:00:00.000Z"]])
     });
-    expect(zoneIds(plan.zones)).toEqual([101]);
+    expect(zoneIds(plan.zones)).toEqual([38]);
     expect(plan.unreached).toEqual([]);
   });
 
@@ -80,6 +81,110 @@ describe("tierZonePlan", () => {
     );
     expect(plan.zones).toEqual([]);
     expect(plan.unreached).toEqual([]);
+  });
+});
+
+describe("tierZonePlan, for a zone ranking several raids (#975)", () => {
+  // In-game instances as `fights.gameZone` reports them, and 53 as a fight
+  // without one falls back to. All three are ranked under zone 53.
+  const abyss = (killedAt: string, raidId = "3004") =>
+    kill({
+      raidId,
+      raidName: "The Venomous Abyss",
+      bossName: "Nek'zali the Soulcoiler",
+      killedAt
+    });
+  const grotto = (killedAt: string) =>
+    kill({
+      raidId: "2987",
+      raidName: "The Tidebound Grotto",
+      bossName: "Nymrissa Wavecaller",
+      killedAt
+    });
+  const zone53 = (latestKilledAt: string) => ({
+    zoneId: 53,
+    raidName: "The Venomous Abyss",
+    latestKilledAt
+  });
+
+  // Break caught: zoneID 3004 and 2987 were asked for, and refused.
+  it("asks the rankings zone once for kills stored under any of its ids", () => {
+    const plan = tierZonePlan(
+      [
+        abyss("2026-09-01T00:00:00.000Z", "53"),
+        abyss("2026-10-01T00:00:00.000Z"),
+        grotto("2026-09-15T00:00:00.000Z")
+      ],
+      { parseRequestCap: 24 }
+    );
+    expect(plan.zones).toEqual([zone53("2026-10-01T00:00:00.000Z")]);
+    expect(plan.unreached).toEqual([]);
+  });
+
+  it("names the zone itself, whichever raid's kill led to it", () => {
+    expect(
+      tierZonePlan([grotto("2026-09-15T00:00:00.000Z")], {
+        parseRequestCap: 24
+      }).zones
+    ).toEqual([zone53("2026-09-15T00:00:00.000Z")]);
+  });
+
+  it.each([
+    [
+      "the first kill's",
+      [abyss("2026-10-02T00:00:00.000Z"), grotto("2026-09-01T00:00:00.000Z")]
+    ],
+    [
+      "the other raid's",
+      [abyss("2026-09-01T00:00:00.000Z"), grotto("2026-10-02T00:00:00.000Z")]
+    ]
+  ])("reopens a read zone for a newer kill when it is %s", (_name, kills) => {
+    const collected = (at: string) =>
+      tierZonePlan(kills, {
+        parseRequestCap: 24,
+        collectedTierZones: new Map([["53", at]])
+      }).zones;
+    expect(collected("2026-10-01T00:00:00.000Z")).toHaveLength(1);
+    expect(collected("2026-10-03T00:00:00.000Z")).toEqual([]);
+  });
+
+  it("judges each kill's content window before grouping", () => {
+    // The Grotto opened on 2026-08-18, so its earlier kill is out of window
+    // while the Abyss's is in. Neither hides nor dates the other.
+    const early = grotto("2026-08-10T00:00:00.000Z");
+    const inWindow = abyss("2026-08-05T00:00:00.000Z");
+    const plan = (kills: Parameters<typeof tierZonePlan>[0]) =>
+      tierZonePlan(kills, { parseRequestCap: 24 }).zones;
+    expect(plan([early])).toEqual([]);
+    expect(plan([early, inWindow])).toEqual([
+      zone53("2026-08-05T00:00:00.000Z")
+    ]);
+    expect(plan([inWindow, early])).toEqual([
+      zone53("2026-08-05T00:00:00.000Z")
+    ]);
+  });
+
+  it("asks nothing for a raid with no known rankings zone", () => {
+    const plan = tierZonePlan(
+      [
+        kill({
+          raidId: "3999",
+          raidName: "A Raid Nobody Has Catalogued",
+          killedAt: "2026-10-01T00:00:00.000Z"
+        })
+      ],
+      { parseRequestCap: 24 }
+    );
+    expect(plan).toEqual({ zones: [], unreached: [] });
+  });
+
+  it("ignores a mark or collection time kept under an in-game id", () => {
+    const plan = tierZonePlan([abyss("2026-10-01T00:00:00.000Z")], {
+      parseRequestCap: 24,
+      terminalRaidIds: { tierBests: new Set(["3004", "2987"]) },
+      collectedTierZones: new Map([["3004", "2026-12-01T00:00:00.000Z"]])
+    });
+    expect(plan.zones).toHaveLength(1);
   });
 });
 
@@ -160,12 +265,12 @@ describe("createWarcraftLogsCollectionPlan", () => {
       kill({ ...manaforge, killedAt: "2025-09-01T00:00:00.000Z" })
     ];
     const plan = createWarcraftLogsCollectionPlan({
-      terminalRaidIds: { parses: new Set(), tierBests: new Set(["103"]) }
+      terminalRaidIds: { parses: new Set(), tierBests: new Set(["44"]) }
     });
     expect(plan.tierZones(kills, 5)).toEqual(
       tierZonePlan(kills, {
         parseRequestCap: 5,
-        terminalRaidIds: { tierBests: new Set(["103"]) }
+        terminalRaidIds: { tierBests: new Set(["44"]) }
       })
     );
     expect(plan.tierZones(kills, 2).zones).toEqual([]);

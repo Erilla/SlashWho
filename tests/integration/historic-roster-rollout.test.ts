@@ -118,8 +118,10 @@ async function assertHistoricRosterRollout(
   };
   // An unrelated, settled WCL tier gives the existing scan-floor policy its
   // terminal boundary. The historical Jailer kill itself has no WCL report.
+  // A kill carries the in-game raid ID and its tier best the rankings zone, as
+  // Warcraft Logs reports them, so settlement has to match the two (#975).
   const baseline = {
-    raidId: "38",
+    raidId: "2549",
     raidName: "Amirdrassil, the Dream's Hope",
     bossId: "2677",
     bossName: "Fyrakk the Blazing",
@@ -146,7 +148,7 @@ async function assertHistoricRosterRollout(
       ? []
       : [
           {
-            raidId: baseline.raidId,
+            raidId: "35",
             raidName: baseline.raidName,
             bossId: baseline.bossId,
             bossName: baseline.bossName,

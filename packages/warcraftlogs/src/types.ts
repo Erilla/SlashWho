@@ -40,8 +40,10 @@ export type WarcraftLogsLimitationCode =
  * - `timeout`: the request's own deadline passed, not the caller's.
  * - `auth`: our credentials were refused, by the token endpoint or by a
  *   GraphQL request that a fresh token did not fix.
+ * - `unranked_zone`: Warcraft Logs has no rankings for the zone asked about.
+ *   It speaks for that zone alone, so other zones are still worth asking.
  */
-export type WarcraftLogsFailureCode = "timeout" | "auth";
+export type WarcraftLogsFailureCode = "timeout" | "auth" | "unranked_zone";
 
 export type WarcraftLogsLimitation = Readonly<{
   kind: "limitation";
@@ -430,8 +432,9 @@ export type WarcraftLogsReportResult =
 
 /** One raid zone whose tier bests a run requests, one request a zone. */
 export type WarcraftLogsTierZone = Readonly<{
-  /** The Warcraft Logs zone id, as the fights themselves report it. */
+  /** The Warcraft Logs rankings zone id, never a fight's in-game instance. */
   zoneId: number;
+  /** The zone's own name, which its bosses are placed in a raid from. */
   raidName: string;
   /** The most recent displayed kill in this zone, used to favour live tiers. */
   latestKilledAt: string;

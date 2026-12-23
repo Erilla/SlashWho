@@ -123,7 +123,13 @@ export function createCharacterIdResolver(
 function unavailableOutcome(
   limitation: WarcraftLogsLimitation
 ): Extract<CharacterIdResolution, { kind: "unavailable" }>["outcome"] {
-  if (limitation.failureCode !== undefined) return limitation.failureCode;
+  if (
+    limitation.failureCode !== undefined &&
+    // Only a zone-rankings request is ever answered with this one.
+    limitation.failureCode !== "unranked_zone"
+  ) {
+    return limitation.failureCode;
+  }
   return limitation.code === "schema_drift" ||
     limitation.code === "rate_limited"
     ? limitation.code

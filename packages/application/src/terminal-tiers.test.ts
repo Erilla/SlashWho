@@ -51,7 +51,7 @@ describe("terminalTiersFrom", () => {
     ).toEqual([
       { raidId: "42", domain: "kills" },
       { raidId: "42", domain: "parses" },
-      { raidId: "42", domain: "tier_bests" }
+      { raidId: "46", domain: "tier_bests" }
     ]);
   });
 
@@ -95,7 +95,7 @@ describe("terminalTiersFrom", () => {
       })
     ).toEqual([
       { raidId: "42", domain: "parses" },
-      { raidId: "42", domain: "tier_bests" }
+      { raidId: "46", domain: "tier_bests" }
     ]);
   });
 
@@ -135,7 +135,7 @@ describe("terminalTiersFrom", () => {
       )
     ).toEqual([
       { raidId: "42", domain: "parses" },
-      { raidId: "42", domain: "tier_bests" }
+      { raidId: "46", domain: "tier_bests" }
     ]);
   });
 
@@ -150,7 +150,7 @@ describe("terminalTiersFrom", () => {
       })
     ).toEqual([
       { raidId: "42", domain: "kills" },
-      { raidId: "42", domain: "tier_bests" }
+      { raidId: "46", domain: "tier_bests" }
     ]);
   });
 
@@ -158,7 +158,7 @@ describe("terminalTiersFrom", () => {
     expect(
       input({
         kills: [kill("42", concluded, "2026-06-01T00:00:00.000Z")],
-        troubledRaidIds: { parses: [], tierBests: ["42"] }
+        troubledRaidIds: { parses: [], tierBests: ["46"] }
       })
     ).toEqual([
       { raidId: "42", domain: "kills" },
@@ -173,7 +173,7 @@ describe("terminalTiersFrom", () => {
     expect(
       input({
         kills: [kill("42", concluded, "2026-06-01T00:00:00.000Z")],
-        troubledRaidIds: { parses: ["42"], tierBests: ["42"] }
+        troubledRaidIds: { parses: ["42"], tierBests: ["46"] }
       })
     ).toEqual([{ raidId: "42", domain: "kills" }]);
   });
@@ -196,15 +196,15 @@ describe("terminalTiersFrom", () => {
       input({
         kills: [
           kill("42", concluded, "2026-06-01T00:00:00.000Z"),
-          kill("43", concluded, "2026-06-01T00:00:00.000Z")
+          kill("43", "Sporefall", "2026-06-01T00:00:00.000Z")
         ],
-        troubledRaidIds: { parses: ["42"], tierBests: ["42"] }
+        troubledRaidIds: { parses: ["42"], tierBests: ["46"] }
       })
     ).toEqual([
       { raidId: "42", domain: "kills" },
       { raidId: "43", domain: "kills" },
       { raidId: "43", domain: "parses" },
-      { raidId: "43", domain: "tier_bests" }
+      { raidId: "50", domain: "tier_bests" }
     ]);
   });
 
@@ -291,7 +291,7 @@ describe("terminalTiersFrom", () => {
     ).toEqual([
       { raidId: "669", domain: "kills" },
       { raidId: "669", domain: "parses" },
-      { raidId: "669", domain: "tier_bests" }
+      { raidId: "8", domain: "tier_bests" }
     ]);
   });
 });
@@ -341,7 +341,48 @@ describe("terminalTiersFrom, for a zone the catalogue cannot name", () => {
           kill("46", current, "2026-06-02T00:00:00.000Z")
         ]
       })
-    ).toEqual([]);
+      // Tier bests settle by rankings zone, where the two are apart.
+    ).toEqual([{ raidId: "46", domain: "tier_bests" }]);
+  });
+
+  describe("for tier bests, kept by rankings zone (#975)", () => {
+    const tierBests = (overrides: Parameters<typeof input>[0]) =>
+      input(overrides).filter((mark) => mark.domain === "tier_bests");
+    const dreamrift = kill("2939", concluded, "2026-06-01T00:00:00.000Z");
+    const voidspire = (killedAt: string) =>
+      kill("2912", "The Voidspire", killedAt);
+
+    it("marks the zone once for the raids and ids it covers", () => {
+      expect(
+        tierBests({
+          kills: [
+            dreamrift,
+            voidspire("2026-06-02T00:00:00.000Z"),
+            kill("46", "The Voidspire", "2026-06-03T00:00:00.000Z")
+          ]
+        })
+      ).toEqual([{ raidId: "46", domain: "tier_bests" }]);
+    });
+
+    // A concluded raid whose zone answered with no rankings stores no row, so
+    // this mark is all that stops it being asked for again on every run.
+    it("holds the whole zone open for one raid that has not settled", () => {
+      expect(
+        tierBests({
+          kills: [dreamrift, voidspire("2026-09-17T00:00:00.000Z")]
+        })
+      ).toEqual([]);
+    });
+
+    // 2912 is how a stage written before zones were the key names it.
+    it.each(["46", "2912"])("marks nothing for a zone troubled as %s", (id) => {
+      expect(
+        tierBests({
+          kills: [dreamrift, voidspire("2026-06-02T00:00:00.000Z")],
+          troubledRaidIds: { parses: [], tierBests: [id] }
+        })
+      ).toEqual([]);
+    });
   });
 
   it("marks a combined zone once every raid in it has concluded", () => {

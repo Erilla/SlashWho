@@ -1,7 +1,10 @@
 import {
   lookupJournalEncounter,
   lookupRaidByName,
-  lookupRaidEncounterForEvidence
+  lookupRaidEncounterForEvidence,
+  lookupRaidForEvidence,
+  supportedRaidCatalogue,
+  type RaidEvidenceIdentity
 } from "./raid-catalogue";
 import generatedSnapshot from "./warcraftlogs-zones.generated.json";
 
@@ -140,3 +143,89 @@ export function createWarcraftLogsRaidFilter(
  */
 export const warcraftLogsRaidFilter =
   createWarcraftLogsRaidFilter(generatedSnapshot);
+
+/**
+ * The zone Warcraft Logs ranks a raid under, and that zone's own name. One
+ * zone can rank several raids: 53, "The Venomous Abyss", also holds The
+ * Tidebound Grotto's boss, and 46 holds the three opening Midnight raids.
+ */
+export type WarcraftLogsRankingsZone = Readonly<{
+  zoneId: number;
+  zoneName: string;
+}>;
+
+/**
+ * Builds the rankings-zone lookups for one zone snapshot. A boss answers with
+ * the zone its own filter opens. A boss without one falls back to its raid's
+ * zone, and only when every mapped boss of the raid agrees on it.
+ */
+export function createWarcraftLogsRankingsZones(
+  snapshot: WarcraftLogsZoneSnapshot
+) {
+  const filter = createWarcraftLogsRaidFilter(snapshot);
+  const zones = new Map(
+    snapshot.zones.map((zone) => [
+      zone.id,
+      Object.freeze({ zoneId: zone.id, zoneName: zone.name })
+    ])
+  );
+  const byRaid = new Map<string, WarcraftLogsRankingsZone>();
+  for (const raid of supportedRaidCatalogue()) {
+    const zoneIds = new Set(
+      raid.encounters.flatMap((encounter) => {
+        const placed = filter(raid.raidId, encounter.bossId);
+        return placed ? [placed.zoneId] : [];
+      })
+    );
+    const zone = zoneIds.size === 1 ? zones.get([...zoneIds][0]!) : undefined;
+    if (zone) byRaid.set(raid.raidId, zone);
+  }
+  return {
+    forRaid: (raidId: string): WarcraftLogsRankingsZone | null =>
+      byRaid.get(raidId) ?? null,
+    forEvidence: (
+      evidence: RaidEvidenceIdentity
+    ): WarcraftLogsRankingsZone | null => {
+      const encounter = lookupRaidEncounterForEvidence(evidence);
+      const placed = encounter && filter(encounter.raidId, encounter.bossId);
+      if (placed) return zones.get(placed.zoneId) ?? null;
+      const raid = lookupRaidForEvidence(evidence);
+      return raid ? (byRaid.get(raid.raidId) ?? null) : null;
+    }
+  };
+}
+
+const rankingsZones = createWarcraftLogsRankingsZones(generatedSnapshot);
+
+/** The rankings zone holding a Journal raid, or null when none is known. */
+export const warcraftLogsRankingsZoneForRaid = rankingsZones.forRaid;
+
+/**
+ * The rankings zone holding a kill's boss, or null when none is known.
+ *
+ * Never read it off the kill's `raidId`. That is the fight's in-game instance
+ * (3004 for The Venomous Abyss), falling back to the report's zone, and
+ * Warcraft Logs refuses rankings for an instance id (#975).
+ */
+export const warcraftLogsRankingsZoneForEvidence = rankingsZones.forEvidence;
+
+/**
+ * The key a kill's tier bests are stored and settled under: its rankings
+ * zone. A kill with none keeps its own `raidId`, which nothing asks rankings
+ * for. The two never collide: see the test on the lowest raid instance id.
+ */
+export function tierBestRaidId(
+  kill: Readonly<{
+    raidId: string;
+    raidName: string;
+    bossName?: string | undefined;
+    journalBossId?: string | null | undefined;
+  }>
+): string {
+  const zone = warcraftLogsRankingsZoneForEvidence({
+    raidName: kill.raidName,
+    bossName: kill.bossName ?? "",
+    journalBossId: kill.journalBossId ?? null
+  });
+  return zone ? String(zone.zoneId) : kill.raidId;
+}

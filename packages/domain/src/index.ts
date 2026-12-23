@@ -91,8 +91,16 @@ export { isKnownDungeonZone, isNonRaidZone } from "./dungeon-catalogue";
 export { canonicalCharacterId, deduplicateCharacters } from "./deduplicate";
 export { isAccountWideCuttingEdgeAchievement } from "./cutting-edge-catalogue";
 export { specIconUrl } from "./spec-icon-catalogue";
-export { warcraftLogsRaidFilter } from "./warcraftlogs-raid-filters";
-export type { WarcraftLogsRaidFilter } from "./warcraftlogs-raid-filters";
+export {
+  tierBestRaidId,
+  warcraftLogsRaidFilter,
+  warcraftLogsRankingsZoneForEvidence,
+  warcraftLogsRankingsZoneForRaid
+} from "./warcraftlogs-raid-filters";
+export type {
+  WarcraftLogsRaidFilter,
+  WarcraftLogsRankingsZone
+} from "./warcraftlogs-raid-filters";
 export type { DiscoveredCharacter, DiscoverySource } from "./deduplicate";
 export {
   buildCuttingEdgeSequence,

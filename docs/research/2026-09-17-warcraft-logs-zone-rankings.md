@@ -120,11 +120,20 @@ The two are now strictly separate, and nothing crosses between them:
 
 ## Sharp edges
 
-- **The zone id is the fight's, not the catalogue's.** Warcraft Logs reports it
-  as `fights[].gameZone.id` (falling back to the report's `zone.id`), which is
-  what a kill's `raidId` carries before the raid catalogue overwrites it. The
-  collector therefore derives the zones to read from the kills it already found
-  rather than spending a request discovering them.
+- **The zone id is not the fight's.** This note first said that it was, and
+  that was wrong (#975). `fights[].gameZone.id`, which a kill's `raidId`
+  carries, is the in-game instance: 3004 for The Venomous Abyss, which is
+  ranked under zone 53. Only a fight with no `gameZone` falls back to the
+  report's `zone.id`. The collector still derives the zones to read from the
+  kills it already found, but maps each kill's raid and boss to a rankings zone
+  through `warcraftlogs-zones.generated.json`
+  (`warcraftLogsRankingsZoneForEvidence`). One zone can rank several raids, so
+  it is asked once for all of them. A raid with no known zone is not asked for.
+- **An unranked zone is refused in two shapes.** Recorded 2026-12-23: zone 3004
+  answered with a GraphQL error, `Unable to load rankings data for this zone.`,
+  and 2987 with `{ error: "Unsupported zone specified." }` in place of every
+  metric. Each speaks for that zone alone, so the other zones are still read,
+  and neither may settle the zone it refused.
 - **A zone is asked only when the catalogue can place it after Mythic
   existed.** Mythic difficulty arrived with the Warlords pre-patch, so a zone
   from before it — Throne of Thunder, say — can never return Mythic rankings,

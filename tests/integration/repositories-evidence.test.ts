@@ -1353,7 +1353,8 @@ describe("PostgreSQL repositories: character evidence", () => {
          (region, realm_slug, normalized_name, raid_id, domain, collection_version)
        VALUES ($1, $2, $3, $4, 'parses', 1),
               ($1, $2, $3, $4, 'kills', 2),
-              ($1, $2, $3, $4, 'tier_bests', 1)`,
+              -- Kept by rankings zone: The Eternal Palace's is 23 (#975).
+              ($1, $2, $3, '23', 'tier_bests', 1)`,
       [rootKey.region, rootKey.realm, rootKey.name, oldParse.raidId]
     );
     const next = await repositories.evidence.reserve({
@@ -4113,7 +4114,8 @@ describe("PostgreSQL repositories: character evidence", () => {
         repositories.evidence.terminalTiers(rootKey)
       ).resolves.toEqual([
         { raidId: kill.raidId, domain: "kills" },
-        { raidId: kill.raidId, domain: "tier_bests" }
+        // The Dreamrift's rankings zone, which tier bests are kept by (#975).
+        { raidId: "46", domain: "tier_bests" }
       ]);
       // And it is out of the active set, so the next read is not stuck behind
       // a run that is running nowhere.
