@@ -603,19 +603,8 @@ refused for the points reserve shows as waiting, with the time of its next try.
 The run does not record that time: it stays `running` with the
 `points_budget_low` limitation, and the time is read from its queue job's
 `start_after`. The retry delay is capped at 30 minutes, so a search can wait
-more than once. To list what is waiting on `test`, and until when:
-
-```sql
-SELECT runs.id, runs.mode, runs.status, runs.attempt,
-       job.state AS job_state, job.start_after,
-       job.start_after > now() AS still_waiting
-  FROM character_evidence_runs runs
-  LEFT JOIN pgboss.job job
-    ON job.name = 'collect-character-evidence'
-   AND job.id::text = runs.queue_job_id
- WHERE runs.status IN ('queued', 'running', 'retrying')
-   AND runs.limitation_code = 'points_budget_low';
-```
+more than once. [The Railway guide](../deployment/railway.md)
+lists what is waiting on `test`, and until when.
 
 Refused presses are the `http_request` lines whose `endpoint` is
 `dossier_tier_search` with status 429 or 409, counted by the command in

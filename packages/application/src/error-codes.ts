@@ -11,6 +11,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "account_mail_stop_timed_out",
   "account_reset_expected_email_required",
   "active_run_status_invalid",
+  "allowance_wait_read_timeout",
   "ambiguous_applicant_google_credentials",
   "ambiguous_applicant_sheet_source",
   "applicant_collection_unavailable",
