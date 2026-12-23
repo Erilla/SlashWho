@@ -469,6 +469,33 @@ it("keeps applicant linking off unless explicitly enabled", () => {
   ).toThrow("invalid_applicant_linking_enabled");
 });
 
+it("keeps the evidence prune off unless it is switched on by name (#898)", () => {
+  // It deletes data, so nothing but an exact "true" may enable it.
+  expect(loadWorkerConfig(environment).evidencePrune).toEqual({
+    enabled: false,
+    walBudgetBytes: 256 * 1_024 * 1_024
+  });
+  expect(
+    loadWorkerConfig({ ...environment, EVIDENCE_PRUNE_ENABLED: "" })
+      .evidencePrune.enabled
+  ).toBe(false);
+  expect(
+    loadWorkerConfig({
+      ...environment,
+      EVIDENCE_PRUNE_ENABLED: "true",
+      EVIDENCE_PRUNE_WAL_BUDGET_MB: "1"
+    }).evidencePrune
+  ).toEqual({ enabled: true, walBudgetBytes: 1 * 1_024 * 1_024 });
+  for (const value of ["TRUE", "1", "yes"])
+    expect(() =>
+      loadWorkerConfig({ ...environment, EVIDENCE_PRUNE_ENABLED: value })
+    ).toThrow("invalid_evidence_prune_enabled");
+  for (const value of ["0", "1025", "lots"])
+    expect(() =>
+      loadWorkerConfig({ ...environment, EVIDENCE_PRUNE_WAL_BUDGET_MB: value })
+    ).toThrow("invalid_evidence_prune_wal_budget");
+});
+
 it("enables account mail only with complete private configuration", () => {
   expect(loadWorkerConfig(environment).accountMail).toBeUndefined();
   expect(() =>

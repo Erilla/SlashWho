@@ -171,5 +171,6 @@ export type {
   StoredRaiderIoLoggedEncounter,
   StoredRaiderIoLoggedEncounterAnswers,
   StoredRaiderIoLoggedEncounterUnavailable,
-  SuppressionRepository
+  SuppressionRepository,
+  SupersededEvidencePrune
 } from "./repositories";

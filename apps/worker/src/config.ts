@@ -27,6 +27,8 @@ export type WorkerConfig = {
     minimumPoints: number;
     linkingEnabled: boolean;
   };
+  /** Pruning superseded evidence copies (#898). It deletes data: off by default. */
+  evidencePrune: { enabled: boolean; walBudgetBytes: number };
   accountMail?: AccountMailConfig;
   accountCredentialEncryptionKey?: Buffer;
   databaseUrl: string;
@@ -147,6 +149,24 @@ export function loadWorkerConfig(
     !["true", "false"].includes(environment.APPLICANT_LINKING_ENABLED)
   )
     throw new Error("invalid_applicant_linking_enabled");
+  if (
+    environment.EVIDENCE_PRUNE_ENABLED &&
+    !["true", "false"].includes(environment.EVIDENCE_PRUNE_ENABLED)
+  )
+    throw new Error("invalid_evidence_prune_enabled");
+  const evidencePrune = {
+    enabled: environment.EVIDENCE_PRUNE_ENABLED === "true",
+    walBudgetBytes:
+      integerInRange(
+        environment.EVIDENCE_PRUNE_WAL_BUDGET_MB,
+        256,
+        1,
+        1_024,
+        "invalid_evidence_prune_wal_budget"
+      ) *
+      1_024 *
+      1_024
+  };
   const applicantWatcher = {
     enabled: applicantEnabled,
     sheetId: applicantSheetId(environment),
@@ -255,6 +275,7 @@ export function loadWorkerConfig(
 
   return {
     applicantWatcher,
+    evidencePrune,
     ...(accountMail ? { accountMail } : {}),
     ...(accountKey ? { accountCredentialEncryptionKey: accountKey } : {}),
     databaseUrl: shared.databaseUrl,

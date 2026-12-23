@@ -20,6 +20,7 @@ import {
 } from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
 import type {
+  SupersededEvidencePrune,
   CharacterConnectionRepository,
   DiscoverCharacterJob,
   DiscoveryQueue,
@@ -54,6 +55,7 @@ import {
   BLIZZARD_WORKER_REQUEST_LIMITS,
   CHARACTER_GROUPS_EXPIRY_BUDGET_MS,
   CHARACTER_GROUPS_RECOMPUTE_BUDGET_MS,
+  EVIDENCE_PRUNE_BUDGET_MS,
   createEvidenceGateway,
   createFingerprintIntegration,
   fingerprintParserReporters,
@@ -311,6 +313,7 @@ const config: WorkerConfig = {
     minimumPoints: 3500,
     linkingEnabled: false
   },
+  evidencePrune: { enabled: false, walBudgetBytes: 1_024 },
   databaseUrl: "postgres://worker:secret@database/slashwho",
   healthHost: "127.0.0.1",
   port: 3001,
@@ -485,6 +488,14 @@ function runtimeFakes(
       void cutoffs;
       return 6;
     }),
+    evidencePrune: vi.fn<SupersededEvidencePrune>(async () => ({
+      runs: 3,
+      kills: 40,
+      wipes: 500,
+      tierBests: 6,
+      walBytes: 7_000,
+      stopReason: "wal_budget"
+    })),
     evidenceRunCosts: vi.fn(async (cutoff: Date) => {
       void cutoff;
       return 7;
@@ -538,6 +549,7 @@ function runtimeFakes(
     evidence: {
       clearStaleCredentials: cleanup.evidence,
       clearExpiredRunCosts: cleanup.evidenceRunCosts,
+      pruneSupersededEvidence: cleanup.evidencePrune,
       async clearSettledCollectionStages() {
         return 0;
       },
@@ -2994,6 +3006,97 @@ describe("worker runtime", () => {
         errorName: "RangeError",
         errorCode: null
       })
+    ]);
+    expect(JSON.stringify(written(logger))).not.toContain("private-value");
+    await runtime.stop();
+  });
+
+  it("never prunes evidence while the switch is off (#898)", async () => {
+    const fakes = runtimeFakes();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = await createWorkerRuntime(
+      config,
+      fakes.dependencies,
+      logger
+    );
+    await fakes.maintenanceHandler?.();
+    expect(fakes.cleanup.evidencePrune).not.toHaveBeenCalled();
+    expect(written(logger, "evidence_prune")).toEqual([]);
+    await runtime.stop();
+  });
+
+  it("prunes within its limits when on, and reports counts by table (#898)", async () => {
+    const fakes = runtimeFakes();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = await createWorkerRuntime(
+      { ...config, evidencePrune: { enabled: true, walBudgetBytes: 1_024 } },
+      { ...fakes.dependencies, clock: steppingClock() },
+      logger
+    );
+    const before = Date.now();
+    await fakes.maintenanceHandler?.();
+    const [options] = fakes.cleanup.evidencePrune.mock.calls[0]!;
+    expect(options).toMatchObject({
+      walBudgetBytes: 1_024,
+      timeBudgetMs: EVIDENCE_PRUNE_BUDGET_MS
+    });
+    const day = 24 * 60 * 60 * 1_000;
+    expect(options.supersededBefore.getTime()).toBeGreaterThanOrEqual(
+      before - day
+    );
+    expect(options.supersededBefore.getTime()).toBeLessThanOrEqual(
+      Date.now() - day
+    );
+    expect(written(logger, "evidence_prune")).toEqual([
+      {
+        level: "info",
+        record: {
+          event: "evidence_prune",
+          prunedRuns: 3,
+          prunedKills: 40,
+          prunedWipes: 500,
+          prunedTierBests: 6,
+          walBytes: 7_000,
+          stopReason: "wal_budget",
+          durationMs: 25
+        }
+      }
+    ]);
+
+    // A stopping worker ends the pass after the run it is on.
+    expect(options.shouldStop()).toBe(false);
+    const stopped = runtime.stop();
+    expect(options.shouldStop()).toBe(true);
+    await stopped;
+  });
+
+  it("warns when a prune pass fails, without failing the cleanup (#898)", async () => {
+    const fakes = runtimeFakes();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = await createWorkerRuntime(
+      { ...config, evidencePrune: { enabled: true, walBudgetBytes: 1_024 } },
+      fakes.dependencies,
+      logger
+    );
+    fakes.cleanup.evidencePrune.mockResolvedValueOnce({
+      runs: 1,
+      kills: 2,
+      wipes: 3,
+      tierBests: 4,
+      walBytes: 5,
+      stopReason: "failed",
+      error: Object.assign(new Error("private-value"), { code: "53100" })
+    });
+    await fakes.maintenanceHandler?.();
+    expect(written(logger, "evidence_prune")).toEqual([
+      {
+        level: "warn",
+        record: expect.objectContaining({
+          prunedRuns: 1,
+          stopReason: "failed",
+          errorCode: "53100"
+        })
+      }
     ]);
     expect(JSON.stringify(written(logger))).not.toContain("private-value");
     await runtime.stop();

@@ -1208,7 +1208,13 @@ export const characterEvidenceRuns = pgTable(
       .defaultNow()
       .notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }),
-    completedAt: timestamp("completed_at", { withTimezone: true })
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    // When the maintenance cleanup removed this superseded run's replaced
+    // evidence copies (#898). Null until then. A run is looked at once: a row
+    // kept because nothing newer replaced it yet stays for good.
+    supersededEvidencePrunedAt: timestamp("superseded_evidence_pruned_at", {
+      withTimezone: true
+    })
   },
   (table) => [
     uniqueIndex("character_evidence_runs_one_active_key_idx")

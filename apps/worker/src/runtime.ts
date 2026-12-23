@@ -690,6 +690,8 @@ type WorkerContext = Readonly<{
   queue: DiscoveryQueue;
   clock: Clock;
   logger: DiscoveryLogger | undefined;
+  /** Whether `stop` has been called: long maintenance work ends early on it. */
+  isStopping: () => boolean;
 }>;
 
 /**
@@ -1589,7 +1591,49 @@ async function maintenanceCleanup(context: WorkerContext): Promise<void> {
           CHARACTER_GROUPS_EXPIRY_BUDGET_MS
         )
     );
+    await evidencePrune(context);
   }
+}
+
+/**
+ * How long a superseded run's evidence copies are left before a prune may take
+ * them (#898). A dossier read picks its run and loads the rows separately, so
+ * they must outlive the longest read; a day is far past any.
+ */
+export const EVIDENCE_PRUNE_GRACE_MS = 24 * 60 * 60 * 1_000;
+
+/**
+ * How long one prune pass may take. With the group budgets above it stays
+ * well inside the maintenance job's 300 s expiry.
+ */
+export const EVIDENCE_PRUNE_BUDGET_MS = 120_000;
+
+/** Deletes evidence copies a newer publication replaces, when enabled (#898). */
+async function evidencePrune(context: WorkerContext): Promise<void> {
+  const { config, repositories, clock, logger, isStopping } = context;
+  if (!config.evidencePrune.enabled) return;
+  const startedAt = clock();
+  const result = await repositories.evidence.pruneSupersededEvidence({
+    supersededBefore: new Date(Date.now() - EVIDENCE_PRUNE_GRACE_MS),
+    walBudgetBytes: config.evidencePrune.walBudgetBytes,
+    timeBudgetMs: EVIDENCE_PRUNE_BUDGET_MS,
+    shouldStop: isStopping
+  });
+  // Counts only: never a run id or a character key.
+  const line = {
+    event: "evidence_prune",
+    prunedRuns: result.runs,
+    prunedKills: result.kills,
+    prunedWipes: result.wipes,
+    prunedTierBests: result.tierBests,
+    walBytes: result.walBytes,
+    stopReason: result.stopReason,
+    durationMs: elapsedMs(clock, startedAt)
+  };
+  // A failure ends this pass alone. The run it hit was rolled back, and the
+  // next hour's pass starts from it again.
+  if (result.stopReason === "failed") logFailure(logger, line, result.error);
+  else logger?.info(line);
 }
 
 /** Recomputes groups whose oldest counting observed link has expired (#903). */
@@ -1733,7 +1777,8 @@ export async function createWorkerRuntime(
       repositories,
       queue: initializedQueue,
       clock,
-      logger
+      logger,
+      isStopping: () => stopping !== undefined
     };
     const applicantSheet = createApplicantSheet(config);
     const handlers = buildHandlers(context, dependencies);

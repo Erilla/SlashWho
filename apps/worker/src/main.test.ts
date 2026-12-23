@@ -20,6 +20,7 @@ const config: WorkerConfig = {
     minimumPoints: 3500,
     linkingEnabled: false
   },
+  evidencePrune: { enabled: false, walBudgetBytes: 268_435_456 },
   databaseUrl: "postgres://unused",
   healthHost: "127.0.0.1",
   port: 0,
