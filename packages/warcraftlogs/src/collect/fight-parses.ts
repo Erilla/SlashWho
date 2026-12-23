@@ -12,7 +12,10 @@ import {
   rankingCharacterIdentityQuery,
   reportFightParsesQuery
 } from "../queries";
-import type { WarcraftLogsParseGroupPlan as ParseGroupPlan } from "../types";
+import type {
+  WarcraftLogsLimitation,
+  WarcraftLogsParseGroupPlan as ParseGroupPlan
+} from "../types";
 import { unavailableOnTimeout, type CollectionRun } from "./context";
 
 type DecodedGroup = Readonly<{
@@ -64,78 +67,158 @@ function markGroupsRead(
 }
 
 /**
- * Reads each report group's rankings, one request a report, keeping one
- * request of `parseRequestCap` back for the identity lookup that follows.
+ * How many report requests are in flight at once (#850). Points are charged
+ * per report whichever way they are sent, so overlapping them saves only
+ * time. They stay one report a request because the transport fails a whole
+ * document on any GraphQL error: aliased, one private report would throw away
+ * every answer paid for beside it.
+ */
+export const FIGHT_PARSE_CONCURRENCY = 4;
+
+/** What one report's request came to. */
+type GroupOutcome =
+  | Readonly<{ kind: "decoded"; decoded: DecodedGroup["decoded"] }>
+  | Readonly<{
+      kind: "limited";
+      limitation: WarcraftLogsLimitation;
+      /** The report answered, with nobody in it matching this character. */
+      answered: boolean;
+      /** Whether the next report could be expected to fail the same way. */
+      stops: boolean;
+    }>;
+
+/**
+ * Whether a failed request speaks for the report it asked about and nothing
+ * else. Read before `toParseLimitation`, which drops what tells a zone
+ * nobody is ranked in from an outage. A refused token, a timeout, a throttle
+ * and a body that is not JSON are the service's, and stop the run asking.
+ */
+function concernsOneReport(limitation: WarcraftLogsLimitation): boolean {
+  return (
+    limitation.code === "private" ||
+    limitation.code === "not_found" ||
+    limitation.failureCode === "unranked_zone"
+  );
+}
+
+async function readGroup(
+  run: CollectionRun,
+  group: RankingScope
+): Promise<GroupOutcome> {
+  const { key, options } = run;
+  const rankings = await run.counted("fight_parses", () =>
+    run.ctx
+      .graphql(
+        reportFightParsesQuery,
+        { code: group.reportCode, fightIDs: [...group.fights.keys()] },
+        options.signal
+      )
+      .catch(unavailableOnTimeout(options.signal))
+  );
+  if (rankings.kind !== "success") {
+    return {
+      kind: "limited",
+      limitation: toParseLimitation(rankings),
+      answered: false,
+      stops: !concernsOneReport(rankings)
+    };
+  }
+  const decoded = decodeRankingRows(rankings.value, group, key);
+  if (!isLimitation(decoded)) return { kind: "decoded", decoded };
+  // An unmatched identity is an answer: the report ranked others and none of
+  // them was this character, so there is nothing here to come back for.
+  // Recording it is what stops the retry #350 introduced from re-asking the
+  // same question every run (#297). Structural drift is not an answer -- it
+  // says only that we could not read the response -- so those fights stay
+  // eligible. Neither says anything about the next report.
+  const answered = decoded.code === "parse_identity_unmatched";
+  return {
+    kind: "limited",
+    limitation: decoded,
+    answered,
+    stops: !answered && decoded.code !== "parse_schema_drift"
+  };
+}
+
+/**
+ * Reads each report group's rankings, one request a report and up to
+ * `FIGHT_PARSE_CONCURRENCY` at once, keeping one request of `parseRequestCap`
+ * back for the identity lookup that follows.
+ *
+ * A failure that is not one report's own stops new requests. Those already
+ * sent are paid for, so they are waited for and their answers kept. Requests
+ * start in plan order and outcomes reach the ledger in plan order, whichever
+ * answer arrived first.
  */
 export async function hydrateFightParses(
   run: CollectionRun,
   ledger: ParseLedger
 ): Promise<FightParseHydration> {
-  const { key, options } = run;
+  const { options } = run;
   const plan = options.plan.parseGroups([...run.kills.values()]);
+  const { groups } = plan;
+  const outcomes = new Map<number, GroupOutcome>();
+  let next = 0;
+  let stopped = false;
+  let capped = false;
+  let thrown: { error: unknown } | undefined;
+
+  const readUntilStopped = async (): Promise<void> => {
+    while (!stopped && next < groups.length) {
+      // Reserve one request for the shared canonical identity lookup, so a
+      // cap of N spends N-1 requests on rankings and one on identities. The
+      // request is counted before anything is awaited, so readers cannot
+      // both take the last one.
+      if (run.parseRequests + 1 >= options.parseRequestCap) {
+        capped = true;
+        return;
+      }
+      const index = next;
+      next += 1;
+      run.parseRequests += 1;
+      try {
+        const outcome = await readGroup(run, groups[index]!);
+        outcomes.set(index, outcome);
+        if (outcome.kind === "limited" && outcome.stops) stopped = true;
+      } catch (error) {
+        stopped = true;
+        thrown ??= { error };
+      }
+    }
+  };
+  // Every reader ends before this returns or throws, so no request outlives
+  // the run that is charged for it.
+  await Promise.all(
+    Array.from({ length: FIGHT_PARSE_CONCURRENCY }, readUntilStopped)
+  );
+  if (thrown) throw thrown.error;
+
   const decodedGroups: DecodedGroup[] = [];
   const identities = new Map<number, RankingIdentity>();
-  for (const [index, group] of plan.groups.entries()) {
-    // Reserve one request for the shared canonical identity lookup, so a cap
-    // of N spends N-1 requests on rankings and one on identities.
-    if (run.parseRequests + 1 >= options.parseRequestCap) {
-      ledger.raise(
-        { kind: "limitation", code: "parse_request_cap" },
-        "fight_parses"
-      );
-      // Everything from here on was read by nobody, so none of the tiers
-      // those reports belong to may settle on this run.
-      troubleGroups(ledger, plan, plan.groups.slice(index));
-      break;
+  const unread: RankingScope[] = [];
+  for (const [index, group] of groups.entries()) {
+    const outcome = outcomes.get(index);
+    if (!outcome) {
+      unread.push(group);
+    } else if (outcome.kind === "limited") {
+      ledger.raise(outcome.limitation, "fight_parses");
+      if (outcome.answered) markGroupsRead(ledger, plan, [group]);
+      troubleGroups(ledger, plan, [group]);
+    } else {
+      decodedGroups.push({ group, decoded: outcome.decoded });
+      for (const identity of outcome.decoded.identities)
+        identities.set(identity.id, identity);
     }
-    run.parseRequests += 1;
-    const rankings = await run.counted("fight_parses", () =>
-      run.ctx
-        .graphql(
-          reportFightParsesQuery,
-          { code: group.reportCode, fightIDs: [...group.fights.keys()] },
-          options.signal
-        )
-        .catch(unavailableOnTimeout(options.signal))
-    );
-    if (rankings.kind !== "success") {
-      ledger.raise(toParseLimitation(rankings), "fight_parses");
-      troubleGroups(ledger, plan, plan.groups.slice(index));
-      break;
-    }
-    const decoded = decodeRankingRows(rankings.value, group, key);
-    if (isLimitation(decoded)) {
-      ledger.raise(decoded, "fight_parses");
-      // One report's rankings being unreadable says nothing about the next
-      // report's, so the remaining budget hydrates the groups it can rather
-      // than stopping the run at the first response the decoder rejects.
-      // An unmatched identity is the same shape of answer and costs the
-      // same one group -- it was `parse_schema_drift` until #349 split it,
-      // and leaving it out here would abandon the rest of the budget over
-      // a character who was merely unranked.
-      if (
-        decoded.code === "parse_schema_drift" ||
-        decoded.code === "parse_identity_unmatched"
-      ) {
-        // An unmatched identity is an answer: the report ranked others and
-        // none of them was this character, so there is nothing here to come
-        // back for. Recording it is what stops the retry #350 introduced
-        // from re-asking the same question every run (#297). Structural
-        // drift is not an answer -- it says only that we could not read the
-        // response -- so those fights stay eligible.
-        if (decoded.code === "parse_identity_unmatched") {
-          markGroupsRead(ledger, plan, [group]);
-        }
-        troubleGroups(ledger, plan, [group]);
-        continue;
-      }
-      troubleGroups(ledger, plan, plan.groups.slice(index));
-      break;
-    }
-    decodedGroups.push({ group, decoded });
-    for (const identity of decoded.identities)
-      identities.set(identity.id, identity);
   }
+  if (capped) {
+    ledger.raise(
+      { kind: "limitation", code: "parse_request_cap" },
+      "fight_parses"
+    );
+  }
+  // Read by nobody, so none of the tiers those reports belong to may settle
+  // on this run.
+  troubleGroups(ledger, plan, unread);
   return { plan, decodedGroups, identities };
 }
 
