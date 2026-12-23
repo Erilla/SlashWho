@@ -2348,6 +2348,8 @@ describe("discovery job handler", () => {
       eventLoopUtilization: 0.75,
       eventLoopActiveMs: 900,
       eventLoopDelayMaxMs: 41,
+      parserEventLoopActiveMs: 1_200,
+      parserEventLoopUtilization: 0.3,
       overlapping: 2
     }));
 
@@ -2367,6 +2369,8 @@ describe("discovery job handler", () => {
       eventLoopUtilization: 0.75,
       eventLoopActiveMs: 900,
       eventLoopDelayMaxMs: 41,
+      parserEventLoopActiveMs: 1_200,
+      parserEventLoopUtilization: 0.3,
       overlappingJobs: 2
     });
     expect(records[0]).not.toHaveProperty("overlapping");

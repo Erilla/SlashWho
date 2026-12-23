@@ -43,11 +43,31 @@ export interface FingerprintParser {
   parse(body: ArrayBuffer): Promise<ParsedFingerprint>;
 }
 
+/**
+ * What the pool's threads have done since it was created (#959), summed over
+ * every thread it ever had. Each figure only grows, so two readings can be
+ * subtracted across a thread's death or `close()`.
+ */
+export type ParserThreadUsage = {
+  /** Milliseconds the threads' event loops were busy, as Node's `active`. */
+  active: number;
+  /** Milliseconds they waited for work, as Node's `idle`. */
+  idle: number;
+  /** Parses handed to a thread; one run on the calling thread is not. */
+  parses: number;
+};
+
 export interface FingerprintParserPool extends FingerprintParser {
   /** Ends the pool's threads. Parsing after this runs on the calling thread. */
   close(): Promise<void>;
   /** Parses handed to a thread and not yet answered, across every thread. */
   pendingParses(): number;
+  /**
+   * The threads' cumulative event-loop time. A thread that dies counts up to
+   * its last reading, taken at each reply and each call here, so the parse it
+   * died in may be missing.
+   */
+  threadUsage(): ParserThreadUsage;
 }
 
 /**
@@ -108,6 +128,8 @@ type PoolThread = {
   worker: Worker;
   pending: Map<number, Pending>;
   dead: boolean;
+  /** The last believable event-loop reading; see `readLoop`. */
+  loop: { active: number; idle: number };
 };
 
 /**
@@ -140,6 +162,20 @@ export type ParserFallback = {
 };
 
 /**
+ * Brings `thread.loop` up to date. Node reads a thread that has exited as
+ * zeros and one being terminated as idle -1 with its idle time counted as
+ * active, so a reading in which either figure fell is not believed.
+ */
+function readLoop(thread: PoolThread): PoolThread["loop"] {
+  if (!thread.dead) {
+    const { active, idle } = thread.worker.performance.eventLoopUtilization();
+    if (active >= thread.loop.active && idle >= thread.loop.idle)
+      thread.loop = { active, idle };
+  }
+  return thread.loop;
+}
+
+/**
  * Parses achievements bodies on `size` worker threads. The main thread only
  * hands a body over and builds the small map from what comes back.
  *
@@ -167,18 +203,27 @@ export function createFingerprintParserPool(
   } = {}
 ): FingerprintParserPool {
   const threads: PoolThread[] = [];
+  // The final loop readings of threads the pool has lost.
+  const lost = { active: 0, idle: 0 };
+  let threadParses = 0;
   let nextId = 0;
   let closed = false;
 
   function spawn(): PoolThread {
     const worker = (options.createWorker ?? defaultWorker)(WORKER_SOURCE);
-    const thread: PoolThread = { worker, pending: new Map(), dead: false };
+    const thread: PoolThread = {
+      worker,
+      pending: new Map(),
+      dead: false,
+      loop: { active: 0, idle: 0 }
+    };
     worker.on(
       "message",
       (message: { id: number; pairs: Float64Array | "malformed" | null }) => {
         const pending = thread.pending.get(message.id);
         if (!pending) return;
         thread.pending.delete(message.id);
+        readLoop(thread);
         if (thread.pending.size === 0) worker.unref();
         const { pairs } = message;
         if (pairs === null || pairs === "malformed") {
@@ -199,6 +244,8 @@ export function createFingerprintParserPool(
     ) => {
       if (thread.dead) return;
       thread.dead = true;
+      lost.active += thread.loop.active;
+      lost.idle += thread.loop.idle;
       if (!closed)
         report(() =>
           options.onThreadDeath?.({
@@ -301,6 +348,7 @@ export function createFingerprintParserPool(
         thread.pending.set(id, { body: retained, resolve });
         try {
           thread.worker.postMessage({ id, body }, [body]);
+          threadParses += 1;
         } catch (error) {
           thread.pending.delete(id);
           // Ref'd above for this parse; nothing else owes a reply.
@@ -310,8 +358,21 @@ export function createFingerprintParserPool(
       });
     },
     pendingParses,
+    threadUsage() {
+      const usage = { ...lost, parses: threadParses };
+      for (const thread of threads) {
+        // Already in `lost`, though not yet dropped from the list.
+        if (thread.dead) continue;
+        const { active, idle } = readLoop(thread);
+        usage.active += active;
+        usage.idle += idle;
+      }
+      return usage;
+    },
     async close() {
       closed = true;
+      // The last chance: a thread cannot be read once it is terminating.
+      threads.forEach(readLoop);
       await Promise.all(threads.map((thread) => thread.worker.terminate()));
     }
   };

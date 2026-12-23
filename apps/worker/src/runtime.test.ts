@@ -772,6 +772,12 @@ describe("worker runtime", () => {
       getGuildRoster: expect.any(Function),
       getAchievementFingerprint: expect.any(Function)
     });
+    // The pool's own reading, not a stand-in: no thread has started yet.
+    expect(integration.fingerprintParserUsage?.()).toEqual({
+      active: 0,
+      idle: 0,
+      parses: 0
+    });
     expect(integration.fingerprint).toEqual({
       requestCap: 300,
       readConcurrency: 10,
@@ -2594,6 +2600,45 @@ describe("worker runtime", () => {
         eventLoopUtilization: expect.any(Number),
         overlapping: 1
       });
+      await runtime.stop();
+    });
+
+    it("measures the parser threads only for a delivery that used one (#959)", async () => {
+      // Break caught: a pool left out of the tracker, or a delivery that
+      // parsed nothing recorded as a measured zero.
+      const fakes = runtimeFakes();
+      let reading = { active: 100, idle: 900, parses: 3 };
+      Object.assign(fakes.dependencies, {
+        createFingerprintIntegration: () => ({
+          fingerprintParserUsage: () => reading
+        })
+      });
+      const runtime = await createWorkerRuntime(config, fakes.dependencies);
+      const usages: Array<Record<string, number> | undefined> = [];
+      const readUsage = (workContext: unknown) =>
+        usages.push(
+          (workContext as { usage?: () => Record<string, number> }).usage?.()
+        );
+      vi.mocked(fakes.handler.execute)
+        .mockImplementationOnce(async (_runId, workContext) => {
+          reading = { active: 400, idle: 1_600, parses: 8 };
+          readUsage(workContext);
+        })
+        .mockImplementationOnce(async (_runId, workContext) => {
+          reading = { active: 400, idle: 5_600, parses: 8 };
+          readUsage(workContext);
+        });
+
+      await fakes.workHandler?.(payload, context());
+      await fakes.workHandler?.(payload, context());
+
+      expect(usages[0]).toMatchObject({
+        parserEventLoopActiveMs: 300,
+        parserEventLoopUtilization: 0.3
+      });
+      expect(usages[1]).toHaveProperty("cpuUserMs");
+      expect(usages[1]).not.toHaveProperty("parserEventLoopActiveMs");
+      expect(usages[1]).not.toHaveProperty("parserEventLoopUtilization");
       await runtime.stop();
     });
 

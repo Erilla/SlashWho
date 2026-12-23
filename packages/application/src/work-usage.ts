@@ -26,10 +26,28 @@ export const WORK_USAGE_FIELDS = [
   "eventLoopDelayMaxMs"
 ] as const;
 
-export type WorkUsage = Record<(typeof WORK_USAGE_FIELDS)[number], number> & {
-  /** The most other tracked work in flight at once while this ran. */
-  overlapping: number;
-};
+/**
+ * The achievement parser threads' busy time over the window, summed across
+ * the pool, and its share of the time those threads existed (#959): at 1
+ * every thread was busy throughout, and the busy time of several threads can
+ * exceed the window. Pool-wide, so shared like the figures above. Absent when
+ * no parse reached a thread meanwhile or none could be measured, never 0.
+ */
+export const PARSER_USAGE_FIELDS = [
+  "parserEventLoopActiveMs",
+  "parserEventLoopUtilization"
+] as const;
+
+type ParserUsage = Record<(typeof PARSER_USAGE_FIELDS)[number], number>;
+
+export type WorkUsage = Record<(typeof WORK_USAGE_FIELDS)[number], number> &
+  Partial<ParserUsage> & {
+    /** The most other tracked work in flight at once while this ran. */
+    overlapping: number;
+  };
+
+/** A parser pool's cumulative loop time, and the parses its threads were given. */
+export type ParserThreadsReading = LoopReading & { parses: number };
 
 /** What the tracker measures with; injectable so tests need no real loop. */
 export type WorkUsageSources = {
@@ -41,6 +59,8 @@ export type WorkUsageSources = {
   /** Starts the loop-delay probe; must not keep the process alive. */
   setInterval: (callback: () => void, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
+  /** The parser pool's cumulative reading, in a process that has a pool. */
+  parserThreads?: (() => ParserThreadsReading) | undefined;
 };
 
 export type WorkWindow = {
@@ -72,6 +92,19 @@ export function defaultWorkUsageSources(): WorkUsageSources {
     setInterval: (callback, ms) => setInterval(callback, ms).unref(),
     clearInterval: (handle) =>
       clearInterval(handle as ReturnType<typeof setInterval>)
+  };
+}
+
+function parserDelta(
+  from: ParserThreadsReading | undefined,
+  to: ParserThreadsReading | undefined
+): ParserUsage | undefined {
+  if (!from || !to || to.parses <= from.parses) return undefined;
+  if (to.active + to.idle <= from.active + from.idle) return undefined;
+  const { eventLoopActiveMs, eventLoopUtilization } = loopDelta(from, to);
+  return {
+    parserEventLoopActiveMs: eventLoopActiveMs,
+    parserEventLoopUtilization: eventLoopUtilization
   };
 }
 
@@ -119,6 +152,7 @@ export function createWorkTracker(
       }
       const loop = sources.eventLoopUtilization();
       const cpu = sources.cpuUsage();
+      const parser = sources.parserThreads?.();
       try {
         return await work({
           usage: () => {
@@ -130,6 +164,7 @@ export function createWorkTracker(
               ...cpuDeltaMs(cpu, sources.cpuUsage()),
               eventLoopUtilization,
               eventLoopActiveMs,
+              ...parserDelta(parser, sources.parserThreads?.()),
               // A stall the probe has not fired after yet still counts: work
               // that ends synchronously after one closes before the timer runs.
               eventLoopDelayMaxMs: Math.max(

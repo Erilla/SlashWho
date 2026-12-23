@@ -81,6 +81,10 @@ const allowlist = new Set([
   // `WORK_USAGE_FIELDS` by the logger test.
   "eventLoopActiveMs",
   "overlappingJobs",
+  // discovery_run: the parser threads' busy time and share over the delivery,
+  // absent when it used none (#959). Pinned to `PARSER_USAGE_FIELDS` likewise.
+  "parserEventLoopActiveMs",
+  "parserEventLoopUtilization",
   // discovery_run names the root it researched, as it always has.
   "region",
   "realm",
