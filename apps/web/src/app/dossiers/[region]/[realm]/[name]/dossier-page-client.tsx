@@ -1292,10 +1292,13 @@ function DossierPageState({
                         // polling follows it.
                         if (
                           result.data.state === "queued" ||
-                          result.data.state === "running" ||
-                          result.data.state === "busy"
+                          result.data.state === "running"
                         )
                           await refreshDossier("tier-search");
+                        // A busy answer already gives its reason, so a failed
+                        // re-read must not replace it with a failure.
+                        if (result.data.state === "busy")
+                          await refreshDossier("tier-search").catch(() => {});
                         return result.data;
                       }
                     }

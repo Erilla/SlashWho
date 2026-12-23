@@ -766,6 +766,44 @@ describe("DossierPageClient live evidence", () => {
     }
   );
 
+  it("keeps a busy answer when the re-read after it fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") throw new Error("offline");
+        return Response.json(
+          {
+            state: "busy",
+            searchableAgainAt: null,
+            characters: [
+              {
+                key: identity,
+                displayName: "Ryii",
+                outcome: "busy",
+                searchableAgainAt: null
+              }
+            ]
+          },
+          { status: 409 }
+        );
+      })
+    );
+    render(
+      <DossierPageClient
+        identity={identity}
+        initialDossier={withEvidenceState(expanded, "complete")}
+        jobId={null}
+      />
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Search guild logs for/ })
+    );
+
+    expect(await screen.findByText(/another collection was/)).toBeVisible();
+    expect(screen.queryByText(/could not be queued/)).not.toBeInTheDocument();
+  });
+
   it("holds a tier while its character is busy and frees it without a reload", async () => {
     vi.useFakeTimers();
     const settled = withEvidenceState(expanded, "complete");
