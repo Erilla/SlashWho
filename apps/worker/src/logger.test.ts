@@ -626,6 +626,17 @@ describe("worker logger", () => {
         recoveredSearches: 5,
         durationMs: 1
       },
+      // The superseded evidence prune, by table (#898).
+      {
+        event: "evidence_prune",
+        prunedRuns: 1,
+        prunedKills: 2,
+        prunedWipes: 3,
+        prunedTierBests: 4,
+        walBytes: 5,
+        stopReason: "complete",
+        durationMs: 1
+      },
       // How many stranded chains were recovered, not only that some were (#873).
       { event: "fingerprint_continuations_recovered", recovered: 2 },
       // Startup phases and its retries (#874).

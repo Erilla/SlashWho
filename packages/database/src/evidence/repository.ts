@@ -49,6 +49,7 @@ import {
   loadStoredTierBestParses
 } from "./load";
 import { mergePublishedEvidence, mergeRaiderIoFirstKills } from "./merge";
+import { pruneSupersededEvidence } from "./prune";
 import {
   insertRaiderIoFirstKills,
   loadLatestRaiderIoFirstKills,
@@ -2263,6 +2264,9 @@ export function createEvidenceRepositories(
         );
         return result.rowCount ?? 0;
       },
+
+      pruneSupersededEvidence: (options) =>
+        pruneSupersededEvidence(pool, options),
 
       async releaseAbandoned(runIds) {
         if (runIds.length === 0) return 0;
