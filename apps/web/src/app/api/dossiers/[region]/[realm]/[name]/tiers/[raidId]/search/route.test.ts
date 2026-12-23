@@ -82,6 +82,10 @@ vi.mock("../../../../../../../../../server/config", () => ({
   })
 }));
 
+import {
+  createWebLogger,
+  webLogger
+} from "../../../../../../../../../server/logger";
 import { POST } from "./route";
 
 function context(
@@ -176,7 +180,11 @@ describe("dossier tier search route", () => {
   });
 
   it("refuses a caller over its hourly allowance before reserving anything", async () => {
-    authorization = { allowed: false, retryAfterSeconds: 120 };
+    authorization = {
+      allowed: false,
+      limiter: "tier_search",
+      retryAfterSeconds: 120
+    };
 
     const response = await POST(request(), context());
 
@@ -196,6 +204,64 @@ describe("dossier tier search route", () => {
     expect(response.headers.get("retry-after")).toBe("1200");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(charges).toEqual([charge]);
+  });
+
+  it("records why each press was refused, through the real logger (#859)", async () => {
+    // Break caught: busy and no_evidence are both 409, and none of these
+    // answers carries a public error code, so the record gave no cause.
+    const lines: string[] = [];
+    const written = createWebLogger({ write: (line) => lines.push(line) });
+    const info = vi
+      .spyOn(webLogger, "info")
+      .mockImplementation((record: unknown) => written.info(record));
+    const press = async () => {
+      lines.length = 0;
+      await POST(request(), context());
+      expect(lines).toHaveLength(1);
+      const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+      expect(record).not.toHaveProperty("droppedFields");
+      expect(lines[0]).not.toMatch(/ryun|silvermoon|tier-search:|203\.0/i);
+      return record;
+    };
+    try {
+      const busy = {
+        kind: "busy",
+        searchingThisTier: false,
+        status: "running"
+      };
+      for (const [outcomes, status, tierSearchState] of [
+        [[busy], 409, "busy"],
+        [[{ kind: "no_evidence" }], 409, "no_evidence"],
+        [[{ kind: "failed" }, { kind: "no_evidence" }], 503, "failed"]
+      ] as const) {
+        result = searched(...outcomes);
+        expect(await press()).toMatchObject({ status, tierSearchState });
+      }
+
+      result = searched({ kind: "queued" });
+      expect(await press()).not.toHaveProperty("tierSearchState");
+
+      result = { kind: "rate_limited", retryAfterSeconds: 1_200 };
+      expect(await press()).toMatchObject({
+        status: 429,
+        code: "rate_limited",
+        limiter: "tier_search",
+        retryAfterMs: 1_200_000
+      });
+
+      authorization = {
+        allowed: false,
+        limiter: "public_read",
+        retryAfterSeconds: 3
+      };
+      expect(await press()).toMatchObject({
+        status: 429,
+        limiter: "public_read",
+        retryAfterMs: 3_000
+      });
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it("says when a recently searched tier may be searched again", async () => {

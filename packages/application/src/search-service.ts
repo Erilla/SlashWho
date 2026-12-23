@@ -53,6 +53,14 @@ export type CreateSearchCommand = Readonly<{
   startedFrom?: "page" | undefined;
 }>;
 
+/**
+ * Which per-caller allowance refused a request (#859). A closed name for the
+ * `http_request` record only: the public answer is the same `rate_limited`
+ * for all of them, and the caller's bucket or its hash is never logged.
+ */
+export type CallerLimiter =
+  "public_read" | "search_reservation" | "tier_search" | "connection_mutation";
+
 export type CreateSearchResult =
   | { kind: "group_ready"; key: CharacterKey }
   | { kind: "character"; character: CharacterResource }
@@ -76,7 +84,11 @@ export type CreateSearchResult =
   | { kind: "invalid"; code: "invalid_character_url" }
   | { kind: "unauthorized"; code: "unauthorized" }
   | { kind: "client_ip_unavailable"; code: "trusted_client_ip_unavailable" }
-  | { kind: "rate_limited"; retryAfterSeconds: number }
+  | {
+      kind: "rate_limited";
+      limiter: Extract<CallerLimiter, "public_read" | "search_reservation">;
+      retryAfterSeconds: number;
+    }
   | {
       kind: "failed";
       code: "search_failed" | "upstream_unavailable";
@@ -88,7 +100,7 @@ export type PublicReadAuthorizationResult =
       allowed: false;
       code: "unauthorized" | "trusted_client_ip_unavailable";
     }
-  | { allowed: false; retryAfterSeconds: number };
+  | { allowed: false; limiter: CallerLimiter; retryAfterSeconds: number };
 
 /** An admitted press carries the slot its first run will cost (#852). */
 export type TierSearchAuthorizationResult =
@@ -272,6 +284,7 @@ export function createSearchService(options: {
       ? result
       : {
           kind: "rate_limited",
+          limiter: "public_read",
           retryAfterSeconds: decision.retryAfterSeconds ?? 1
         };
   }
@@ -396,6 +409,7 @@ export function createSearchService(options: {
       if (allowance && !allowance.allowed)
         return {
           kind: "rate_limited",
+          limiter: "search_reservation",
           retryAfterSeconds:
             rateLimiter.retryDecision(allowance, searchPolicy.at)
               .retryAfterSeconds ?? 1
@@ -452,6 +466,7 @@ export function createSearchService(options: {
         );
         return {
           kind: "rate_limited",
+          limiter: "search_reservation",
           retryAfterSeconds: decision.retryAfterSeconds ?? 1
         };
       }
@@ -536,6 +551,7 @@ export function createSearchService(options: {
         ? { allowed: true }
         : {
             allowed: false,
+            limiter: "public_read",
             retryAfterSeconds: decision.retryAfterSeconds ?? 1
           };
     },
@@ -559,6 +575,7 @@ export function createSearchService(options: {
         ? { allowed: true, charge }
         : {
             allowed: false,
+            limiter: tier.allowed ? "public_read" : "tier_search",
             retryAfterSeconds: decision.retryAfterSeconds ?? 1
           };
     },
@@ -578,6 +595,7 @@ export function createSearchService(options: {
         ? { allowed: true }
         : {
             allowed: false,
+            limiter: "search_reservation",
             retryAfterSeconds: decision.retryAfterSeconds ?? 1
           };
     },
@@ -598,6 +616,7 @@ export function createSearchService(options: {
         ? { allowed: true }
         : {
             allowed: false,
+            limiter: "connection_mutation",
             retryAfterSeconds: decision.retryAfterSeconds ?? 1
           };
     },

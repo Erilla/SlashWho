@@ -92,7 +92,11 @@ describe.each(["PATCH", "DELETE"] as const)(
     });
 
     it("returns a safe 429 with Retry-After and leaves both mutations untouched", async () => {
-      admission = { allowed: false, retryAfterSeconds: 19 };
+      admission = {
+        allowed: false,
+        limiter: "connection_mutation",
+        retryAfterSeconds: 19
+      };
       const response = await handler(request(method, body), characterContext);
       expect(response.status).toBe(429);
       expect(response.headers.get("retry-after")).toBe("19");

@@ -15,6 +15,7 @@ vi.mock("../../../../server/config", () => ({
   })
 }));
 
+import { webLogger } from "../../../../server/logger";
 import { POST } from "./route";
 
 const url = "https://slashwho.example/api/v1/dossiers";
@@ -63,10 +64,12 @@ describe("POST /api/v1/dossiers", () => {
   it("carries the root outcome and Retry-After on a root 429", async () => {
     create.mockResolvedValueOnce({
       kind: "rate_limited",
+      limiter: "search_reservation",
       retryAfterSeconds: 17,
       root: key,
       outcomes: [{ key, outcome: "rate_limited" }]
     });
+    const info = vi.spyOn(webLogger, "info").mockImplementation(() => {});
     const response = await POST(
       request({
         authorization: authorisation,
@@ -75,6 +78,16 @@ describe("POST /api/v1/dossiers", () => {
         }
       })
     );
+    const records = info.mock.calls.map(([record]) => record);
+    info.mockRestore();
+    expect(records).toEqual([
+      expect.objectContaining({
+        status: 429,
+        code: "rate_limited",
+        limiter: "search_reservation",
+        retryAfterMs: 17_000
+      })
+    ]);
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("17");
     await expect(response.json()).resolves.toMatchObject({

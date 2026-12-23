@@ -9,7 +9,8 @@ import { getContainer } from "../../../../server/container";
 import {
   apiError,
   jsonNoStore,
-  withHttpRequest
+  withHttpRequest,
+  withRefusal
 } from "../../../../server/http";
 
 export async function POST(request: Request): Promise<Response> {
@@ -38,21 +39,25 @@ export async function POST(request: Request): Promise<Response> {
           status: result.status
         });
       case "rate_limited":
-        return jsonNoStore(
-          botCreateDossierResponseSchema,
-          {
-            root: result.root,
-            state: "collecting" as const,
-            snapshotId: null,
-            lastCollectedAt: null,
-            evidenceRunIds: [],
-            outcomes: result.outcomes,
-            retryAfterSeconds: result.retryAfterSeconds
-          },
-          {
-            status: 429,
-            headers: { "retry-after": String(result.retryAfterSeconds) }
-          }
+        return withRefusal(
+          jsonNoStore(
+            botCreateDossierResponseSchema,
+            {
+              root: result.root,
+              state: "collecting" as const,
+              snapshotId: null,
+              lastCollectedAt: null,
+              evidenceRunIds: [],
+              outcomes: result.outcomes,
+              retryAfterSeconds: result.retryAfterSeconds
+            },
+            {
+              status: 429,
+              headers: { "retry-after": String(result.retryAfterSeconds) }
+            }
+          ),
+          "rate_limited",
+          result
         );
       case "invalid":
       case "not_found":

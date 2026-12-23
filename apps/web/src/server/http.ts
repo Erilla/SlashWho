@@ -6,6 +6,7 @@ import {
   createWorkTracker,
   databasePoolExhaustions,
   DB_POOL_EXHAUSTED_FIELD,
+  type CallerLimiter,
   type CreateSearchResult,
   type MeasurementScope,
   type PublicReadAuthorizationResult,
@@ -32,19 +33,57 @@ import {
 } from "@slashwho/application";
 import { webLogger } from "./logger";
 
+type RefusalOptions = {
+  retryAfterSeconds?: number;
+  /** Which caller allowance refused a 429. Logged, never sent. */
+  limiter?: CallerLimiter;
+};
+
+/**
+ * Why a response refused its request, for the `http_request` record alone
+ * (#859). Kept beside the response rather than on it, so nothing here can
+ * reach the visitor. Closed names and a duration only.
+ */
+type Refusal = Readonly<{
+  code: PublicErrorCode;
+  limiter?: CallerLimiter;
+  retryAfterMs?: number;
+}>;
+const refusals = new WeakMap<Response, Refusal>();
+
+/** Notes the cause of a refusal whose body is not `apiError`'s. */
+export function withRefusal(
+  response: Response,
+  code: PublicErrorCode,
+  options: RefusalOptions = {}
+): Response {
+  refusals.set(response, {
+    code,
+    ...(options.limiter === undefined ? {} : { limiter: options.limiter }),
+    ...(options.retryAfterSeconds === undefined
+      ? {}
+      : { retryAfterMs: options.retryAfterSeconds * 1_000 })
+  });
+  return response;
+}
+
 export function apiError(
   code: PublicErrorCode,
-  options: { retryAfterSeconds?: number } = {}
+  options: RefusalOptions = {}
 ): Response {
   const headers = new Headers({ "cache-control": "no-store" });
   if (options.retryAfterSeconds !== undefined) {
     headers.set("retry-after", String(options.retryAfterSeconds));
   }
-  return Response.json(
-    safeApiErrorSchema.parse({
-      error: { code, message: publicErrorMessages[code] }
-    }),
-    { status: publicErrorHttpStatus[code], headers }
+  return withRefusal(
+    Response.json(
+      safeApiErrorSchema.parse({
+        error: { code, message: publicErrorMessages[code] }
+      }),
+      { status: publicErrorHttpStatus[code], headers }
+    ),
+    code,
+    options
   );
 }
 
@@ -54,6 +93,7 @@ export function publicReadAuthorizationResponse(
   if (result.allowed) return null;
   if ("retryAfterSeconds" in result) {
     return apiError("rate_limited", {
+      limiter: result.limiter,
       retryAfterSeconds: result.retryAfterSeconds
     });
   }
@@ -137,6 +177,7 @@ export function startResultResponse(
   }
   if (result.kind === "rate_limited") {
     return apiError("rate_limited", {
+      limiter: result.limiter,
       retryAfterSeconds: result.retryAfterSeconds
     });
   }
@@ -360,6 +401,8 @@ async function handleHttpRequest(
     response.headers.set("cache-control", "no-store");
   }
   response.headers.set("x-request-id", correlationId);
+  // Read now: the response is rebuilt once its body has been counted.
+  let refusal = refusals.get(response);
   let count: number | undefined;
   let responseBytes: number | undefined;
   try {
@@ -374,6 +417,7 @@ async function handleHttpRequest(
   } catch (error) {
     failure ??= errorFields(error);
     response = apiError("search_failed");
+    refusal = refusals.get(response);
     response.headers.set("x-request-id", correlationId);
     // The fixed error body is what was sent instead, so it is what is sized.
     ({ response, bytes: responseBytes } = await countedResponse(response));
@@ -391,6 +435,7 @@ async function handleHttpRequest(
     status: response.status,
     durationMs: Math.max(0, Math.round(clock() - startedAt)),
     ...scope.totals(),
+    ...refusal,
     ...(count === undefined ? {} : { count }),
     // On the record only: Server-Timing carries durations alone.
     ...(responseBytes === undefined ? {} : { responseBytes }),

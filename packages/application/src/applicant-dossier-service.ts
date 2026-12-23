@@ -6,7 +6,11 @@ import {
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
 import { reportWebRejoins } from "./group-merge-alert";
-import { isUpstreamFailure } from "@slashwho/upstream-http";
+import {
+  isUpstreamFailure,
+  type UpstreamFailureCode,
+  type UpstreamFailureKind
+} from "@slashwho/upstream-http";
 
 import { logFailure, type StructuredLogger } from "./log-levels";
 import { currentCorrelationId } from "./throttle-attribution";
@@ -72,6 +76,7 @@ import {
   retryAfterAt
 } from "./dossier-limitations";
 import { fullEvidencePhasePlan } from "./evidence-phase-ledger";
+import { isTimeout } from "./rankings-failure-counts";
 import {
   restoreMissingHistoricRanks,
   type StoredRankKillEvidence
@@ -91,6 +96,23 @@ import {
   tierSearchStates,
   type TierSearchSubject
 } from "./tier-search";
+
+/**
+ * How an initial read's Raider.IO character check failed, as a closed name for
+ * the `http_request` record (#859). `timeout` is either deadline, the client's
+ * own or this read's; `unexpected` is anything but a provider failure.
+ */
+function characterFailure(
+  error: unknown
+): UpstreamFailureKind | UpstreamFailureCode | "unexpected" {
+  if (isTimeout(error)) return "timeout";
+  if (!isUpstreamFailure(error)) return "unexpected";
+  if (error.kind !== "transient") return error.kind;
+  // The Raider.IO client marks its own deadline with this, not `failureCode`.
+  if ("rankingTimeout" in error && error.rankingTimeout === true)
+    return "timeout";
+  return error.failureCode ?? error.kind;
+}
 
 /**
  * How long after a collection a manual refresh does the light path instead.
@@ -2508,6 +2530,9 @@ export function createApplicantDossierService(options: {
             return { kind: "not_ready" };
         } catch (error) {
           signal?.throwIfAborted();
+          // The visitor gets the ordinary not-ready answer, so the request's
+          // own record says the check failed, and how (#859).
+          scope?.label("raiderIoCharacterFailure", characterFailure(error));
           logFailure(
             options.logger,
             {

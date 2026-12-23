@@ -33,6 +33,7 @@ export async function POST(
     if (result.kind === "not_found") return apiError("character_not_found");
     if (result.kind === "rate_limited") {
       return apiError("rate_limited", {
+        limiter: "search_reservation",
         retryAfterSeconds: result.retryAfterSeconds
       });
     }

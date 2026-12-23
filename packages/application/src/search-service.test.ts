@@ -581,7 +581,11 @@ describe("search freshness policy", () => {
     ).resolves.toEqual({ allowed: true });
     await expect(
       fixture.service.authorizePublicRead(fixture.command.headers)
-    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 60 });
+    ).resolves.toEqual({
+      allowed: false,
+      limiter: "public_read",
+      retryAfterSeconds: 60
+    });
     await expect(
       fixture.service.authorizePublicRead(new Headers())
     ).resolves.toEqual({
@@ -640,7 +644,11 @@ describe("search freshness policy", () => {
 
     await expect(
       fixture.service.authorizeTierSearch(fixture.command.headers)
-    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 60 });
+    ).resolves.toEqual({
+      allowed: false,
+      limiter: "public_read",
+      retryAfterSeconds: 60
+    });
   });
 
   it("refuses a caller with no tier search left without charging a read", async () => {
@@ -658,7 +666,11 @@ describe("search freshness policy", () => {
 
     await expect(
       fixture.service.authorizeTierSearch(fixture.command.headers)
-    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 3600 });
+    ).resolves.toEqual({
+      allowed: false,
+      limiter: "tier_search",
+      retryAfterSeconds: 3600
+    });
     expect(reads()).toBe(before);
   });
 
@@ -671,7 +683,11 @@ describe("search freshness policy", () => {
     }
     await expect(
       fixture.service.authorizeConnectionMutation(fixture.command.headers)
-    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 3600 });
+    ).resolves.toEqual({
+      allowed: false,
+      limiter: "connection_mutation",
+      retryAfterSeconds: 3600
+    });
     await expect(
       fixture.service.authorizePublicRead(fixture.command.headers)
     ).resolves.toEqual({ allowed: true });
@@ -703,7 +719,11 @@ describe("search freshness policy", () => {
     at = new Date("2026-08-04T12:59:59.000Z");
     await expect(
       fixture.service.authorizeConnectionMutation(fixture.command.headers)
-    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 1 });
+    ).resolves.toEqual({
+      allowed: false,
+      limiter: "connection_mutation",
+      retryAfterSeconds: 1
+    });
     at = new Date("2026-08-04T13:00:00.000Z");
     await expect(
       fixture.service.authorizeConnectionMutation(fixture.command.headers)
@@ -722,7 +742,11 @@ describe("search freshness policy", () => {
     }
     await expect(
       fixture.service.authorizeConnectionMutation(headers)
-    ).resolves.toEqual({ allowed: false, retryAfterSeconds: 3600 });
+    ).resolves.toEqual({
+      allowed: false,
+      limiter: "connection_mutation",
+      retryAfterSeconds: 3600
+    });
     await expect(
       fixture.service.authorizeConnectionMutation(fixture.command.headers)
     ).resolves.toEqual({ allowed: true });
@@ -949,12 +973,26 @@ describe("search freshness policy", () => {
     expect(fixture.enqueued).toHaveLength(1);
   });
 
+  it("names the public-read limiter when it refuses a settled search (#859)", async () => {
+    // Break caught: both limiters answer a start with the same 429, so a
+    // refusal could not be told apart from an exhausted search allowance.
+    const fixture = policyFixture({ current: snapshot(now), readLimit: 1 });
+    await fixture.service.create(fixture.command);
+
+    await expect(fixture.service.create(fixture.command)).resolves.toEqual({
+      kind: "rate_limited",
+      limiter: "public_read",
+      retryAfterSeconds: 60
+    });
+  });
+
   it("returns Retry-After only when new search work exceeds allowance", async () => {
     // Break caught: active reuse or cache hits could be incorrectly rejected as expensive work.
     const fixture = policyFixture({ searchLimit: 0 });
 
     await expect(fixture.service.create(fixture.command)).resolves.toEqual({
       kind: "rate_limited",
+      limiter: "search_reservation",
       retryAfterSeconds: 3600
     });
     expect(fixture.enqueued).toHaveLength(0);

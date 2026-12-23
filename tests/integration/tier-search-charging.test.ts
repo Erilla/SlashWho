@@ -225,6 +225,7 @@ describe("charging tier search presses", () => {
     // The next press is refused by the first check, with the same time.
     await expect(service().authorizeTierSearch(headers)).resolves.toEqual({
       allowed: false,
+      limiter: "tier_search",
       retryAfterSeconds: 1_200
     });
     // And admitted once that slot has left the hour.
