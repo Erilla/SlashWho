@@ -322,10 +322,21 @@ export function groupPageMakers(
   return groupPageMembers(originId, { ...graph, expiredOwnLinks: new Map() });
 }
 
+/** The parts of a `GroupGraph` that decide who is on a character's page. */
+export type GroupPageGraph = Pick<
+  GroupGraph,
+  | "groupOf"
+  | "suppressed"
+  | "snapshotMembers"
+  | "expiredOwnLinks"
+  | "rejectedPairs"
+> &
+  Readonly<{ links: readonly Link[] }>;
+
 /** Walk current links within the stored group, then fold in the opened snapshot and the origin's expired far ends. */
 export function groupPageMembers(
   originId: string,
-  graph: GroupGraph
+  graph: GroupPageGraph
 ): Set<string> {
   if (graph.suppressed.has(originId)) return new Set();
   const group = graph.groupOf.get(originId);

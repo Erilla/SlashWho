@@ -8,8 +8,9 @@ import {
 import { activeRunSql } from "./discovery-runs";
 import { lockRoot } from "./locks";
 import type { Repositories } from "./repositories";
-import { one, withTransaction } from "./sql";
+import { one, withConsistentRead, withTransaction } from "./sql";
 import { createGroupEdits } from "./group-edits";
+import { loadRootsInProgress } from "./group-reads";
 
 export function createSmallStoreRepositories(
   pool: Pool
@@ -356,83 +357,73 @@ export function createSmallStoreRepositories(
       },
 
       async listRecent(limit) {
-        // The current snapshot is chosen as getCurrent chooses it: the newest
-        // one published by a completed run, so a snapshot whose membership is
-        // still being written is never read.
-        const result = await pool.query<{
-          region: CharacterKey["region"];
-          realm_slug: string;
-          normalized_name: string;
-          display_name: string | null;
-          searched_at: Date;
-          in_progress: boolean;
-        }>(
-          `SELECT search.region, search.realm_slug, search.normalized_name,
-                  root.display_name, search.searched_at,
-                  (
-                    EXISTS (
-                      SELECT 1 FROM discovery_runs run
-                      WHERE run.root_region = search.region
-                        AND run.root_realm_slug = search.realm_slug
-                        AND run.root_normalized_name = search.normalized_name
-                        AND run.status IN ${activeRunSql}
-                    )
-                    OR EXISTS (
-                      SELECT 1 FROM character_evidence_runs evidence
-                      WHERE evidence.status IN ${activeRunSql}
-                        AND (
-                          (evidence.region = search.region
-                            AND evidence.realm_slug = search.realm_slug
-                            AND evidence.normalized_name = search.normalized_name)
-                          OR EXISTS (
-                            SELECT 1
-                            FROM snapshot_characters membership
-                            JOIN characters member
-                              ON member.id = membership.character_id
-                            WHERE membership.snapshot_id = current_snapshot.id
-                              AND member.region = evidence.region
-                              AND member.realm_slug = evidence.realm_slug
-                              AND member.normalized_name = evidence.normalized_name
-                          )
-                        )
-                    )
-                  ) AS in_progress
-           FROM dossier_searches search
-           LEFT JOIN characters root
-             ON root.region = search.region
-            AND root.realm_slug = search.realm_slug
-            AND root.normalized_name = search.normalized_name
-           LEFT JOIN LATERAL (
-             SELECT snapshot.id
-             FROM snapshots snapshot
-             JOIN discovery_runs run ON run.id = snapshot.discovery_run_id
-             WHERE snapshot.root_character_id = root.id
-               AND run.status = 'complete'
-             ORDER BY snapshot.refreshed_at DESC, snapshot.id DESC
-             LIMIT 1
-           ) current_snapshot ON true
-           WHERE NOT EXISTS (
-             SELECT 1 FROM suppressed_characters suppression
-             WHERE suppression.region = search.region
-               AND suppression.realm_slug = search.realm_slug
-               AND suppression.normalized_name = search.normalized_name
-               AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-           )
-           ORDER BY search.searched_at DESC, search.region, search.realm_slug,
-                    search.normalized_name
-           LIMIT $1`,
-          [limit]
-        );
-        return result.rows.map((row) => ({
-          key: {
-            region: row.region,
-            realm: row.realm_slug,
-            name: row.normalized_name
-          },
-          displayName: row.display_name,
-          searchedAt: row.searched_at,
-          inProgress: row.in_progress
-        }));
+        // One consistent read, so the list and its flags agree.
+        return withConsistentRead(pool, async (client) => {
+          const { rows } = await client.query<{
+            region: CharacterKey["region"];
+            realm_slug: string;
+            normalized_name: string;
+            character_id: string | null;
+            display_name: string | null;
+            searched_at: Date;
+            own_run_active: boolean;
+          }>(
+            `SELECT search.region, search.realm_slug, search.normalized_name,
+                    root.id AS character_id, root.display_name,
+                    search.searched_at,
+                    (
+                      EXISTS (
+                        SELECT 1 FROM discovery_runs run
+                        WHERE run.root_region = search.region
+                          AND run.root_realm_slug = search.realm_slug
+                          AND run.root_normalized_name = search.normalized_name
+                          AND run.status IN ${activeRunSql}
+                      )
+                      OR EXISTS (
+                        SELECT 1 FROM character_evidence_runs evidence
+                        WHERE evidence.region = search.region
+                          AND evidence.realm_slug = search.realm_slug
+                          AND evidence.normalized_name = search.normalized_name
+                          AND evidence.status IN ${activeRunSql}
+                      )
+                    ) AS own_run_active
+             FROM dossier_searches search
+             LEFT JOIN characters root
+               ON root.region = search.region
+              AND root.realm_slug = search.realm_slug
+              AND root.normalized_name = search.normalized_name
+             WHERE NOT EXISTS (
+               SELECT 1 FROM suppressed_characters suppression
+               WHERE suppression.region = search.region
+                 AND suppression.realm_slug = search.realm_slug
+                 AND suppression.normalized_name = search.normalized_name
+                 AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
+             )
+             ORDER BY search.searched_at DESC, search.region, search.realm_slug,
+                      search.normalized_name
+             LIMIT $1`,
+            [limit]
+          );
+          const inProgress = await loadRootsInProgress(
+            client,
+            rows.flatMap((row) => row.character_id ?? [])
+          );
+          return rows.map((row) => ({
+            key: {
+              region: row.region,
+              realm: row.realm_slug,
+              name: row.normalized_name
+            },
+            displayName: row.display_name,
+            searchedAt: row.searched_at,
+            // A character discovery has not created yet has no page members,
+            // only its own runs.
+            inProgress:
+              row.character_id === null
+                ? row.own_run_active
+                : inProgress.has(row.character_id)
+          }));
+        });
       }
     },
 
