@@ -23,6 +23,7 @@ import {
   type UpstreamGraphqlCode
 } from "@slashwho/upstream-http";
 
+import { isZoneRefusal } from "./decode/primitives";
 import type { WarcraftLogsLimitation } from "./types";
 
 export type GraphqlSuccess = Readonly<{ kind: "success"; value: unknown }>;
@@ -138,6 +139,19 @@ function graphQlAuthRejected(value: unknown): boolean {
   );
 }
 
+/**
+ * Whether every error in an envelope says the zone has no rankings. One that
+ * also reports anything else is not only about the zone, so it is not this.
+ */
+function envelopeRefusesZone(value: unknown): boolean {
+  const errors = record(value)?.errors;
+  return (
+    Array.isArray(errors) &&
+    errors.length > 0 &&
+    errors.every((error) => isZoneRefusal(record(error)?.message))
+  );
+}
+
 function graphQlErrorLimitation(value: unknown): WarcraftLogsLimitation | null {
   const error = firstGraphQlError(value);
   if (!error) return null;
@@ -158,7 +172,9 @@ function graphQlErrorLimitation(value: unknown): WarcraftLogsLimitation | null {
   if (code === "FORBIDDEN" || messageSaysPrivate(message)) {
     return { kind: "limitation", code: "private" };
   }
-  return { kind: "limitation", code: "unavailable" };
+  return envelopeRefusesZone(value)
+    ? { kind: "limitation", code: "unavailable", failureCode: "unranked_zone" }
+    : { kind: "limitation", code: "unavailable" };
 }
 
 /**

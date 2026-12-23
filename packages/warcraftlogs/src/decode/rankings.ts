@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import {
   isLimitation,
+  isZoneRefusal,
   nonEmptyString,
   normalizedIdentity,
   normalizedRealm,
@@ -439,6 +440,21 @@ export function decodeZoneRankings(
     "healing",
     "bossDamage"
   ] as const satisfies readonly RankingMetricName[];
+  // A zone with no rankings at all is refused on every metric. Read as an
+  // empty answer it would settle a raid nothing was read for (#975). Refused
+  // on only some, the answer is not one we know, so nothing is taken from it.
+  const refused = metrics.filter((metric) =>
+    isZoneRefusal(record(entry[metric])?.error)
+  );
+  if (refused.length > 0) {
+    return {
+      kind: "limitation",
+      code: "parse_unavailable",
+      ...(refused.length === metrics.length
+        ? { failureCode: "unranked_zone" as const }
+        : {})
+    };
+  }
   const percentiles = new Map<string, number>();
   const bossNames = new Map<number, string>();
   const specs = new Map<number, SpecIdentity>();

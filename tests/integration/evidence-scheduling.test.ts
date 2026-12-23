@@ -216,6 +216,52 @@ describe("metadata evidence scheduling", () => {
     ).toHaveLength(1);
   });
 
+  it("names the raid of each held kill, once a boss, for scheduling", async () => {
+    // Tier bests settle by rankings zone, which only a kill's names give: its
+    // raid id is the in-game instance (#975).
+    await seedCompleteSnapshot(repositories);
+    const at = new Date("2026-10-13T12:00:00Z");
+    const first = await repositories.evidence.reserve({
+      key: rootKey,
+      origin: "dossier_read",
+      at,
+      freshnessCutoff: at
+    });
+    const kill = mythicKill();
+    const again = `${kill.reportUrl}#fight=99`;
+    await repositories.evidence.publish(first.run.id, {
+      state: "complete",
+      limitationCode: null,
+      parseLimitationCode: null,
+      kills: [kill, { ...kill, fightUrl: again }],
+      wipes: [],
+      tierBests: [],
+      completedAt: at
+    });
+    const later = new Date(at.getTime() + 60 * 60_000);
+    let held: unknown;
+    await repositories.evidence.reserveForScheduling!(
+      {
+        key: rootKey,
+        origin: "dossier_read",
+        at: later,
+        freshnessCutoff: later
+      },
+      async ({ reads }) => {
+        held = (await reads.storedEvidenceTiers(rootKey)).kills;
+        return false;
+      }
+    );
+    expect(held).toEqual([
+      {
+        raidId: kill.raidId,
+        raidName: kill.raidName,
+        bossName: kill.bossName,
+        journalBossId: kill.journalBossId ?? null
+      }
+    ]);
+  });
+
   it("reserves fresh evidence without reading locked payload tables and hydrates its chosen publication", async () => {
     await seedCompleteSnapshot(repositories);
     const at = new Date("2026-10-13T12:00:00Z");

@@ -2690,7 +2690,7 @@ describe("applicant evidence job handler", () => {
       // in that domain, and the stage is what carried the fact through.
       expect(evidence.marked).toEqual([
         { raidId: "42", domain: "kills" },
-        { raidId: "42", domain: "tier_bests" }
+        { raidId: "46", domain: "tier_bests" }
       ]);
     });
 
@@ -4269,7 +4269,7 @@ describe("applicant evidence job handler", () => {
       expect(evidence.marked).toEqual([
         { raidId: "42", domain: "kills" },
         { raidId: "42", domain: "parses" },
-        { raidId: "42", domain: "tier_bests" }
+        { raidId: "46", domain: "tier_bests" }
       ]);
     });
 
@@ -4301,7 +4301,7 @@ describe("applicant evidence job handler", () => {
 
       expect(evidence.marked).toEqual([
         { raidId: "42", domain: "kills" },
-        { raidId: "42", domain: "tier_bests" }
+        { raidId: "46", domain: "tier_bests" }
       ]);
     });
 
@@ -4313,7 +4313,7 @@ describe("applicant evidence job handler", () => {
         kills: [concludedKill],
         wipes: [],
         tierBests: [],
-        troubledRaidIds: { parses: [], tierBests: ["42"] }
+        troubledRaidIds: { parses: [], tierBests: ["46"] }
       }).execute(run.id);
 
       expect(evidence.marked).toEqual([
@@ -4326,7 +4326,7 @@ describe("applicant evidence job handler", () => {
       const evidence = store();
       evidence.stored.push(
         { raidId: "42", domain: "kills" },
-        { raidId: "42", domain: "tier_bests" }
+        { raidId: "23", domain: "tier_bests" }
       );
       const getFirstKillReports = vi.fn(async () => ({
         kind: "evidence" as const,
@@ -4348,7 +4348,19 @@ describe("applicant evidence job handler", () => {
       // Terminal for tier bests only: its fights are still hydrated.
       expect(plan.tierZones([plannableKill("42")], 24).zones).toEqual([]);
       expect(plan.parseGroups([plannableKill("42")]).groups).toHaveLength(1);
-      expect(plan.tierZones([plannableKill("43")], 24).zones).toHaveLength(1);
+      expect(
+        plan.tierZones(
+          [
+            {
+              ...plannableKill("43"),
+              raidName: "Nerub-ar Palace",
+              bossName: "Queen Ansurek",
+              killedAt: "2024-10-01T20:00:00.000Z"
+            }
+          ],
+          24
+        ).zones
+      ).toHaveLength(1);
     });
 
     it("tells the gateway how far back it still needs to page", async () => {
@@ -5006,7 +5018,7 @@ describe("applicant evidence job handler", () => {
         ] as unknown as never[],
         wipes: [],
         tierBests: [],
-        troubledRaidIds: { parses: ["42"], tierBests: ["42"] },
+        troubledRaidIds: { parses: ["42"], tierBests: ["46"] },
         parseLimitation: {
           kind: "limitation" as const,
           code: "parse_request_cap" as const
@@ -8158,62 +8170,71 @@ describe("searching one tier from the dossier", () => {
     });
   });
 
-  it("publishes a previously accepted historic-name ranked kill when the resumed scan finishes", async () => {
-    const evidence = withStoredTier(store(tierRun));
-    const historicKill = {
-      // Stored WCL kills use the zone ID; the cursor's journalRaidId is 1179.
-      raidId: "23",
-      raidName: "The Eternal Palace",
-      bossId: "2299",
-      bossName: "Queen Azshara",
-      journalBossId: "2364",
-      bossOrder: 8,
-      killedAt: "2020-01-21T20:34:49.222Z",
-      reportUrl: "https://www.warcraftlogs.com/reports/publicReport",
-      fightUrl: "https://www.warcraftlogs.com/reports/publicReport#fight=10",
-      guild: null,
-      uploader: null,
-      performance: {
-        damage: { state: "unavailable" as const },
-        healing: { state: "unavailable" as const },
-        bossDamage: { state: "unavailable" as const }
-      }
-    };
-    const cursor = {
-      journalRaidId: eternalPalace.raidId,
-      characterId: 40989140,
-      zoneIds: [23],
-      partitionIds: [1],
-      acceptedFightKeys: ["publicReport:10"],
-      zonesLoaded: true,
-      zoneIndex: 0,
-      encounterIds: [2299],
-      encountersLoaded: true,
-      encounterIndex: 0,
-      metricIndex: 1,
-      reportIndex: 0
-    };
-    const stored = evidence.storedEvidenceTiers.bind(evidence);
-    evidence.storedEvidenceTiers = async (characterKey) => ({
-      ...(await stored(characterKey)),
-      parseOnlyKills: [historicKill],
-      rankedBackfillCursor: cursor
-    });
-    const getFirstKillReports = vi.fn(evidenceFound);
+  // Break caught (#975): a kill stored under the in-game instance never matched
+  // the cursor's rankings zones, so the cursor was dropped and discovery paid
+  // for again.
+  it.each([
+    ["the rankings zone", "23"],
+    ["the in-game instance", "2164"]
+  ])(
+    "resumes the ranked walk over an accepted kill stored under %s",
+    async (_name, raidId) => {
+      const evidence = withStoredTier(store(tierRun));
+      const historicKill = {
+        // The cursor's journalRaidId is 1179.
+        raidId,
+        raidName: "The Eternal Palace",
+        bossId: "2299",
+        bossName: "Queen Azshara",
+        journalBossId: "2364",
+        bossOrder: 8,
+        killedAt: "2020-01-21T20:34:49.222Z",
+        reportUrl: "https://www.warcraftlogs.com/reports/publicReport",
+        fightUrl: "https://www.warcraftlogs.com/reports/publicReport#fight=10",
+        guild: null,
+        uploader: null,
+        performance: {
+          damage: { state: "unavailable" as const },
+          healing: { state: "unavailable" as const },
+          bossDamage: { state: "unavailable" as const }
+        }
+      };
+      const cursor = {
+        journalRaidId: eternalPalace.raidId,
+        characterId: 40989140,
+        zoneIds: [23],
+        partitionIds: [1],
+        acceptedFightKeys: ["publicReport:10"],
+        zonesLoaded: true,
+        zoneIndex: 0,
+        encounterIds: [2299],
+        encountersLoaded: true,
+        encounterIndex: 0,
+        metricIndex: 1,
+        reportIndex: 0
+      };
+      const stored = evidence.storedEvidenceTiers.bind(evidence);
+      evidence.storedEvidenceTiers = async (characterKey) => ({
+        ...(await stored(characterKey)),
+        parseOnlyKills: [historicKill],
+        rankedBackfillCursor: cursor
+      });
+      const getFirstKillReports = vi.fn(evidenceFound);
 
-    await handlerWith(evidence, getFirstKillReports).execute(run.id);
+      await handlerWith(evidence, getFirstKillReports).execute(run.id);
 
-    expect(getFirstKillReports).toHaveBeenCalledWith(
-      key,
-      expect.objectContaining({
-        rankedBackfill: expect.objectContaining({ cursor })
-      })
-    );
-    expect(evidence.published.at(-1)?.result).toMatchObject({
-      state: "complete",
-      kills: [expect.objectContaining({ fightUrl: historicKill.fightUrl })]
-    });
-  });
+      expect(getFirstKillReports).toHaveBeenCalledWith(
+        key,
+        expect.objectContaining({
+          rankedBackfill: expect.objectContaining({ cursor })
+        })
+      );
+      expect(evidence.published.at(-1)?.result).toMatchObject({
+        state: "complete",
+        kills: [expect.objectContaining({ fightUrl: historicKill.fightUrl })]
+      });
+    }
+  );
 
   it("restarts ranked discovery if an accepted fight is absent from stored evidence", async () => {
     const evidence = withStoredTier(store(tierRun));
@@ -8563,8 +8584,11 @@ describe("searching one tier from the dossier", () => {
       "Imperator Averzian"
     ]);
     expect(result.wipes.map((wipe) => wipe.bossName)).toEqual(["Vorasius"]);
+    // The zone was read whole and counts as collected, so its other raids'
+    // bests are kept too: dropped, no ordinary run would ask for them (#975).
     expect(result.tierBests.map((parse) => parse.bossName)).toEqual([
-      "Imperator Averzian"
+      "Imperator Averzian",
+      "Chimaerus the Undreamt God"
     ]);
   });
 

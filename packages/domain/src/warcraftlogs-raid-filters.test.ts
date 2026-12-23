@@ -7,7 +7,11 @@ import {
 } from "./raid-catalogue";
 import {
   createWarcraftLogsRaidFilter,
-  warcraftLogsRaidFilter
+  createWarcraftLogsRankingsZones,
+  tierBestRaidId,
+  warcraftLogsRaidFilter,
+  warcraftLogsRankingsZoneForEvidence,
+  warcraftLogsRankingsZoneForRaid
 } from "./warcraftlogs-raid-filters";
 import snapshot from "./warcraftlogs-zones.generated.json";
 
@@ -198,5 +202,92 @@ describe("warcraftLogsRaidFilter", () => {
 
   it("comes from the generated Warcraft Logs zone snapshot", () => {
     expect(snapshot.source).toBe("warcraftlogs-world-data-zones");
+  });
+});
+
+describe("Warcraft Logs rankings zones (#975)", () => {
+  // Pinned by name: a structural check passes over transposed ids.
+  it.each([
+    ["The Venomous Abyss", 53],
+    ["The Tidebound Grotto", 53],
+    ["The Voidspire", 46],
+    ["The Dreamrift", 46],
+    ["March on Quel'Danas", 46],
+    ["Sporefall", 50],
+    ["Manaforge Omega", 44],
+    ["Liberation of Undermine", 42],
+    ["Nerub-ar Palace", 38],
+    ["Ny'alotha, the Waking City", 24],
+    ["Hellfire Citadel", 8]
+  ])("ranks %s under zone %i", (raidName, zoneId) => {
+    expect(warcraftLogsRankingsZoneForRaid(raidId(raidName))?.zoneId).toBe(
+      zoneId
+    );
+  });
+
+  it.each([
+    ["The Venomous Abyss", "Nek'zali the Soulcoiler", 53],
+    ["The Tidebound Grotto", "Nymrissa Wavecaller", 53],
+    // In game names only its bosses place, and a combined report zone.
+    ["Isle of Quel'Danas", "Belo'ren, Child of Al'ar", 46],
+    ["VS / DR / MQD", "Imperator Averzian", 46],
+    // A boss the evidence join cannot place takes its raid's zone.
+    ["Nerub-ar Palace", "A Boss Under Another Name", 38]
+  ])("ranks a kill in %s of %s under zone %i", (raidName, bossName, zoneId) => {
+    const evidence = { raidName, bossName, journalBossId: null };
+    expect(warcraftLogsRankingsZoneForEvidence(evidence)?.zoneId).toBe(zoneId);
+    expect(tierBestRaidId({ raidId: "3004", ...evidence })).toBe(
+      String(zoneId)
+    );
+  });
+
+  it("knows no zone for a raid outside the catalogue", () => {
+    const unknown = {
+      raidName: "A Raid Nobody Has Catalogued",
+      bossName: "Nobody",
+      journalBossId: null
+    };
+    expect(warcraftLogsRankingsZoneForEvidence(unknown)).toBeNull();
+    expect(warcraftLogsRankingsZoneForRaid("999999")).toBeNull();
+    expect(tierBestRaidId({ raidId: "3999", ...unknown })).toBe("3999");
+  });
+
+  it("knows no zone for a raid the snapshot splits across two", () => {
+    const nerubar = boss("Nerub-ar Palace", "Ulgrax the Devourer");
+    const zones = createWarcraftLogsRankingsZones({
+      zones: [
+        {
+          id: 900,
+          name: "First Half",
+          encounters: [{ id: 1, name: "Ulgrax the Devourer" }]
+        },
+        {
+          id: 901,
+          name: "Second Half",
+          encounters: [{ id: 2, name: "Queen Ansurek" }]
+        }
+      ]
+    });
+    expect(zones.forRaid(nerubar.raidId)).toBeNull();
+    expect(
+      zones.forEvidence({
+        raidName: "Nerub-ar Palace",
+        bossName: "Queen Ansurek",
+        journalBossId: null
+      })
+    ).toEqual({ zoneId: 901, zoneName: "Second Half" });
+  });
+
+  // Tier-best marks written before #975 are keyed by in-game instance, and
+  // share a column with rankings zones. The oldest raid instance in the game,
+  // Onyxia's Lair, is 249, and the oldest that can hold a Mythic kill is over
+  // a thousand, so no mark can be taken for a rankings zone while every zone
+  // id stays below. If Warcraft Logs numbers a raid zone past that, this
+  // fails, and those old marks have to go before the snapshot is updated.
+  it("never shares an id with an in-game raid instance", () => {
+    const zoneIds = supportedRaidCatalogue().map(
+      (raid) => warcraftLogsRankingsZoneForRaid(raid.raidId)?.zoneId ?? 0
+    );
+    expect(Math.max(...zoneIds)).toBeLessThan(249);
   });
 });
