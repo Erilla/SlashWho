@@ -741,7 +741,10 @@ type EvidenceJobRecord = {
   event: "evidence_job";
   runId: string;
   correlationId: string | null;
+  /** Since the job was first queued: earlier attempts and delays included. */
   queueWaitMs: number | null;
+  /** Since this attempt was ready to run: neither of those (#889). */
+  slotWaitMs: number | null;
   attempt: number;
   /**
    * Why the run was queued, read off the claimed run. Null until the claim,
@@ -879,13 +882,14 @@ export function createApplicantEvidenceJobHandler(
 
   function newRecord(
     job: AttemptState["job"],
-    attempt: number
+    { attempt, slotWaitMs }: DiscoveryWorkContext
   ): EvidenceJobRecord {
     return {
       event: "evidence_job",
       runId: job.runId,
       correlationId: job.correlationId ?? null,
       queueWaitMs: queueWaitMs(job.enqueuedAt, now()),
+      slotWaitMs: slotWaitMs ?? null,
       attempt,
       origin: null,
       outcome: "unknown",
@@ -1382,6 +1386,7 @@ export function createApplicantEvidenceJobHandler(
           timings: {
             durationMs: record.durationMs,
             queueWaitMs: record.queueWaitMs,
+            slotWaitMs: record.slotWaitMs,
             warcraftLogsMs: measured("warcraftLogsMs"),
             warcraftLogsHistoricAliasMs: measured(
               "warcraftLogsHistoricAliasMs"
@@ -1441,7 +1446,7 @@ export function createApplicantEvidenceJobHandler(
         { evidence: options.evidence },
         scope
       ).evidence;
-      const record = newRecord(job, activeContext.attempt);
+      const record = newRecord(job, activeContext);
       const state: AttemptState = {
         job,
         context: activeContext,

@@ -194,7 +194,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-52).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-53).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -247,7 +247,8 @@ describe("database migrations", () => {
       { idx: 80, tag: "0081_fingerprint_release_reason" },
       { idx: 81, tag: "0082_reserve_read_slot" },
       { idx: 82, tag: "0083_reserve_read_slot_async_commit" },
-      { idx: 83, tag: "0084_superseded_evidence_pruned_at" }
+      { idx: 83, tag: "0084_superseded_evidence_pruned_at" },
+      { idx: 84, tag: "0085_evidence_run_slot_wait" }
     ]);
   });
 

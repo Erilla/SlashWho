@@ -1785,7 +1785,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         cost(runId, {
           timings: {
             durationMs: 41_250,
-            queueWaitMs: 0,
+            queueWaitMs: 7_200,
+            slotWaitMs: 0,
             warcraftLogsMs: 38_900,
             warcraftLogsHistoricAliasMs: 1_200,
             dbMs: 310,
@@ -1797,8 +1798,9 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       const [row] = await rows();
       expect(row).toMatchObject({
         duration_ms: 41_250,
+        queue_wait_ms: 7_200,
         // Zero is a measured wait that was nothing, not an unmeasured one.
-        queue_wait_ms: 0,
+        slot_wait_ms: 0,
         warcraft_logs_ms: 38_900,
         warcraft_logs_historic_alias_ms: 1_200,
         db_ms: 310,
@@ -1822,6 +1824,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           timings: {
             durationMs: 900,
             queueWaitMs: null,
+            slotWaitMs: null,
             warcraftLogsMs: null,
             warcraftLogsHistoricAliasMs: null,
             dbMs: 12,
@@ -1834,6 +1837,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       expect(recorded.find((row) => row.run_id === unmeasured)).toMatchObject({
         duration_ms: null,
         queue_wait_ms: null,
+        slot_wait_ms: null,
         warcraft_logs_ms: null,
         warcraft_logs_historic_alias_ms: null,
         db_ms: null,
@@ -1842,6 +1846,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       expect(recorded.find((row) => row.run_id === partial)).toMatchObject({
         duration_ms: 900,
         queue_wait_ms: null,
+        slot_wait_ms: null,
         warcraft_logs_ms: null,
         db_ms: 12,
         db_max_call_name: null
@@ -1981,6 +1986,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           timings: {
             durationMs: 1_000,
             queueWaitMs: 50,
+            slotWaitMs: 50,
             warcraftLogsMs: 800,
             warcraftLogsHistoricAliasMs: null,
             dbMs: 40,
@@ -2134,7 +2140,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           cost(quick, {
             timings: {
               durationMs: 2_000,
-              queueWaitMs: 100,
+              queueWaitMs: 1_800_100,
+              slotWaitMs: 100,
               warcraftLogsMs: 1_500,
               warcraftLogsHistoricAliasMs: null,
               dbMs: 60,
@@ -2154,7 +2161,10 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
             duration_p50_ms: "2000",
             duration_p95_ms: "2000",
             duration_max_ms: 2_000,
-            queue_wait_p95_ms: "100",
+            queue_wait_p95_ms: "1800100",
+            slot_wait_measured: "1",
+            slot_wait_p50_ms: "100",
+            slot_wait_p95_ms: "100",
             mean_warcraft_logs_ms: "1500",
             mean_db_ms: "60"
           })

@@ -1544,7 +1544,17 @@ export const characterEvidenceRunCosts = pgTable(
      * recorded before these existed.
      */
     durationMs: integer("duration_ms"),
+    /**
+     * Total since the job was first queued. A retry's includes every earlier
+     * attempt and the delays between them, so it is not contention.
+     */
     queueWaitMs: integer("queue_wait_ms"),
+    /**
+     * How long this attempt was ready to run before a worker claimed it, with
+     * no planned delay in it (#889). Null when not measured, as on every row
+     * recorded before the column.
+     */
+    slotWaitMs: integer("slot_wait_ms"),
     warcraftLogsMs: integer("warcraft_logs_ms"),
     warcraftLogsHistoricAliasMs: integer("warcraft_logs_historic_alias_ms"),
     dbMs: integer("db_ms"),

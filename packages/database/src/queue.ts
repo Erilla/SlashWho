@@ -70,6 +70,12 @@ export type DiscoveryWorkContext = {
   fingerprintValidated?: boolean;
   attempt: number;
   maxAttempts: number;
+  /**
+   * How long this attempt was ready to run before a worker claimed it, apart
+   * from any retry backoff or deferral (#889). Evidence deliveries only; null
+   * when it could not be measured, never a zero.
+   */
+  slotWaitMs?: number | null;
   signal: AbortSignal;
 };
 
@@ -249,6 +255,17 @@ function requestedRetryDelaySeconds(
     retryDelaySeconds <= maximumDelaySeconds
     ? retryDelaySeconds
     : null;
+}
+
+/**
+ * pg-boss sets `start_after` when a job is queued and moves it to the end of
+ * the delay on every retry, and claims a job only once it has passed. Both
+ * times come from the database clock, so a negative wait means they cannot be
+ * trusted rather than that the clocks disagree.
+ */
+function slotWaitMs(job: { startAfter: Date; startedOn: Date }): number | null {
+  const wait = job.startedOn?.getTime() - job.startAfter?.getTime();
+  return wait >= 0 ? wait : null;
 }
 
 type SqlExecutor = {
@@ -642,6 +659,7 @@ export function createDiscoveryQueue(
               await handler(job.data, {
                 attempt: job.retryCount + 1,
                 maxAttempts: job.retryLimit + 1,
+                slotWaitMs: slotWaitMs(job),
                 signal: AbortSignal.any([job.signal, shutdown.signal])
               });
             } catch (error) {

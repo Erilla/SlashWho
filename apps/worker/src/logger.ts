@@ -21,6 +21,8 @@ const allowlist = new Set([
   "errorCode",
   "durationMs",
   "queueWaitMs",
+  // evidence_job: the part of that wait spent ready to run (#889).
+  "slotWaitMs",
   // Process lifecycle: worker_exit's code and uptime (#874).
   "signal",
   "port",
