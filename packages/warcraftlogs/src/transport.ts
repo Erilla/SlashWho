@@ -170,7 +170,7 @@ function graphQlErrorLimitation(value: unknown): WarcraftLogsLimitation | null {
 function graphqlCode(value: unknown): UpstreamGraphqlCode {
   const error = firstGraphQlError(value);
   if (/\bquery complexity\b/.test(error?.message ?? "")) return "complexity";
-  switch (error?.code) {
+  switch (error?.code ?? "") {
     case "UNAUTHORIZED":
     case "UNAUTHENTICATED":
       return "unauthorized";

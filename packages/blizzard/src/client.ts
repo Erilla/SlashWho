@@ -533,7 +533,7 @@ export function createBlizzardClient(
       async (response) => {
         const parsed = await parser.parse(await response.arrayBuffer());
         // Thrown as `response.json()` would, so both read paths fail alike.
-        if (parsed === "malformed") throw new SyntaxError("malformed_body");
+        if (parsed === "malformed") throw new SyntaxError();
         return parsed;
       }
     );
