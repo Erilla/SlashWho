@@ -2197,7 +2197,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         const hoursAgo = (hours: number) =>
           new Date(Date.now() - hours * 60 * 60_000);
         const seed = async (
-          key: typeof rootKey,
+          key: typeof rootKey | typeof altKey,
           completedAt: Date,
           wallSeconds: number,
           seen: readonly string[],
