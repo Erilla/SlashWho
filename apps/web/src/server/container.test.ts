@@ -102,6 +102,12 @@ it("names the web's pg-boss apart from its pool (#897)", () => {
   });
 });
 
+it("starts the web's pg-boss to enqueue only (#843)", () => {
+  // Break caught: pg-boss defaults to supervising and firing cron, so the web
+  // would run its own maintenance and cron loops beside the worker's.
+  expect(webQueueOptions("postgres://db").enqueueOnly).toBe(true);
+});
+
 it("logs the web pool's dropped idle connection instead of throwing (#868)", async () => {
   // Break caught: a web pool with no `error` listener turns a Postgres
   // restart into an uncaught exception, logged only as web_uncaught_exception
