@@ -1,4 +1,4 @@
--- What the superseded evidence prune (#898) would delete. Read-only.
+-- What the superseded evidence prune (#898, #976) would delete. Read-only.
 -- See evidence-prune.md. Prints counts only, never a character.
 --
 -- The rule here is the one in packages/database/src/evidence/prune.ts, and
@@ -40,8 +40,9 @@ SELECT CASE
  GROUP BY 1 ORDER BY 1;
 
 -- 2. Evidence rows by table and by the state of their run. Only rows of a
--- `prunable` run can be deletable; the rest of its rows are copies nothing
--- newer replaces, and stay. `not_published` should be 0 rows: the prune leaves
+-- `prunable` run can be deletable, and first kills of a `pruned` one, which are
+-- looked at again; the rest of its rows are copies nothing newer replaces, and
+-- stay. `not_published` should be 0 rows: the prune leaves
 -- any there alone.
 WITH published AS (
   SELECT *,
@@ -135,6 +136,29 @@ SELECT 'character_tier_best_parses', run.state, count(*),
           LIMIT 1) END)
   FROM character_tier_best_parses old JOIN run ON run.id = old.evidence_run_id
  GROUP BY run.state
+UNION ALL
+SELECT 'character_raiderio_first_kills', run.state, count(*),
+       count(*) FILTER (WHERE CASE WHEN run.state IN ('prunable', 'pruned') THEN (
+         SELECT true
+           FROM character_evidence_runs later
+           JOIN character_raiderio_first_kills newer ON newer.evidence_run_id = later.id
+          WHERE later.region = run.region
+            AND later.realm_slug = run.realm_slug
+            AND later.normalized_name = run.normalized_name
+            AND later.status IN ('complete', 'partial')
+            AND (later.completed_at, later.id) > (run.completed_at, run.id)
+            AND newer.raid_slug = old.raid_slug
+            AND newer.boss_slug = old.boss_slug
+            AND newer.killed_at = old.killed_at
+            AND (old.encounter_state <> 'read' OR newer.encounter_state = 'read')
+            AND (old.logged_encounter_id IS NULL OR newer.logged_encounter_id IS NOT NULL)
+            AND (old.guild_name IS NULL OR newer.guild_name IS NOT NULL)
+            AND (old.historic_world_rank IS NULL OR newer.historic_world_rank IS NOT NULL)
+            AND (old.historic_rank_checked_at IS NULL OR newer.historic_rank_checked_at IS NOT NULL)
+            AND (NOT old.presence_checked OR newer.presence_checked)
+          LIMIT 1) END)
+  FROM character_raiderio_first_kills old JOIN run ON run.id = old.evidence_run_id
+ GROUP BY run.state
 ORDER BY 1, 2;
 
 -- 3. The largest run. One run is one transaction, and the most a pass can go
@@ -148,6 +172,8 @@ SELECT max(evidence.rows) AS largest_run_rows
         SELECT evidence_run_id, count(*) FROM character_mythic_kills GROUP BY 1
         UNION ALL
         SELECT evidence_run_id, count(*) FROM character_tier_best_parses GROUP BY 1
+        UNION ALL
+        SELECT evidence_run_id, count(*) FROM character_raiderio_first_kills GROUP BY 1
       ) per_table
      GROUP BY evidence_run_id
   ) evidence;
@@ -158,6 +184,7 @@ SELECT pg_size_pretty(pg_database_size(current_database())) AS database_size,
        pg_size_pretty(pg_total_relation_size('character_mythic_wipes')) AS wipes_size,
        pg_size_pretty(pg_total_relation_size('character_mythic_kills')) AS kills_size,
        pg_size_pretty(pg_total_relation_size('character_tier_best_parses')) AS tier_bests_size,
+       pg_size_pretty(pg_total_relation_size('character_raiderio_first_kills')) AS first_kills_size,
        current_setting('max_wal_size') AS max_wal_size;
 
 COMMIT;

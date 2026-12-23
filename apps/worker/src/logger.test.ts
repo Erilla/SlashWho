@@ -634,6 +634,7 @@ describe("worker logger", () => {
         prunedKills: 2,
         prunedWipes: 3,
         prunedTierBests: 4,
+        prunedFirstKills: 6,
         walBytes: 5,
         stopReason: "complete",
         durationMs: 1

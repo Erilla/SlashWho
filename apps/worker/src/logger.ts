@@ -191,6 +191,7 @@ const allowlist = new Set([
   "prunedKills",
   "prunedWipes",
   "prunedTierBests",
+  "prunedFirstKills",
   "walBytes",
   // Character groups recompute and write (#738).
   "groupsRecomputed",

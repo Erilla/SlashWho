@@ -13,6 +13,7 @@ import {
 import type {
   CharacterMythicKillInput,
   CharacterMythicWipeInput,
+  CharacterRaiderIoFirstKillInput,
   CharacterTierBestParseInput
 } from "../../packages/database/src";
 import {
@@ -34,7 +35,8 @@ const DAY = 24 * HOUR;
 const TABLES = [
   "character_mythic_kills",
   "character_mythic_wipes",
-  "character_tier_best_parses"
+  "character_tier_best_parses",
+  "character_raiderio_first_kills"
 ] as const;
 /** The Journal id `lookupRaidForEvidence` gives the fixtures' raid. */
 const RAID = "1273";
@@ -104,6 +106,24 @@ const tierBest = (
   }
 });
 
+const FIRST_KILL_RAID = "tier-mn-1";
+const firstKill = (
+  boss: number,
+  overrides: Partial<CharacterRaiderIoFirstKillInput> = {}
+): CharacterRaiderIoFirstKillInput => ({
+  raidSlug: FIRST_KILL_RAID,
+  bossSlug: `boss-${boss}`,
+  killedAt: new Date(Date.UTC(2026, 6, 20, 17, boss)).toISOString(),
+  guild: { name: "Fixture Guild Alfa", realm: "draenor", region: "eu" },
+  loggedEncounterId: 700_000 + boss,
+  encounterState: "read",
+  encounterLimitationCode: null,
+  historicWorldRank: null,
+  historicRankCheckedAt: "2026-08-05T00:00:00.000Z",
+  presenceChecked: true,
+  ...overrides
+});
+
 interface Publication {
   state?: "complete" | "partial";
   mode?: "full" | "tier_search";
@@ -111,6 +131,8 @@ interface Publication {
   wipes?: CharacterMythicWipeInput[];
   tierBests?: CharacterTierBestParseInput[];
   parsedFightUrls?: string[];
+  /** Absent: the run did not read the kill list. Present: it asked the raid. */
+  firstKills?: CharacterRaiderIoFirstKillInput[];
 }
 
 describe("pruning superseded evidence copies (#898)", () => {
@@ -166,6 +188,15 @@ describe("pruning superseded evidence copies (#898)", () => {
       ...(input.parsedFightUrls
         ? { parsedFightUrls: input.parsedFightUrls }
         : {}),
+      ...(input.firstKills
+        ? {
+            raiderIoFirstKills: {
+              kills: input.firstKills,
+              askedRaidSlugs: [FIRST_KILL_RAID],
+              limitationCode: null
+            }
+          }
+        : {}),
       completedAt: at
     });
 
@@ -199,17 +230,37 @@ describe("pruning superseded evidence copies (#898)", () => {
       ...options
     });
 
-  /** Marks the control's runs done, so a pass prunes `pruned` alone. */
-  const spareControl = () =>
-    pool.query(
+  /**
+   * Marks the control's runs done, so a pass prunes `pruned` alone. A marked
+   * run still gives up its first kills, so those are taken out of the table
+   * until the function returned puts them back.
+   */
+  async function spareControl() {
+    await pool.query(
       `UPDATE character_evidence_runs SET superseded_evidence_pruned_at = now()
         WHERE normalized_name = $1`,
       [control.name]
     );
+    const saved = await pool.query<{ row: unknown }>(
+      `DELETE FROM character_raiderio_first_kills kill
+        USING character_evidence_runs run
+        WHERE run.id = kill.evidence_run_id AND run.normalized_name = $1
+        RETURNING to_jsonb(kill) AS row`,
+      [control.name]
+    );
+    return () =>
+      pool.query(
+        `INSERT INTO character_raiderio_first_kills
+           SELECT * FROM jsonb_populate_recordset(
+             NULL::character_raiderio_first_kills, $1::jsonb)`,
+        [JSON.stringify(saved.rows.map(({ row }) => row))]
+      );
+  }
 
   async function prunePruned() {
-    await spareControl();
+    const restoreControl = await spareControl();
     const result = await prune();
+    await restoreControl();
     expect(result).toMatchObject({ stopReason: "complete" });
     return result;
   }
@@ -271,6 +322,9 @@ describe("pruning superseded evidence copies (#898)", () => {
       kills: completed.kills,
       wipes: completed.wipes,
       tierBests: completed.tierBests,
+      firstKills: completed.raiderIoFirstKills,
+      storedFirstKills:
+        await repositories.evidence.storedRaiderIoFirstKills!(key),
       wipeCapable: completed.wipeCapable,
       evidenceVersion: completed.evidenceVersion,
       completedAt: completed.run.completedAt,
@@ -299,7 +353,22 @@ describe("pruning superseded evidence copies (#898)", () => {
   }
 
   const nextPublications: [string, Publication][] = [
-    ["partial", { kills: [kill(9, 40)], wipes: [wipe(9)] }],
+    [
+      "partial",
+      {
+        kills: [kill(9, 40)],
+        wipes: [wipe(9)],
+        // Finds one kill again unread, and one more: the rest are carried.
+        firstKills: [
+          firstKill(1, {
+            encounterState: "unavailable",
+            loggedEncounterId: null,
+            historicRankCheckedAt: null
+          }),
+          firstKill(9)
+        ]
+      }
+    ],
     [
       "complete",
       {
@@ -307,7 +376,8 @@ describe("pruning superseded evidence copies (#898)", () => {
         // Re-finds fights every history below stored or lost, with nothing
         // attached, so whatever they carry can only come from storage.
         kills: [kill(1), kill(2), kill(3)],
-        wipes: [wipe(1)]
+        wipes: [wipe(1)],
+        firstKills: [firstKill(2, { historicRankCheckedAt: null })]
       }
     ],
     // A complete run drops what it does not find again, except a kill the
@@ -327,26 +397,34 @@ describe("pruning superseded evidence copies (#898)", () => {
           kills: [kill(1 + (index % 4), index % 2 ? 60 + index : undefined)],
           wipes: [wipe(index), wipe(index + 1)],
           tierBests: [tierBest("42", index % 3, index)],
-          parsedFightUrls: [kill(1 + (index % 4)).fightUrl]
+          parsedFightUrls: [kill(1 + (index % 4)).fightUrl],
+          firstKills: [firstKill(index % 5)]
         }))
       );
       const before = await count("character_mythic_wipes");
       const result = await prunePruned();
       expect(result.runs).toBe(11);
       expect(result.wipes).toBeGreaterThan(50);
+      expect(result.firstKills).toBeGreaterThan(20);
       expect(await count("character_mythic_wipes")).toBe(before - result.wipes);
       await expectNoDifference(next);
     });
 
     it("changes nothing after a complete run between partial ones", async () => {
       await history([
-        { kills: [kill(1, 50), kill(2, 0)], wipes: [wipe(1)] },
+        {
+          kills: [kill(1, 50), kill(2, 0)],
+          wipes: [wipe(1)],
+          firstKills: [firstKill(1), firstKill(2), firstKill(3)]
+        },
         { kills: [kill(3)], wipes: [wipe(2)] },
         {
           state: "complete",
           kills: [kill(1), kill(2)],
           wipes: [wipe(2)],
-          tierBests: [tierBest("42", 1, 0)]
+          tierBests: [tierBest("42", 1, 0)],
+          // Drops first kill 3.
+          firstKills: [firstKill(1), firstKill(2)]
         },
         { kills: [kill(4, 99)], wipes: [wipe(3)] },
         { kills: [kill(5)] }
@@ -362,7 +440,8 @@ describe("pruning superseded evidence copies (#898)", () => {
           state: "complete",
           kills: [kill(1, 50)],
           wipes: [wipe(1)],
-          tierBests: [tierBest("42", 1, 30)]
+          tierBests: [tierBest("42", 1, 30)],
+          firstKills: [firstKill(1), firstKill(2)]
         },
         { mode: "tier_search", kills: [kill(2, 61)] },
         { mode: "tier_search", kills: [kill(3)] },
@@ -544,6 +623,152 @@ describe("pruning superseded evidence copies (#898)", () => {
     });
   });
 
+  describe("Raider.IO first kills (#976)", () => {
+    const FIRST_KILLS = "character_raiderio_first_kills";
+    const three = (): Publication[] => [
+      { firstKills: [firstKill(1, { historicWorldRank: 9 })] },
+      {},
+      {}
+    ];
+    const edit = (sql: string, runIds: string[]) =>
+      pool.query(
+        `UPDATE ${FIRST_KILLS} SET ${sql} WHERE evidence_run_id = ANY($1::uuid[])`,
+        [runIds]
+      );
+
+    it("deletes older copies that a newer list holds in full", async () => {
+      const ids = await history(three());
+      // The control has the same history, so each count is doubled.
+      expect(await prune()).toMatchObject({ runs: 4, firstKills: 4 });
+      expect(await count(FIRST_KILLS, ids[0])).toBe(0);
+      expect(await count(FIRST_KILLS, ids[1])).toBe(0);
+      expect(await count(FIRST_KILLS, ids[2])).toBe(1);
+    });
+
+    it.each([
+      [
+        "a read encounter",
+        "encounter_state = 'unavailable', encounter_limitation_code = 'timeout'"
+      ],
+      ["a guild", "guild_name = NULL, guild_realm = NULL, guild_region = NULL"],
+      ["a historic rank", "historic_world_rank = NULL"],
+      ["a rank lookup time", "historic_rank_checked_at = NULL"],
+      ["a passed presence check", "presence_checked = false"],
+      ["the same kill time", "killed_at = killed_at + interval '1 second'"]
+    ])("keeps an older copy when newer ones lack %s", async (_name, sql) => {
+      const ids = await history(three());
+      await edit(sql, ids.slice(1));
+      await prunePruned();
+      expect(await count(FIRST_KILLS, ids[0])).toBe(1);
+      expect(await count(FIRST_KILLS, ids[1])).toBe(0);
+    });
+
+    it("keeps an older copy that alone names an unread encounter", async () => {
+      const ids = await history(three());
+      const unread = "encounter_state = 'unavailable'";
+      await edit(`${unread}, encounter_limitation_code = 'timeout'`, [ids[0]!]);
+      await edit(`${unread}, logged_encounter_id = NULL`, ids.slice(1));
+      await prunePruned();
+      expect(await count(FIRST_KILLS, ids[0])).toBe(1);
+      expect(await count(FIRST_KILLS, ids[1])).toBe(0);
+    });
+
+    it("keeps the last copy of a first kill a complete run dropped", async () => {
+      const ids = await history([
+        { firstKills: [firstKill(1), firstKill(2)] },
+        { state: "complete", firstKills: [firstKill(1)] },
+        {}
+      ]);
+      expect(await prunePruned()).toMatchObject({ firstKills: 2 });
+      expect(await count(FIRST_KILLS, ids[0])).toBe(1);
+      await expectNoDifference({ firstKills: [firstKill(2)] });
+    });
+
+    /** As a run pruned before first kills were: marked, with every row. */
+    const markAll = () =>
+      pool.query(
+        "UPDATE character_evidence_runs SET superseded_evidence_pruned_at = '2026-12-23T15:00:00Z'"
+      );
+
+    it("takes the first kills of a run already pruned, once, and nothing else", async () => {
+      const ids = await history([
+        { kills: [kill(1)], wipes: [wipe(1)], firstKills: [firstKill(1)] },
+        // Drops first kill 1, so run 2 keeps the last copy of it.
+        {},
+        { state: "complete", kills: [kill(1)], firstKills: [firstKill(2)] },
+        { kills: [kill(1)] }
+      ]);
+      await markAll();
+      const kills = await count("character_mythic_kills");
+      const wipes = await count("character_mythic_wipes");
+      const expected = await reads(pruned);
+
+      // Runs 1 and 3 of each character. Run 2 has only a row that must stay.
+      expect(await prune()).toMatchObject({
+        runs: 4,
+        kills: 0,
+        wipes: 0,
+        tierBests: 0,
+        firstKills: 4,
+        stopReason: "complete"
+      });
+      expect(await count(FIRST_KILLS, ids[1])).toBe(1);
+      expect(await count("character_mythic_kills")).toBe(kills);
+      expect(await count("character_mythic_wipes")).toBe(wipes);
+      expect(await reads(pruned)).toEqual(expected);
+      const remarked = await pool.query(
+        `SELECT 1 FROM character_evidence_runs
+          WHERE superseded_evidence_pruned_at <> '2026-12-23T15:00:00Z'`
+      );
+      expect(remarked.rowCount).toBe(0);
+      expect(await prune()).toMatchObject({ runs: 0, firstKills: 0 });
+    });
+
+    it("leaves marked runs that are kept whole or in the grace period", async () => {
+      const now = Date.now();
+      const oldest = await publish(pruned, new Date(now - 10 * DAY), {
+        mode: "full",
+        firstKills: [firstKill(1)]
+      });
+      const tier = await publish(pruned, new Date(now - 9 * DAY), {
+        mode: "tier_search"
+      });
+      const full = await publish(pruned, new Date(now - 8 * DAY), {});
+      const tierOnly = await publish(pruned, new Date(now - 7 * DAY), {
+        mode: "tier_search"
+      });
+      const newest = await publish(pruned, new Date(now - HOUR), {
+        mode: "tier_search"
+      });
+      await markAll();
+      // `tierOnly` was the newest until an hour ago.
+      expect(await prune()).toMatchObject({ runs: 2, firstKills: 2 });
+      expect(await count(FIRST_KILLS, oldest)).toBe(0);
+      expect(await count(FIRST_KILLS, tier)).toBe(0);
+      for (const kept of [full, tierOnly, newest])
+        expect(await count(FIRST_KILLS, kept)).toBe(1);
+    });
+
+    it("turns to marked runs only after every unmarked one", async () => {
+      const ids = await history([{ firstKills: [firstKill(1)] }, {}, {}, {}]);
+      await pool.query(
+        `UPDATE character_evidence_runs SET superseded_evidence_pruned_at = now()
+          WHERE id = $1`,
+        [ids[0]]
+      );
+      // Five unmarked runs between the two characters, then the oldest one.
+      let asked = 0;
+      const stopAfter = (runs: number) => () => (asked += 1) > runs;
+      expect(await prune({ shouldStop: stopAfter(5) })).toMatchObject({
+        runs: 5,
+        stopReason: "stopped"
+      });
+      expect(await count(FIRST_KILLS, ids[0])).toBe(1);
+      expect(await prune()).toMatchObject({ runs: 1, firstKills: 1 });
+      expect(await count(FIRST_KILLS, ids[0])).toBe(0);
+    });
+  });
+
   describe("which runs a reader can see", () => {
     it("ignores a copy on a run that is not published", async () => {
       // Every loader reads complete and partial runs only, so a failed run's
@@ -664,6 +889,7 @@ describe("pruning superseded evidence copies (#898)", () => {
       kills: 0,
       wipes: 0,
       tierBests: 0,
+      firstKills: 0,
       walBytes: expect.any(Number),
       stopReason: "complete"
     });
@@ -767,7 +993,8 @@ describe("pruning superseded evidence copies (#898)", () => {
         kills: [kill(1, 0), kill(2, 77), kill(3, 88)],
         wipes: [wipe(1)],
         tierBests: [tierBest("42", 1, 5)],
-        parsedFightUrls: [kill(3).fightUrl]
+        parsedFightUrls: [kill(3).fightUrl],
+        firstKills: [firstKill(1), firstKill(2), firstKill(3)]
       },
       { state: "complete", kills: [kill(1)], wipes: [wipe(2)] },
       { kills: [kill(2)], wipes: [wipe(3)] },
@@ -779,9 +1006,9 @@ describe("pruning superseded evidence copies (#898)", () => {
       "changes nothing when a whole prune commits between a %s publish's reads",
       async (_name, next) => {
         await history(overlapping);
-        await spareControl();
         const at = new Date();
         const expected = await rowsOf(await publish(control, at, next));
+        const restoreControl = await spareControl();
         const runId = await reserve(pruned, at, next.mode);
 
         // Run one whole prune pass before each statement of the publish that
@@ -799,7 +1026,9 @@ describe("pruning superseded evidence copies (#898)", () => {
           client.query = (async (...args: unknown[]) => {
             if (
               typeof args[0] === "string" &&
-              /(FROM|JOIN) character_(mythic|tier_best)/.test(args[0])
+              /(FROM|JOIN) character_(mythic|tier_best|raiderio_first)/.test(
+                args[0]
+              )
             ) {
               passes += 1;
               // Unmarked, so every pass looks at every superseded run again.
@@ -821,6 +1050,7 @@ describe("pruning superseded evidence copies (#898)", () => {
         }) as typeof pool.connect);
         await publishRun(runId, at, next);
         spy.mockRestore();
+        await restoreControl();
 
         expect(passes).toBeGreaterThan(5);
         expect(await rowsOf(runId)).toEqual(expected);
@@ -832,7 +1062,7 @@ describe("pruning superseded evidence copies (#898)", () => {
       await history(overlapping);
       const at = new Date();
       const next: Publication = { state: "complete", kills: [kill(3)] };
-      await spareControl();
+      const restoreControl = await spareControl();
       const runId = await reserve(pruned, at);
       let asked = 0;
       let publishing: Promise<void> | undefined;
@@ -845,6 +1075,7 @@ describe("pruning superseded evidence copies (#898)", () => {
         }
       });
       await publishing;
+      await restoreControl();
       expect(result).toMatchObject({ runs: 4, stopReason: "complete" });
       const theirs = await publish(control, at, next);
       expect(await rowsOf(runId)).toEqual(await rowsOf(theirs));
@@ -854,19 +1085,31 @@ describe("pruning superseded evidence copies (#898)", () => {
   it("matches the dry run and leaves the loader check unchanged", async () => {
     // The operator reads these files' output before approving a deletion, so
     // they must describe exactly what the prune does.
-    await history([
+    const [first] = await history([
       {
         kills: [kill(1, 0), kill(3, 88)],
         wipes: [wipe(1), wipe(5)],
-        tierBests: [tierBest("42", 1, 5)]
+        tierBests: [tierBest("42", 1, 5)],
+        firstKills: [firstKill(1), firstKill(2), firstKill(3)]
       },
-      { state: "complete", kills: [kill(1)], wipes: [wipe(1)] },
+      {
+        state: "complete",
+        kills: [kill(1)],
+        wipes: [wipe(1)],
+        firstKills: [firstKill(1), firstKill(2)]
+      },
       { mode: "tier_search", kills: [kill(2)] },
       { kills: [kill(4)], wipes: [wipe(2)] },
       { kills: [kill(4)] },
       { kills: [kill(4)] }
     ]);
     await publish(pruned, new Date(Date.now() - HOUR), { kills: [kill(4)] });
+    // One run was pruned before first kills were (#976): only those count.
+    await pool.query(
+      `UPDATE character_evidence_runs SET superseded_evidence_pruned_at = now()
+        WHERE id = $1`,
+      [first]
+    );
     const failed = await reserve(control, new Date());
     await pool.query(
       `INSERT INTO character_mythic_wipes
@@ -910,11 +1153,19 @@ describe("pruning superseded evidence copies (#898)", () => {
     expect({
       kills: deletable(dry, "character_mythic_kills"),
       wipes: deletable(dry, "character_mythic_wipes"),
-      tierBests: deletable(dry, "character_tier_best_parses")
+      tierBests: deletable(dry, "character_tier_best_parses"),
+      firstKills: deletable(dry, "character_raiderio_first_kills")
     }).toEqual({
       kills: result.kills,
       wipes: result.wipes,
-      tierBests: result.tierBests
+      tierBests: result.tierBests,
+      firstKills: result.firstKills
+    });
+    expect(dry).toContainEqual({
+      table_name: "character_raiderio_first_kills",
+      run_state: "pruned",
+      evidence_rows: "3",
+      deletable_rows: "2"
     });
     const after = await evidenceRows();
     for (const table of TABLES) expect(deletable(after, table)).toBe(0);

@@ -493,6 +493,7 @@ function runtimeFakes(
       kills: 40,
       wipes: 500,
       tierBests: 6,
+      firstKills: 8,
       walBytes: 7_000,
       stopReason: "wal_budget"
     })),
@@ -3101,6 +3102,7 @@ describe("worker runtime", () => {
           prunedKills: 40,
           prunedWipes: 500,
           prunedTierBests: 6,
+          prunedFirstKills: 8,
           walBytes: 7_000,
           stopReason: "wal_budget",
           durationMs: 25
@@ -3128,6 +3130,7 @@ describe("worker runtime", () => {
       kills: 2,
       wipes: 3,
       tierBests: 4,
+      firstKills: 6,
       walBytes: 5,
       stopReason: "failed",
       error: Object.assign(new Error("private-value"), { code: "53100" })
