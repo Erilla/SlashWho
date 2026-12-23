@@ -228,6 +228,11 @@ describe("recent searches' in-progress flags", () => {
     // Break caught: one group read per listed character took 10 of the web
     // pool's 12 connections for one landing-page request (#971).
     await world();
+    // Searched last, so the one-row list holds a character with a page.
+    await repositories.recentSearches!.record(
+      key("alone"),
+      new Date(Date.now() + 60_000)
+    );
     const statements: string[] = [];
     let connections = 0;
     const client = await pool.connect();
