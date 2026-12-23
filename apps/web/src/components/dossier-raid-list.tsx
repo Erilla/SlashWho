@@ -13,6 +13,11 @@ import {
 import { formatUtcDate } from "../lib/date-format";
 import type { RaidLinkContext } from "../lib/dossier-path";
 import { reportKey, sortWipes } from "../lib/dossier-wipes";
+import type {
+  CollectingCharacters,
+  TierSearchHold,
+  TierSearchLimit
+} from "../lib/tier-search-hold";
 import { BossArtwork } from "./boss-artwork";
 import { DossierCharacterNames } from "./dossier-character-name";
 import { DossierKillRoster } from "./dossier-kill-roster";
@@ -43,7 +48,13 @@ type DossierRaidListProps = Readonly<{
    * Queues a search of one tier's guild logs for the submitted character
    * (#435). Absent where the dossier is read-only, and then no tier offers it.
    */
-  onSearchTier?: (raidId: string) => Promise<DossierTierSearchResponse>;
+  onSearchTier?: (raidId: string) => Promise<DossierTierSearchResponse | null>;
+  /** What each tier's search control needs from the rest of the page (#853). */
+  tierSearchContext?: Readonly<{
+    collecting: CollectingCharacters;
+    holdFor: (raidId: string) => TierSearchHold | null;
+    limit: TierSearchLimit | null;
+  }>;
   /** The viewer's character filter; absent or `null` shows everything. */
   filter?: EvidenceFilter | null;
   /** Clears the viewer's character filter. */
@@ -758,6 +769,7 @@ export function DossierRaidList({
   limitations = [],
   loading = false,
   onSearchTier,
+  tierSearchContext,
   filter = null,
   onShowAllCharacters
 }: DossierRaidListProps) {
@@ -767,6 +779,9 @@ export function DossierRaidList({
         onSearch={() => onSearchTier(raid.raidId)}
         raidName={raid.raidName}
         tierSearch={raid.tierSearch}
+        collecting={tierSearchContext?.collecting}
+        hold={tierSearchContext?.holdFor(raid.raidId)}
+        limit={tierSearchContext?.limit}
       />
     ) : null;
   const unknown = limitations.some(

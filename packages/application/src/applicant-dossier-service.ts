@@ -25,6 +25,7 @@ import type {
   EvidenceRunCredentials,
   EvidenceRunPhase,
   EvidenceRunProgress,
+  EvidenceRunWait,
   GroupRead,
   RecentDossierSearch,
   Repositories,
@@ -346,7 +347,9 @@ export interface ApplicantDossierService {
    */
   readEvidenceRunProgress(
     ids: readonly string[],
-    scope?: MeasurementScope
+    scope?: MeasurementScope,
+    /** `tierSearch` also says which runs are waiting for the allowance. */
+    options?: Readonly<{ tierSearch?: boolean }>
   ): Promise<EvidenceRunProgressResponse["runs"]>;
   /**
    * The bot summary's source: the dossier assembled from stored evidence only.
@@ -363,6 +366,69 @@ export interface ApplicantDossierService {
   ): Promise<StoredDossierStatus>;
 }
 
+const isDeferred = (run: EvidenceRunProgress) =>
+  run.deferred && ACTIVE_RUN_STATUSES.has(run.status);
+
+/** The longest a page waits to learn when a deferred search is next tried. */
+const ALLOWANCE_WAIT_READ_MS = 500;
+
+async function withinWaitRead<T>(read: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("allowance_wait_read_timeout")),
+          ALLOWANCE_WAIT_READ_MS
+        );
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Which tier searches are waiting for the hourly allowance, and until when
+ * (#853). The times are a courtesy on a read that is not about them, so they
+ * may neither fail nor hold it up: when they cannot be had in time, a
+ * deferred run is still reported as waiting, with no time. `progress` is the
+ * runs' own state where the caller has already read it.
+ */
+async function readAllowanceWaits(
+  repositories: Pick<Repositories, "evidence" | "evidenceWaits">,
+  runIds: readonly string[],
+  logger: Pick<StructuredLogger, "warn"> | undefined,
+  progress?: readonly EvidenceRunProgress[]
+): Promise<readonly EvidenceRunWait[]> {
+  const failed = (stage: string) => (error: unknown) => {
+    logFailure(
+      logger,
+      { event: "tier_search_state_read_failed", stage },
+      error
+    );
+    return null;
+  };
+  const store = repositories.evidenceWaits;
+  if (!store) return [];
+  const waits = await withinWaitRead(async () =>
+    store.allowanceWaits(runIds)
+  ).catch(failed("allowance_waits"));
+  if (waits) return waits;
+  const known =
+    progress ??
+    (await withinWaitRead(
+      async () =>
+        (await repositories.evidence.readRunProgress?.(runIds, new Date())) ??
+        []
+    ).catch(failed("allowance_waits_fallback"))) ??
+    [];
+  return known
+    .filter(isDeferred)
+    .map((run) => ({ runId: run.id, retryAt: null }));
+}
+
 /**
  * A run's progress as the page sees it. The version is the status, any
  * deferral and every step's state, so it moves exactly when a re-read of the
@@ -371,9 +437,11 @@ export interface ApplicantDossierService {
  * collecting, however its status reads.
  */
 export function evidenceRunProgressView(
-  progress: EvidenceRunProgress
+  progress: EvidenceRunProgress,
+  wait?: EvidenceRunWait
 ): EvidenceRunProgressResponse["runs"][number] {
   return {
+    ...(wait ? { waitingUntil: wait.retryAt?.toISOString() ?? null } : {}),
     id: progress.id,
     key: progress.key,
     collectionProgress: collectionProgress(progress.phases),
@@ -1282,7 +1350,10 @@ async function assembleDossier(options: {
   research: ContractApplicantDossier["research"];
   /** The roster is unknown and only durable evidence for the submitted root is shown. */
   rootOnlyStoredEvidence?: boolean;
-  repositories: Pick<Repositories, "evidence" | "suppressions">;
+  repositories: Pick<
+    Repositories,
+    "evidence" | "evidenceWaits" | "suppressions"
+  >;
   queue: Pick<
     DiscoveryQueue,
     "enqueueCharacterEvidence" | "promoteCharacterEvidence"
@@ -1565,6 +1636,22 @@ async function assembleDossier(options: {
                   return [];
                 })
             );
+        const activeSearchRunIds = latestTierSearches.flatMap((search) =>
+          search.runId !== undefined && ACTIVE_RUN_STATUSES.has(search.status)
+            ? [search.runId]
+            : []
+        );
+        // Asked only while a search is in flight (#853).
+        const waits =
+          activeSearchRunIds.length === 0
+            ? []
+            : await stageExcluded(() =>
+                readAllowanceWaits(
+                  options.repositories,
+                  activeSearchRunIds,
+                  options.logger
+                )
+              );
         const tierSearches: ReadonlyMap<string, DossierTierSearch> =
           options.storedOnly
             ? new Map<string, DossierTierSearch>()
@@ -1572,7 +1659,8 @@ async function assembleDossier(options: {
                 searchSubjects,
                 latestTierSearches,
                 searchedAt,
-                withEvidence
+                withEvidence,
+                waits
               );
         // A character past the display cap has no evidence row, so its tier
         // search is the only way the page learns that run is still going.
@@ -1581,12 +1669,7 @@ async function assembleDossier(options: {
           : [
               ...new Set([
                 ...evidence.flatMap((item) => item.activeRunIds),
-                ...latestTierSearches.flatMap((search) =>
-                  search.runId !== undefined &&
-                  ACTIVE_RUN_STATUSES.has(search.status)
-                    ? [search.runId]
-                    : []
-                )
+                ...activeSearchRunIds
               ])
             ];
         return { tierSearches, evidenceRunIds };
@@ -1663,6 +1746,7 @@ export function createApplicantDossierService(options: {
     Repositories,
     | "snapshots"
     | "evidence"
+    | "evidenceWaits"
     | "manualConnections"
     | "recentSearches"
     | "runs"
@@ -2164,14 +2248,29 @@ export function createApplicantDossierService(options: {
     async readEvidencePhases(runId) {
       return options.repositories.evidence.listPhases?.(runId) ?? [];
     },
-    async readEvidenceRunProgress(ids, scope) {
+    async readEvidenceRunProgress(ids, scope, { tierSearch = false } = {}) {
       if (ids.length === 0) return [];
+      const repositories = scopedRepositories(scope);
       const progress =
-        (await scopedRepositories(scope).evidence.readRunProgress?.(
-          ids,
-          new Date()
-        )) ?? [];
-      return progress.map(evidenceRunProgressView);
+        (await repositories.evidence.readRunProgress?.(ids, new Date())) ?? [];
+      // A page asks this often, so the queue is read only for one following a
+      // tier search, and then only while a run is deferred.
+      const deferred = tierSearch
+        ? progress.filter(isDeferred).map((run) => run.id)
+        : [];
+      const waits =
+        deferred.length === 0
+          ? []
+          : await readAllowanceWaits(
+              repositories,
+              deferred,
+              options.logger,
+              progress
+            );
+      const waitOf = new Map(waits.map((wait) => [wait.runId, wait]));
+      return progress.map((run) =>
+        evidenceRunProgressView(run, waitOf.get(run.id))
+      );
     },
     async readStored(key, scope) {
       const repositories = scopedRepositories(scope);

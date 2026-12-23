@@ -290,7 +290,8 @@ export const dossierBossSchema = z.discriminatedUnion("state", [
  * `partial` stopped at its request cap. `not_searched` means no search of the
  * tier is in flight or in that window for the character. `no_evidence` means
  * the character has nothing collected for a search to add to, so no search
- * can run for it until an ordinary collection has.
+ * can run for it until an ordinary collection has. `waiting` is a search put
+ * off until the hourly Warcraft Logs allowance resets.
  */
 export const dossierTierSearchCharacterSchema = z
   .object({
@@ -299,12 +300,20 @@ export const dossierTierSearchCharacterSchema = z
     state: z.enum([
       "queued",
       "running",
+      "waiting",
       "completed",
       "partial",
       "failed",
       "not_searched",
       "no_evidence"
     ]),
+    /**
+     * When a `waiting` search may next start; absent when that is not known.
+     * It is the next try, not a promise: the allowance may still be spent.
+     */
+    waitingUntil: z.iso.datetime().optional(),
+    /** An in-flight search's run, one of the dossier's `evidenceRunIds`. */
+    runId: z.uuid().optional(),
     searchedAt: z.iso.datetime().optional(),
     searchableAgainAt: z.iso.datetime().optional()
   })
@@ -313,7 +322,8 @@ export const dossierTierSearchCharacterSchema = z
 /**
  * Where the dossier's explicit search of this tier stands, across every
  * included character (#435, #449). `queued` and `running` mean some
- * character's search is in flight. `searched` means every character that can
+ * character's search is in flight, `queued` covering one that is waiting for
+ * the hourly allowance. `searched` means every character that can
  * be searched has a search in the rate limit's window, so nothing can be searched until
  * `searchableAgainAt`, the earliest any of them may run again.
  * `partly_searched` means some characters have been searched and others have
@@ -596,6 +606,11 @@ export const evidenceRunProgressResponseSchema = z
           key: characterKeySchema,
           state: z.enum(["queued", "running", "settled"]),
           version: z.string().min(1),
+          /**
+           * Present only while the run waits for the hourly Warcraft Logs
+           * allowance: when it may next start, or null when that is not known.
+           */
+          waitingUntil: z.iso.datetime().nullable().optional(),
           collectionProgress: z.array(collectionPhaseSchema),
           evidenceState: dossierEvidenceStateSchema
         })

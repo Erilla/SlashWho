@@ -672,6 +672,22 @@ than the ordinary run's budget allowed. It gallops through a guild's attendance 
 the window, then walks it page by page, so an old tier behind years of newer
 reports costs a few requests a guild instead of one for every page in between.
 
+The dossier says when a press cannot queue anything, and why (#853). A 429
+disables every tier's button until its `Retry-After`, because the limit is the
+caller's. The buttons are also disabled while another tier is being searched,
+or while every character a press could reach is being collected. A search
+refused for the points reserve shows as waiting, with the time of its next try.
+The run does not record that time: it stays `running` with the
+`points_budget_low` limitation, and the time is read from its queue job's
+`start_after`. The retry delay is capped at 30 minutes, so a search can wait
+more than once. [The Railway guide](../deployment/railway.md)
+lists what is waiting on `test`, and until when.
+
+Refused presses are the `http_request` lines whose `endpoint` is
+`dossier_tier_search` with status 429 or 409, counted by the command in
+[the Railway guide](../deployment/railway.md). They name no caller, so repeated
+presses show only as refusals seconds apart.
+
 Since #733 the ranked walk goes first, and the attendance walk depends on it:
 
 - **Guilds are walked** only for a character something places in the tier: a

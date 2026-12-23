@@ -1,13 +1,19 @@
 "use client";
 
 import type {
-  CharacterKey,
   DossierTierSearch,
   DossierTierSearchCharacter,
   DossierTierSearchOutcome,
   DossierTierSearchResponse
 } from "@slashwho/contracts";
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
+
+import {
+  tierSearchKey,
+  type CollectingCharacters,
+  type TierSearchHold,
+  type TierSearchLimit
+} from "../lib/tier-search-hold";
 
 function formatTime(value: string): string {
   return new Date(value).toLocaleString(undefined, {
@@ -16,10 +22,38 @@ function formatTime(value: string): string {
   });
 }
 
+/**
+ * A time something may next happen, rounded up to the minute so it is never
+ * said too early, and with its date only when that is not today.
+ */
+function formatNextTime(at: number, now: number): string {
+  const next = new Date(Math.ceil(at / 60_000) * 60_000);
+  return next.toDateString() === new Date(now).toDateString()
+    ? next.toLocaleTimeString(undefined, { timeStyle: "short" })
+    : formatTime(next.toISOString());
+}
+
+const nextTryUnknown = "the time of the next try is not known";
+
+/** When a waiting search is next tried, or that this is not known. */
+function nextTry(at: number | null, now: number): string {
+  if (at === null) return nextTryUnknown;
+  return at > now
+    ? `next try at ${formatNextTime(at, now)}`
+    : "it should start again shortly";
+}
+
+const timeOf = (value: string | undefined): number | null => {
+  const at = value === undefined ? Number.NaN : Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+};
+
 /** Where one character stands, whichever of the dossier or a press said so. */
 type Standing =
   | "running"
   | "queued"
+  /** Put off until the hourly Warcraft Logs allowance resets. */
+  | "waiting"
   | "searched"
   | "failed"
   | "skipped"
@@ -36,16 +70,20 @@ export type TierSearchView = Readonly<{
   characters: readonly CharacterView[];
 }>;
 
-const keyOf = (key: CharacterKey) => `${key.region}/${key.realm}/${key.name}`;
-
 function fromDossier(
-  character: DossierTierSearchCharacter
+  character: DossierTierSearchCharacter,
+  now: number
 ): Readonly<{ standing: Standing; status: string }> {
   switch (character.state) {
     case "running":
       return { standing: "running", status: "searching" };
     case "queued":
       return { standing: "queued", status: "queued" };
+    case "waiting":
+      return {
+        standing: "waiting",
+        status: `waiting for the hourly Warcraft Logs allowance; ${nextTry(timeOf(character.waitingUntil), now)}`
+      };
     case "completed":
       return { standing: "searched", status: "searched" };
     case "partial":
@@ -66,7 +104,8 @@ function fromDossier(
 }
 
 function fromAnswer(
-  character: DossierTierSearchOutcome
+  character: DossierTierSearchOutcome,
+  collecting: boolean | undefined
 ): Readonly<{ standing: Standing; status: string }> {
   switch (character.outcome) {
     case "queued":
@@ -84,7 +123,11 @@ function fromAnswer(
     case "busy":
       return {
         standing: "skipped",
-        status: "skipped: another collection is running for it"
+        // The page may since have seen that collection finish.
+        status:
+          collecting === false
+            ? "skipped: another collection was running for it"
+            : "skipped: another collection is running for it"
       };
     case "no_evidence":
       return {
@@ -112,30 +155,36 @@ const noun = (count: number) => (count === 1 ? "character" : "characters");
  */
 export function tierSearchView(
   tierSearch: DossierTierSearch | undefined,
-  answer: DossierTierSearchResponse | null
+  answer: DossierTierSearchResponse | null,
+  collecting: CollectingCharacters = new Map(),
+  now: number = Date.now()
 ): TierSearchView {
   const answered = new Map(
     (answer?.characters ?? []).map((character) => [
-      keyOf(character.key),
+      tierSearchKey(character.key),
       character
     ])
   );
   const rows: { name: string; standing: Standing; status: string }[] = (
     tierSearch?.characters ?? []
   ).map((character) => {
-    const own = fromDossier(character);
-    const pressed = answered.get(keyOf(character.key));
-    answered.delete(keyOf(character.key));
+    const id = tierSearchKey(character.key);
+    const own = fromDossier(character, now);
+    const pressed = answered.get(id);
+    answered.delete(id);
     return {
       name: character.displayName,
       ...(own.standing === "not_searched" && pressed
-        ? fromAnswer(pressed)
+        ? fromAnswer(pressed, collecting.get(id))
         : own)
     };
   });
   // Characters the dossier has not shown yet, in the order the press met them.
   for (const character of answered.values()) {
-    rows.push({ name: character.displayName, ...fromAnswer(character) });
+    rows.push({
+      name: character.displayName,
+      ...fromAnswer(character, collecting.get(tierSearchKey(character.key)))
+    });
   }
 
   const count = (standing: Standing) =>
@@ -152,11 +201,13 @@ export function tierSearchView(
       ? "Searching…"
       : count("queued") > 0
         ? "Search queued"
-        : settled
-          ? "Searched"
-          : searched + count("failed") > 0
-            ? "Search remaining characters"
-            : "Search this tier";
+        : count("waiting") > 0
+          ? "Search waiting"
+          : settled
+            ? "Searched"
+            : searched + count("failed") > 0
+              ? "Search remaining characters"
+              : "Search this tier";
 
   let summary: string | null = null;
   if (total > 0) {
@@ -164,6 +215,7 @@ export function tierSearchView(
       [
         ["running", "running"],
         ["queued", "queued"],
+        ["waiting", "waiting"],
         ["failed", "failed"],
         ["skipped", "skipped"],
         ["unreachable", "with nothing collected yet"],
@@ -182,21 +234,74 @@ export function tierSearchView(
           .filter((value): value is string => Boolean(value))
           .sort()[0]
       : undefined;
+    const waits = (tierSearch?.characters ?? []).filter(
+      (character) => character.state === "waiting"
+    );
+    const nextTryAt = waits.reduce<number | null>((soonest, character) => {
+      const at = timeOf(character.waitingUntil);
+      return at !== null && (soonest === null || at < soonest) ? at : soonest;
+    }, null);
     summary = [
       searched === total && total > 1
         ? `All ${total} ${noun(total)} searched.`
         : `${searched} of ${total} ${noun(total)} searched.`,
       ...(parts.length > 0 ? [`${parts.join(", ")}.`] : []),
+      ...(waits.length > 0
+        ? [
+            `Waiting for the hourly Warcraft Logs allowance: ${nextTry(nextTryAt, now)}.`
+          ]
+        : []),
       ...(again ? [`It can be searched again after ${formatTime(again)}.`] : [])
     ].join(" ");
   }
 
   return {
     label,
-    disabled: label === "Searching…" || label === "Search queued" || settled,
+    disabled:
+      count("running") + count("queued") + count("waiting") > 0 || settled,
     summary,
     characters: rows.map(({ name, status }) => ({ name, status }))
   };
+}
+
+/** Why a press now would be refused, or null when one may be made. */
+function holdNotice(
+  hold: TierSearchHold | null,
+  limit: TierSearchLimit | null,
+  now: number
+): string | null {
+  if (limit && !limit.over && limit.retryAt !== null) {
+    return `Search limit reached. You can search again at ${formatNextTime(limit.retryAt, now)}.`;
+  }
+  if (hold?.kind === "other_tier") {
+    return `${hold.raidName} is being searched. This tier can be searched once that finishes.`;
+  }
+  if (hold?.kind === "all_busy") {
+    return `${hold.count === 1 ? "This character's" : "Every character's"} evidence is being collected. This tier can be searched once that finishes.`;
+  }
+  return null;
+}
+
+/** The time now, read again as each of `deadlines` passes. */
+function useNow(deadlines: readonly (number | null)[]): number {
+  const [now, setNow] = useState(() => Date.now());
+  const next = deadlines.reduce<number | null>(
+    (soonest, at) =>
+      at !== null && at > now && (soonest === null || at < soonest)
+        ? at
+        : soonest,
+    null
+  );
+  useEffect(() => {
+    if (next === null) return;
+    const timeout = setTimeout(
+      () => setNow(Date.now()),
+      // The longest delay a timer honours; an earlier wake only looks again.
+      Math.min(Math.max(0, next - Date.now()), 2_147_483_647)
+    );
+    return () => clearTimeout(timeout);
+  }, [next, now]);
+  return now;
 }
 
 /**
@@ -210,38 +315,79 @@ export function tierSearchView(
  * follows the page's polling. A press's answer adds what the dossier cannot
  * know: why a character was not queued. Each running character's steps are
  * shown beneath its name in the character list.
+ *
+ * While a press would be refused the button is disabled and the reason shown
+ * beside it (#853). `hold` and `limit` come from the page, which clears them
+ * as the work finishes or the limit resets. A reason that applies to every
+ * tier is announced only by the control that was pressed.
  */
 export function DossierTierSearchControl({
   raidName,
   tierSearch,
+  collecting,
+  hold = null,
+  limit = null,
   onSearch
 }: Readonly<{
   raidName: string;
   tierSearch?: DossierTierSearch | undefined;
-  onSearch: () => Promise<DossierTierSearchResponse>;
+  /** Which listed characters are being collected, to date a press's answer. */
+  collecting?: CollectingCharacters | undefined;
+  hold?: TierSearchHold | null | undefined;
+  limit?: TierSearchLimit | null | undefined;
+  /** Null when the caller's limit refused it, which `limit` then describes. */
+  onSearch: () => Promise<DossierTierSearchResponse | null>;
 }>) {
+  const id = useId();
   const [pending, setPending] = useState(false);
   const [answer, setAnswer] = useState<DossierTierSearchResponse | null>(null);
   const [failed, setFailed] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const now = useNow(
+    (tierSearch?.characters ?? []).map((character) =>
+      timeOf(character.waitingUntil)
+    )
+  );
 
-  const view = tierSearchView(tierSearch, answer);
-  const disabled = pending || view.disabled;
+  const view = tierSearchView(tierSearch, answer, collecting, now);
+  const notice = view.disabled ? null : holdNotice(hold, limit, now);
+  const disabled = pending || view.disabled || notice !== null;
+  // What the limit says once it holds nothing back, for whoever met it.
+  const limitNews =
+    !pressed || !limit || notice !== null || view.disabled
+      ? null
+      : limit.over
+        ? "You can search again now."
+        : "Search limit reached. The time it resets is not known. Try again later.";
   const status = failed
     ? "The search could not be queued. Try again later."
-    : view.summary;
+    : [pressed ? notice : null, limitNews, view.summary]
+        .filter((part) => part !== null)
+        .join(" ");
+  const aside = pressed && !failed ? null : notice;
+  const statusId = `${id}-status`;
+  const asideId = `${id}-reason`;
 
   return (
     <div className="dossier-tier-search">
       <button
+        aria-describedby={
+          [aside ? asideId : null, status ? statusId : null]
+            .filter((part) => part !== null)
+            .join(" ") || undefined
+        }
         aria-label={`Search guild logs for ${raidName}`}
         className="dossier-refresh-button"
         disabled={disabled}
         onClick={() => {
           if (disabled) return;
           setPending(true);
+          setPressed(true);
           setFailed(false);
           void onSearch()
-            .then(setAnswer)
+            .then((next) => {
+              if (next) setAnswer(next);
+            })
             .catch(() => setFailed(true))
             .finally(() => setPending(false));
         }}
@@ -250,11 +396,16 @@ export function DossierTierSearchControl({
       >
         {pending ? "Queuing…" : view.label}
       </button>
-      {status ? (
-        <p className="dossier-tier-search-status" role="status">
-          {status}
+      {aside ? (
+        <p className="dossier-tier-search-status" id={asideId}>
+          {aside}
         </p>
       ) : null}
+      {/* Always in place: a live region reads changes, not what it held when
+          it appeared. */}
+      <p className="dossier-tier-search-status" id={statusId} role="status">
+        {status}
+      </p>
       {view.characters.length > 0 ? (
         <ul
           aria-label={`${raidName} search by character`}

@@ -1169,4 +1169,95 @@ describe("durable discovery queue", () => {
       ])
     ).resolves.toEqual([failed, cancelled, archived]);
   });
+
+  it("reads when a run deferred for the hourly allowance may start again (#853)", async () => {
+    // Pins the pg-boss contract the page's wait time rests on: the real
+    // refusal path sets the delay, and `start_after` is where it lands.
+    const repositories = createPostgresRepositories(applicationPool);
+    const run = async (
+      name: string,
+      limitation: string | null,
+      mode: "tier_search" | "full" = "tier_search"
+    ) => {
+      const result = await applicationPool.query<{ id: string }>(
+        `INSERT INTO character_evidence_runs
+           (region, realm_slug, normalized_name, mode, status, origin,
+            limitation_code, tier_search_raid_id)
+         VALUES ('eu', 'silvermoon', $1, $3, 'queued', 'tier_search', $2, $4)
+         RETURNING id`,
+        [name, limitation, mode, mode === "tier_search" ? "raid" : null]
+      );
+      return result.rows[0]!.id;
+    };
+    const queue = createDiscoveryQueue({ connectionString });
+    cleanup.push(() => queue.stop({ graceful: true, timeoutMs: 5_000 }));
+    await queue.start();
+    const deferred = await run("waitdeferred", null);
+    const jobId = await queue.enqueueCharacterEvidence(deferred);
+    await repositories.evidence.markEnqueued(deferred, jobId);
+    const collecting = await run("waitcollecting", null);
+    const jobless = await run("waitjobless", "points_budget_low");
+    const ordinary = await run("waitordinary", "points_budget_low", "full");
+    await repositories.evidence.markEnqueued(
+      ordinary,
+      await queue.enqueueCharacterEvidence(ordinary)
+    );
+    const malformed = await run("waitmalformed", "points_budget_low");
+    await applicationPool.query(
+      "UPDATE character_evidence_runs SET queue_job_id = 'not-a-uuid' WHERE id = $1",
+      [malformed]
+    );
+    const ended = await run("waitended", "points_budget_low");
+    await applicationPool.query(
+      "UPDATE character_evidence_runs SET status = 'failed' WHERE id = $1",
+      [ended]
+    );
+
+    const waits = () =>
+      repositories.evidenceWaits!.allowanceWaits([
+        deferred,
+        collecting,
+        jobless,
+        malformed,
+        ended,
+        ordinary
+      ]);
+    // While the refused attempt still holds the job, it has not been put off.
+    let whileActive: readonly unknown[] | undefined;
+    let before = 0;
+    await queue.workCharacterEvidence(async ({ runId }) => {
+      if (runId !== deferred) return;
+      await repositories.evidence.recordLimitation(
+        deferred,
+        "points_budget_low"
+      );
+      whileActive = await waits();
+      before = Date.now();
+      throw Object.assign(new Error("evidence_points_budget_low"), {
+        retryable: true,
+        retryAfterMs: 1_200_000
+      });
+    });
+    await eventually(async () => (await waits()).length > 0);
+
+    expect(whileActive).toEqual([]);
+    const found = await waits();
+    // Only the search a retry is queued for: one malformed job id costs the
+    // others nothing.
+    expect(found.map((wait) => wait.runId)).toEqual([deferred]);
+    const delay = found[0]!.retryAt!.getTime() - before;
+    expect(delay).toBeGreaterThan(1_190_000);
+    expect(delay).toBeLessThan(1_230_000);
+
+    // Claimed again: searching from that moment, though the run still carries
+    // the refusal until its handler clears it.
+    await applicationPool.query(
+      "UPDATE pgboss.job SET state = 'active' WHERE name = $1 AND id = $2::uuid",
+      [characterEvidenceQueueName, jobId]
+    );
+    await expect(waits()).resolves.toEqual([]);
+    await expect(
+      repositories.evidenceWaits!.allowanceWaits([])
+    ).resolves.toEqual([]);
+  });
 });

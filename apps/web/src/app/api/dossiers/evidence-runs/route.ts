@@ -46,7 +46,10 @@ export async function GET(request: Request): Promise<Response> {
     );
     if (denied) return denied;
     return jsonNoStore(evidenceRunProgressResponseSchema, {
-      runs: await dossiers.readEvidenceRunProgress(ids, scope)
+      runs: await dossiers.readEvidenceRunProgress(ids, scope, {
+        // Asked for only by a page with a tier search in flight (#853).
+        tierSearch: new URL(request.url).searchParams.get("search") === "1"
+      })
     });
   });
 }

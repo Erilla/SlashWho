@@ -192,4 +192,91 @@ describe("patchEvidenceProgress", () => {
     before.characters[0]!.excluded = true;
     expect(patchEvidenceProgress(before, [run(key)])).toBe(before);
   });
+
+  describe("a tier search in flight (#853)", () => {
+    const runId = "10000000-0000-4000-8000-000000000853";
+    const until = "2026-12-23T14:30:00.000Z";
+    const searching = (): ApplicantDossier => ({
+      ...dossier(),
+      raids: [
+        {
+          raidId: "raid",
+          raidName: "Raid",
+          imageUrl: null,
+          cuttingEdge: null,
+          bosses: [],
+          tierSearch: {
+            state: "running",
+            searchedAt: "2026-12-23T14:00:00.000Z",
+            searchableAgainAt: "2026-12-24T14:00:00.000Z",
+            // Past the display cap, so no listed row says what it is doing.
+            characters: [
+              { key: alias, displayName: "Alias", state: "running", runId }
+            ]
+          }
+        }
+      ]
+    });
+    const progress = (
+      state: "running" | "queued" | "settled",
+      waitingUntil?: string | null
+    ) => ({
+      ...run(alias, state),
+      id: runId,
+      ...(waitingUntil === undefined ? {} : { waitingUntil })
+    });
+    const search = (value: ApplicantDossier) => value.raids[0]!.tierSearch!;
+
+    it("shows it start waiting, learn its time, and start again", () => {
+      // Break caught: the page re-reads in full only when a run ends, so a
+      // search put off for an hour read as "Searching" until then.
+      const waiting = patchEvidenceProgress(searching(), [
+        progress("queued", null)
+      ]);
+      expect(search(waiting).state).toBe("queued");
+      expect(search(waiting).characters[0]).toMatchObject({ state: "waiting" });
+      expect(search(waiting).characters[0]).not.toHaveProperty("waitingUntil");
+      expect(applicantDossierSchema.safeParse(waiting).success).toBe(true);
+
+      const timed = patchEvidenceProgress(waiting, [progress("queued", until)]);
+      expect(search(timed).characters[0]).toMatchObject({
+        state: "waiting",
+        waitingUntil: until
+      });
+      expect(patchEvidenceProgress(timed, [progress("queued", until)])).toBe(
+        timed
+      );
+
+      const again = patchEvidenceProgress(timed, [progress("running")]);
+      expect(search(again)).toEqual(search(searching()));
+
+      // The delay is capped below the hour, so one search can wait twice.
+      const later = "2026-12-23T15:00:00.000Z";
+      const twice = patchEvidenceProgress(again, [progress("queued", later)]);
+      expect(search(twice).characters[0]).toMatchObject({
+        state: "waiting",
+        waitingUntil: later
+      });
+    });
+
+    it("calls a search claimed again running while it still carries the refusal", () => {
+      const waiting = patchEvidenceProgress(searching(), [
+        progress("queued", until)
+      ]);
+      const claimed = patchEvidenceProgress(waiting, [
+        { ...progress("queued"), evidenceState: "scanning" as const }
+      ]);
+      expect(search(claimed)).toEqual(search(searching()));
+    });
+
+    it("leaves how a search ended to a full read, and other searches alone", () => {
+      const before = searching();
+      expect(patchEvidenceProgress(before, [progress("settled")])).toBe(before);
+      expect(
+        patchEvidenceProgress(before, [
+          { ...progress("queued", until), id: run(key).id, key: otherAlias }
+        ])
+      ).toBe(before);
+    });
+  });
 });

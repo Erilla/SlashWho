@@ -281,6 +281,22 @@ console.table(counts);'
 
 It reads the current deployment only, and at most 5,000 lines.
 
+A tier search refused for the points reserve is not a refused request: it waits
+and is tried again (#853). To list the evidence runs waiting for the hourly
+Warcraft Logs allowance, and until when, run this read-only query:
+
+```sql
+SELECT runs.id, runs.mode, runs.status, runs.attempt,
+       job.state AS job_state, job.start_after,
+       job.start_after > now() AS still_waiting
+  FROM character_evidence_runs runs
+  LEFT JOIN pgboss.job job
+    ON job.name = 'collect-character-evidence'
+   AND job.id::text = runs.queue_job_id
+ WHERE runs.status IN ('queued', 'running', 'retrying')
+   AND runs.limitation_code = 'points_budget_low';
+```
+
 ## Backups
 
 **Production currently has no backups, and this is a known, accepted gap.**
