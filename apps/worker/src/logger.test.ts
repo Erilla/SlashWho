@@ -478,6 +478,7 @@ describe("worker logger", () => {
         runId: "run-1",
         correlationId: "c1",
         queueWaitMs: 1,
+        slotWaitMs: 1,
         attempt: 1,
         outcome: "complete",
         limitationCode: null,

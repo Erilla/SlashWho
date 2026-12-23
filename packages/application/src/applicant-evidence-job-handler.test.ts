@@ -2868,7 +2868,12 @@ describe("applicant evidence job handler", () => {
           correlationId: "c1",
           enqueuedAt: new Date(Date.now() - 2_000).toISOString()
         },
-        { attempt: 1, maxAttempts: 3, signal: new AbortController().signal }
+        {
+          attempt: 1,
+          maxAttempts: 3,
+          slotWaitMs: 0,
+          signal: new AbortController().signal
+        }
       );
 
       expect(records).toHaveLength(1);
@@ -2877,6 +2882,8 @@ describe("applicant evidence job handler", () => {
         runId: "run-1",
         correlationId: "c1",
         outcome: "complete",
+        // A measured wait of nothing, kept apart from the total (#889).
+        slotWaitMs: 0,
         warcraftLogsCalls: 1
       });
       expect(records[0]!.queueWaitMs).toBeGreaterThanOrEqual(1_900);
@@ -3535,6 +3542,8 @@ describe("applicant evidence job handler", () => {
               durationMs: expect.any(Number),
               // Enqueued without a timestamp, so the wait was not measured.
               queueWaitMs: null,
+              // No queue measured this attempt, so not a wait of nothing.
+              slotWaitMs: null,
               warcraftLogsMs: expect.any(Number),
               // No historic alias, so that bucket was never timed.
               warcraftLogsHistoricAliasMs: null,
@@ -3578,18 +3587,25 @@ describe("applicant evidence job handler", () => {
             runId: "run-cost-timed",
             enqueuedAt: new Date(Date.now() - 3_000).toISOString()
           },
-          { attempt: 1, maxAttempts: 3, signal: new AbortController().signal }
+          {
+            attempt: 2,
+            maxAttempts: 3,
+            slotWaitMs: 120,
+            signal: new AbortController().signal
+          }
         );
 
         const log = records.find((record) => record.event === "evidence_job")!;
         expect(costs[0]?.timings).toEqual({
           durationMs: log.durationMs,
           queueWaitMs: log.queueWaitMs,
+          slotWaitMs: 120,
           warcraftLogsMs: log.warcraftLogsMs,
           warcraftLogsHistoricAliasMs: null,
           dbMs: log.dbMs,
           dbMaxCallName: log.dbMaxCallName
         });
+        expect(log.slotWaitMs).toBe(120);
         expect(costs[0]?.timings?.queueWaitMs).toBeGreaterThanOrEqual(2_900);
         expect(costs[0]?.timings?.warcraftLogsMs).toBeGreaterThanOrEqual(700);
         expect(costs[0]?.timings?.durationMs).toBeGreaterThan(

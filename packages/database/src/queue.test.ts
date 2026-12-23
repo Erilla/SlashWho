@@ -214,6 +214,72 @@ describe("character evidence queue", () => {
     expect(delivered).toEqual([{ runId, attempt: 1 }]);
   });
 
+  it.each([
+    {
+      attempt: "first attempt",
+      startAfter: new Date("2026-12-23T12:00:00.000Z"),
+      startedOn: new Date("2026-12-23T12:00:04.250Z"),
+      expected: 4_250
+    },
+    {
+      attempt: "wait of nothing",
+      startAfter: new Date("2026-12-23T12:00:00.000Z"),
+      startedOn: new Date("2026-12-23T12:00:00.000Z"),
+      expected: 0
+    },
+    {
+      attempt: "missing available time",
+      startAfter: undefined,
+      startedOn: new Date("2026-12-23T12:00:00.000Z"),
+      expected: null
+    },
+    {
+      attempt: "missing start time",
+      startAfter: new Date("2026-12-23T12:00:00.000Z"),
+      startedOn: null,
+      expected: null
+    },
+    {
+      attempt: "invalid time",
+      startAfter: new Date("not-a-date"),
+      startedOn: new Date("2026-12-23T12:00:00.000Z"),
+      expected: null
+    },
+    {
+      attempt: "start before the job was available",
+      startAfter: new Date("2026-12-23T12:00:01.000Z"),
+      startedOn: new Date("2026-12-23T12:00:00.000Z"),
+      expected: null
+    }
+  ])(
+    "reports an evidence attempt's slot wait: $attempt",
+    async ({ startAfter, startedOn, expected }) => {
+      // Break caught: a wait that could not be measured reported as zero
+      // would read as an idle worker (#889).
+      const queue = createDiscoveryQueue({
+        connectionString: "postgres://worker:secret@database/slashwho"
+      });
+      const waits: unknown[] = [];
+      await queue.start();
+      await queue.workCharacterEvidence(async (_payload, context) => {
+        waits.push(context.slotWaitMs);
+      });
+
+      await queueFakes.workers.at(-1)!.handler([
+        {
+          data: { runId: "00000000-0000-4000-8000-000000000001" },
+          retryCount: 0,
+          retryLimit: 4,
+          startAfter,
+          startedOn,
+          signal: new AbortController().signal
+        } as never
+      ]);
+
+      expect(waits).toEqual([expected]);
+    }
+  );
+
   it("collects evidence one run at a time", async () => {
     // Break caught: #291. Three runs started within a second of each other on
     // 2026-09-18, each sampled a near-full allowance before any of them had
