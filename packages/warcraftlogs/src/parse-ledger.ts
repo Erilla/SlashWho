@@ -36,6 +36,25 @@ export function toParseLimitation(
   }
 }
 
+/**
+ * Keeps the first limitation raised for each code, except that one a later
+ * run can clear replaces one it cannot. Both can share `parse_unavailable`: a
+ * report that is gone, and an outage that left other reports unread. Keeping
+ * the first alone would let the gone report cost the others their retry.
+ */
+function keep(
+  kept: Map<WarcraftLogsLimitationCode, WarcraftLogsLimitation>,
+  limitation: WarcraftLogsLimitation
+): void {
+  const existing = kept.get(limitation.code);
+  if (
+    !existing ||
+    (existing.retryable === false && limitation.retryable !== false)
+  ) {
+    kept.set(limitation.code, limitation);
+  }
+}
+
 export type ParseLedgerOutcome = Readonly<{
   /** The zone-rankings limitation when no report-group one was raised. */
   parseLimitation?: WarcraftLogsLimitation;
@@ -88,8 +107,8 @@ export function createParseLedger(
 ): ParseLedger {
   let parseLimitation: WarcraftLogsLimitation | undefined;
   let tierParseLimitation: WarcraftLogsLimitation | undefined;
-  // Every distinct parse limitation raised, first occurrence wins, insertion
-  // ordered. One run can hit several and the run record holds one code, so
+  // Every distinct parse limitation raised, first occurrence wins (but see
+  // `keep`), insertion ordered. One run can hit several and the run record holds one code, so
   // until #349 the rest were lost to whichever assignment ran last -- which
   // is how an attribution failure hid behind `parse_request_cap` for weeks.
   // The gateway ranks none of them: choosing which drives `retry_after_at`
@@ -120,9 +139,12 @@ export function createParseLedger(
     note,
     raise(limitation, query, options) {
       note(query, limitation.code);
-      if (!seen.has(limitation.code)) seen.set(limitation.code, limitation);
+      keep(seen, limitation);
       if (!options?.preferExisting || parseLimitation === undefined) {
-        parseLimitation = limitation;
+        parseLimitation =
+          limitation.retryable === false
+            ? seen.get(limitation.code)
+            : limitation;
       }
     },
     raiseTier(limitation) {
@@ -145,9 +167,7 @@ export function createParseLedger(
       // belongs in the record of what happened rather than only in what got
       // reported.
       const all = new Map(seen);
-      if (tierParseLimitation && !all.has(tierParseLimitation.code)) {
-        all.set(tierParseLimitation.code, tierParseLimitation);
-      }
+      if (tierParseLimitation) keep(all, tierParseLimitation);
       return {
         ...(reported ? { parseLimitation: reported } : {}),
         parseLimitations: [...all.values()],

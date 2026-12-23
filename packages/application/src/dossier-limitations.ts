@@ -158,7 +158,8 @@ export function limitationAffects(
 
 /**
  * Whether collection clears a shortfall on its own. For Warcraft Logs this is
- * `retryDelayMsFor`'s classification, which a test holds it to; the rest are
+ * `retryDelayMsFor`'s classification, which a test holds it to, and a caller
+ * that knows a run scheduled no retry says so itself; the rest are
  * decided by what would have to change: an upstream profile, a code fix, or a
  * reviewed content window, none of which waiting brings about.
  */
@@ -232,9 +233,23 @@ export function blizzardLimitationCode(
   return "unavailable";
 }
 
+function withRetryOf(
+  item: DossierLimitation,
+  { recovery, retryAt }: DossierLimitation
+): DossierLimitation {
+  const merged = { ...item };
+  delete merged.recovery;
+  delete merged.retryAt;
+  return {
+    ...merged,
+    ...(recovery === undefined ? {} : { recovery }),
+    ...(retryAt === undefined ? {} : { retryAt })
+  };
+}
+
 /**
  * One limitation per source and code across a subject's names, the first
- * keeping its time and retry. The encounters each name affected are all kept,
+ * keeping its time, and its retry unless only a later one has any. The encounters each name affected are all kept,
  * or the alias's raids would vanish from the detail.
  */
 export function mergeLimitations(
@@ -243,11 +258,18 @@ export function mergeLimitations(
   const merged = new Map<string, DossierLimitation>();
   for (const item of limitations) {
     const key = `${item.source}\0${contractLimitationCode(item.code) ?? item.code}`;
-    const existing = merged.get(key);
-    if (!existing) {
+    const first = merged.get(key);
+    if (!first) {
       merged.set(key, item);
       continue;
     }
+    // A name that will be retried speaks for the entry over one that will
+    // not, or the retry it has scheduled would go unsaid (#850).
+    const existing =
+      first.recovery === "none" && item.recovery !== "none"
+        ? withRetryOf(first, item)
+        : first;
+    merged.set(key, existing);
     const encounters = new Map(
       (existing.encounters ?? []).map((entry) => [
         `${entry.raidName}\0${entry.bossName ?? ""}`,

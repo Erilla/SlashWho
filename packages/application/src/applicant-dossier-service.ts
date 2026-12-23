@@ -761,16 +761,22 @@ function completedLimitations(
       lastRun.parseLimitationCode,
       ...(lastRun.parseLimitationCodesSeen ?? [])
     ])) {
-      limitations.push(
-        limitation(
+      limitations.push({
+        ...limitation(
           "warcraft_logs",
           attributed,
           code,
           lastRun.completedAt ?? new Date(),
           lastRun.retryAfterAt,
           missingParses
-        )
-      );
+        ),
+        // The code usually retries, but a report that is gone, or one no zone
+        // ranks, schedules nothing (#850). Without a retry there is none to
+        // promise.
+        ...(code === "parse_unavailable" && lastRun.retryAfterAt === null
+          ? { recovery: "none" as const }
+          : {})
+      });
     }
   }
   return limitations;

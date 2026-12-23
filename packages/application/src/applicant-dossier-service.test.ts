@@ -3035,6 +3035,30 @@ describe("applicant dossier service", () => {
     expect(parses.map((item) => item.recovery)).toEqual(["automatic", "none"]);
   });
 
+  it.each([
+    ["scheduled one", new Date("2099-01-01T00:00:00.000Z"), "automatic"],
+    ["scheduled none", undefined, "none"]
+  ] as const)(
+    "promises a parse retry only when the run %s (#850)",
+    async (_name, retryAfterAt, recovery) => {
+      // Break caught: a report that is gone reads as `parse_unavailable`, whose
+      // code alone says "retries automatically" though nothing will retry it.
+      const { dossiers } = fixture({
+        evidenceStatus: "partial",
+        evidenceLimitationCode: null,
+        evidenceParseLimitationCode: "parse_unavailable",
+        ...(retryAfterAt ? { evidenceRetryAfterAt: retryAfterAt } : {})
+      });
+      const result = await dossiers.read(root);
+      if (result.kind !== "ready") throw new Error("Expected dossier");
+      expect(
+        result.dossier.limitations.find(
+          (item) => item.code === "parse_unavailable"
+        )?.recovery
+      ).toBe(recovery);
+    }
+  );
+
   it("classifies Warcraft Logs recovery exactly as the retry policy does", () => {
     // The dossier promising "retries automatically" for a code the run never
     // reschedules, or the reverse, is the failure. `points_budget_low` and

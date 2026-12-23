@@ -377,6 +377,83 @@ The follow-up is part of reading the page. It is counted apart, in
 as it did. A page with no Mythic encounter sends none. Rows recorded before
 #712 read zero there, because their pages carried actors themselves.
 
+### Fight parses overlap
+
+Since #850 a run has up to four `ReportFightParses` requests in flight, where
+it used to wait for each one. It is still one report a request, so the points
+are the same. Putting several reports in one request would cost no more by the
+table above, though that was measured without `rankings`. It was not chosen
+because the client fails a whole document on any GraphQL error, so one private
+report would throw away the answers paid for beside it.
+
+- **Caps are unchanged.** `EVIDENCE_PARSE_REQUEST_CAP` counts each request
+  before it is sent, zone rankings included, and still keeps one back for
+  `RankingCharacterIdentities`.
+- **One report's failure is its own.** A private or missing report, one in a
+  zone Warcraft Logs ranks nobody in, or one the decoder cannot read leaves
+  only its own fights unread. A missing report or an unranked zone reads as
+  `parse_unavailable` but schedules no retry, because asking again would meet
+  the same answer; anything retryable in the same run still does.
+- **Any other failure stops new requests.** A throttle, a timeout, an outage, a
+  refused token, or an HTTP 403 or 404 from the API itself does this. The requests already sent are waited for and their
+  answers kept, so such a run can send up to three more than it used to, and a
+  few more when the failure is slow to show. A timeout also skips the identity
+  request, so what was read is not applied and is asked for again.
+
+`fight_parses_requests` still counts one a report and compares with older rows.
+`fightParsesMs` in the `evidence_job` log line does not: it adds up requests
+that now overlap, so it can exceed the time the phase took. Use the phase's
+wall time instead. The phase opens when its first answer arrives and closes
+when the identity answer does, before and after #850 alike.
+
+```sql
+-- Set the timestamp to when #850 was deployed.
+WITH runs AS (
+  SELECT run.completed_at >= timestamptz '2026-12-24 00:00+00' AS after_850,
+         cost.fight_parses_requests AS requests,
+         cost.points_spent,
+         extract(epoch FROM phase.completed_at - phase.started_at) AS wall_s,
+         'parse_rate_limited' = ANY (
+           coalesce(run.parse_limitation_codes_seen, '{}')
+         ) AS throttled
+  FROM character_evidence_runs run
+  JOIN character_evidence_run_costs cost ON cost.run_id = run.id
+  JOIN character_evidence_run_phases phase
+    ON phase.run_id = run.id
+   AND phase.phase_id = 'warcraft_logs_fight_parses'
+  WHERE run.completed_at >= now() - interval '14 days'
+    AND run.status IN ('complete', 'partial')
+    AND phase.completed_at IS NOT NULL
+    -- A retried run's phase spans every attempt.
+    AND NOT EXISTS (
+      SELECT 1 FROM character_evidence_run_costs other
+      WHERE other.run_id = run.id AND other.attempt <> cost.attempt
+    )
+)
+SELECT after_850,
+       CASE WHEN requests >= 12 THEN '12+' ELSE '1-11' END AS size,
+       count(*) AS runs,
+       round(avg(requests)::numeric, 1) AS mean_requests,
+       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY wall_s)::numeric, 1)
+         AS wall_p50_s,
+       round(percentile_cont(0.95) WITHIN GROUP (ORDER BY wall_s)::numeric, 1)
+         AS wall_p95_s,
+       round((sum(wall_s) / sum(requests))::numeric, 2) AS wall_s_a_request,
+       count(points_spent) AS points_measured,
+       round(avg(points_spent)::numeric, 1) AS mean_points,
+       round(100.0 * count(*) FILTER (WHERE throttled) / count(*), 1)
+         AS throttled_pct
+FROM runs
+WHERE requests > 0
+GROUP BY after_850, size
+ORDER BY size, after_850;
+```
+
+Read the `12+` rows for the speed-up; a run of a few reports is over in one
+round. A higher `throttled_pct` would mean four at once is too many. Scan depth
+moves `mean_points` more than parses do, so compare it only between similar
+samples.
+
 ### The opening read
 
 A run's opening allowance and its `ResolveCharacter` travel in one document
