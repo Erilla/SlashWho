@@ -1827,7 +1827,7 @@ describe("applicant dossier service", () => {
   it.each([
     { kind: "not_found", code: "character_not_found" },
     { kind: "not_found", code: "suppressed_character" },
-    { kind: "rate_limited", retryAfterSeconds: 5 },
+    { kind: "rate_limited", limiter: "public_read", retryAfterSeconds: 5 },
     { kind: "failed", code: "upstream_unavailable" }
   ] as const)(
     "does not record a search that opened no dossier ($kind)",
@@ -4020,6 +4020,7 @@ describe("manually connected characters", () => {
     const { dossiers, repositories, search } = fixture();
     (search.create as ReturnType<typeof vi.fn>).mockResolvedValue({
       kind: "rate_limited",
+      limiter: "public_read",
       retryAfterSeconds: 30
     });
 
@@ -5839,6 +5840,56 @@ describe("swallowed read-path failures (#861)", () => {
       errorCode: null
     });
     expectNoLeak(logger);
+  });
+
+  it("marks a failed Raider.IO character check on the request's record, by cause (#859)", async () => {
+    // Break caught: a timed-out check and an ordinary not-ready read wrote
+    // the same http_request record.
+    const upstream = (failure: object) =>
+      Object.assign(new Error("raiderio_failed"), failure);
+    for (const [error, cause] of [
+      [upstream({ kind: "transient", failureCode: "timeout" }), "timeout"],
+      [new DOMException("timed out", "TimeoutError"), "timeout"],
+      [upstream({ kind: "transient", status: 503 }), "transient"],
+      [upstream({ kind: "not_found" }), "not_found"],
+      [upstream({ kind: "forbidden" }), "forbidden"],
+      [upstream({ kind: "schema_drift" }), "schema_drift"],
+      [new Error("https://raider.io/?name=Fakename"), "unexpected"]
+    ] as const) {
+      const { dossiers, raiderio } = fixture({
+        storedEvidence: false,
+        activeDiscoveryRun: true
+      });
+      vi.mocked(raiderio.getCharacter).mockRejectedValue(error);
+      const scope = createMeasurementScope();
+
+      await expect(
+        dossiers.readInitial(root, undefined, undefined, scope)
+      ).resolves.toEqual({ kind: "not_ready" });
+      expect(scope.totals()).toHaveProperty("raiderIoCharacterFailure", cause);
+    }
+  });
+
+  it("marks no failure on an ordinary not-ready read (#859)", async () => {
+    const scope = createMeasurementScope();
+    const waiting = fixture({ storedEvidence: false });
+    await expect(
+      waiting.dossiers.readInitial(root, undefined, undefined, scope)
+    ).resolves.toEqual({ kind: "not_ready" });
+
+    const tournament = fixture({
+      storedEvidence: false,
+      activeDiscoveryRun: true
+    });
+    const profile = await tournament.raiderio.getCharacter(root);
+    vi.mocked(tournament.raiderio.getCharacter).mockResolvedValue({
+      ...profile,
+      isTournamentProfile: true
+    });
+    await expect(
+      tournament.dossiers.readInitial(root, undefined, undefined, scope)
+    ).resolves.toEqual({ kind: "not_ready" });
+    expect(scope.totals()).not.toHaveProperty("raiderIoCharacterFailure");
   });
 
   it("logs a deferred historic-alias dispatch at warn with its cause", async () => {

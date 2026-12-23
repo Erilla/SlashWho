@@ -120,6 +120,11 @@ const expectedPerformanceFields = [
   "responseBytes",
   "readKind",
   "readTrigger",
+  // Why a request was refused (#859).
+  "code",
+  "limiter",
+  "tierSearchState",
+  "raiderIoCharacterFailure",
   // Process usage over the request (#878); the rest are in baseFields.
   "eventLoopActiveMs",
   "overlappingRequests",
@@ -302,6 +307,10 @@ it("keeps every allowlisted performance field, with its exact value, through ser
     "wclLookupOutcome",
     "readKind",
     "readTrigger",
+    "code",
+    "limiter",
+    "tierSearchState",
+    "raiderIoCharacterFailure",
     "pageType"
   ]);
   const record: Record<string, unknown> = {
@@ -466,7 +475,7 @@ it("allowlists every measurement field a web request can emit", () => {
     (relative) => fileURLToPath(new URL(relative, import.meta.url))
   );
   const call =
-    /scope\??\.(time|observe|observeMax|increment|mark)\(\s*"([A-Za-z]+)"/g;
+    /scope\??\.(time|observe|observeMax|increment|mark|label)\(\s*"([A-Za-z]+)"/g;
   const emitted = new Set<string>();
   for (const file of roots.flatMap(measurementSources)) {
     for (const [, method, name] of readFileSync(file, "utf8").matchAll(call)) {

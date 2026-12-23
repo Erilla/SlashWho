@@ -210,7 +210,11 @@ describe("bot dossier create", () => {
         if (key.name === alt.name)
           return { kind: "not_found", code: "suppressed_character" };
         if (key.name === third.name)
-          return { kind: "rate_limited", retryAfterSeconds: 17 };
+          return {
+            kind: "rate_limited",
+            limiter: "search_reservation",
+            retryAfterSeconds: 17
+          };
         return job(root);
       }
     });
@@ -354,6 +358,7 @@ describe("bot dossier refresh", () => {
     const { service, charge } = fixture();
     charge.mockResolvedValueOnce({
       allowed: false,
+      limiter: "search_reservation",
       retryAfterSeconds: 5
     });
     await expect(service.refresh(root, { headers })).resolves.toEqual({
@@ -406,13 +411,21 @@ describe("bot dossier add-character", () => {
 
   it("does not write a new link when the search is rate limited", async () => {
     const { service, add } = fixture({
-      results: () => ({ kind: "rate_limited", retryAfterSeconds: 9 })
+      results: () => ({
+        kind: "rate_limited",
+        limiter: "search_reservation",
+        retryAfterSeconds: 9
+      })
     });
     const result = await service.addCharacter(root, {
       characterUrl: "https://raider.io/characters/eu/silvermoon/alt",
       headers
     });
-    expect(result).toEqual({ kind: "rate_limited", retryAfterSeconds: 9 });
+    expect(result).toEqual({
+      kind: "rate_limited",
+      limiter: "search_reservation",
+      retryAfterSeconds: 9
+    });
     expect(add).not.toHaveBeenCalled();
   });
 });

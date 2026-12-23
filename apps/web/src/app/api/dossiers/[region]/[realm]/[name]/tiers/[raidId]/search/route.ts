@@ -75,6 +75,7 @@ export async function POST(
     // Another press took the last slot between the check and this one's run.
     if (result.kind === "rate_limited") {
       return apiError("rate_limited", {
+        limiter: "tier_search",
         retryAfterSeconds: result.retryAfterSeconds
       });
     }
@@ -83,6 +84,15 @@ export async function POST(
     // show for it: every character busy, or with nothing to add to. One whose
     // only attempts failed says so, with each character's outcome.
     const { reserved, body } = dossierTierSearchResponse(result.characters);
+    // These refusals carry a state, not a public error code, so the record
+    // names it (#859).
+    if (
+      body.state === "busy" ||
+      body.state === "no_evidence" ||
+      body.state === "failed"
+    ) {
+      scope.label("tierSearchState", body.state);
+    }
     return respond(
       body,
       reserved

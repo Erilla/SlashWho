@@ -24,6 +24,11 @@ import type { ApplicationConfig } from "./config";
 import type { MeasurementScope } from "./measurement";
 import type { CreateSearchResult, SearchService } from "./search-service";
 
+type SearchLimiter = Extract<
+  CreateSearchResult,
+  { kind: "rate_limited" }
+>["limiter"];
+
 export type CreateBotDossierResult =
   | {
       kind: "created";
@@ -35,6 +40,7 @@ export type CreateBotDossierResult =
   | { kind: "suppressed"; code: "suppressed_character" }
   | {
       kind: "rate_limited";
+      limiter: SearchLimiter;
       retryAfterSeconds: number;
       root: CharacterKey;
       outcomes: BotCreateDossierOutcome[];
@@ -46,7 +52,11 @@ export type AddBotDossierCharacterResult =
   | { kind: "invalid"; code: "invalid_character_url" }
   | { kind: "not_found"; code: "character_not_found" }
   | { kind: "suppressed"; code: "suppressed_character" }
-  | { kind: "rate_limited"; retryAfterSeconds: number }
+  | {
+      kind: "rate_limited";
+      limiter: SearchLimiter;
+      retryAfterSeconds: number;
+    }
   | { kind: "rejected"; code: "connection_rejected" }
   | { kind: "failed"; code: "search_failed" | "upstream_unavailable" };
 
@@ -228,13 +238,11 @@ export function createBotDossierService(options: {
         scope
       );
       const rootOutcome = outcomeOf(root, rootResult);
-      if (rootOutcome.outcome === "rate_limited") {
+      if (rootResult.kind === "rate_limited") {
         return {
           kind: "rate_limited",
-          retryAfterSeconds:
-            rootResult.kind === "rate_limited"
-              ? rootResult.retryAfterSeconds
-              : 1,
+          limiter: rootResult.limiter,
+          retryAfterSeconds: rootResult.retryAfterSeconds,
           root,
           outcomes: [rootOutcome]
         };
@@ -394,6 +402,7 @@ export function createBotDossierService(options: {
         case "rate_limited":
           return {
             kind: "rate_limited",
+            limiter: result.limiter,
             retryAfterSeconds: result.retryAfterSeconds
           };
         case "not_found":

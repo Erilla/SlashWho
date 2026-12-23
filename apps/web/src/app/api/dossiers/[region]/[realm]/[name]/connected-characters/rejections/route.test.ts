@@ -89,7 +89,11 @@ describe.each([
   });
 
   it("acts on nothing when the allowance refuses", async () => {
-    admission = { allowed: false, retryAfterSeconds: 19 };
+    admission = {
+      allowed: false,
+      limiter: "connection_mutation",
+      retryAfterSeconds: 19
+    };
     const response = await handler(
       request(method, { characterUrl }),
       characterContext

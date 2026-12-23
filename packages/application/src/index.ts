@@ -217,6 +217,7 @@ export {
   recoverPendingSearches
 } from "./search-service";
 export type {
+  CallerLimiter,
   CreateSearchCommand,
   CreateSearchResult,
   PublicReadAuthorizationResult,
