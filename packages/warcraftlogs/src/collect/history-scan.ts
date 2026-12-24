@@ -119,7 +119,7 @@ function requestEarly(run: CollectionRun, page: number): EarlyListing {
       return outcome.result;
     },
     async discard() {
-      cancel.abort(new Error("history_listing_unused"));
+      cancel.abort();
       const outcome = await settled;
       // Answered with no event is a request that was never sent.
       if (outcome.kind === "answered" && !event) return;
