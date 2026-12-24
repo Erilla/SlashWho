@@ -140,6 +140,8 @@ export type {
   ProviderPresence,
   PublishedRaiderIoLoggedEncounter,
   RaiderIoFirstKillsPublication,
+  EvidenceLimitationQuery,
+  EvidenceRaiderIoLimitationCode,
   RaiderIoLoggedEncounterAnswers,
   RaiderIoLoggedEncounterInput,
   RaiderIoLoggedEncounterMemberInput,

@@ -42,6 +42,8 @@ describe("PostgreSQL repositories: evidence run origin", () => {
       credentials: "own",
       limitationCode: null,
       parseLimitationCode: null,
+      raiderIoLimitationCode: null,
+      limitationQuery: null,
       pointsSpent: 10,
       pointsLimitPerHour: 18_000,
       pointsRemainingBefore: 17_000,
