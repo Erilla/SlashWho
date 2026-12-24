@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "playwright/test";
 
+import { seedCharacterEvidence, seedSnapshot } from "./support/seed";
+
 test("centers a compact desktop timeline on a tall viewport", async ({
   page
 }) => {
@@ -493,6 +495,60 @@ for (const [device, viewport] of [
     await expect(links.nth(last)).toHaveAttribute("aria-current", "location");
   });
 }
+
+/** Seeds a live dossier and returns its page's path. */
+async function seedLiveDossier(name: string) {
+  const key = { region: "eu", realm: "silvermoon", name } as const;
+  await seedSnapshot({
+    key,
+    displayName: name,
+    refreshedAt: new Date(),
+    characters: [{ key, displayName: name, className: "Mage", level: 80 }]
+  });
+  await seedCharacterEvidence(key);
+  return `/dossiers/eu/silvermoon/${name}`;
+}
+
+test("opens a live dossier at the section its address names", async ({
+  page
+}) => {
+  const path = await seedLiveDossier("fragmented");
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto(path);
+  const links = page
+    .getByRole("navigation", { name: "Dossier sections" })
+    .getByRole("link", { name: /^Raid:/ });
+  await expect(links.first()).toBeVisible({ timeout: 15_000 });
+  const link = links.nth(Math.floor((await links.count()) / 2));
+  const id = (await link.getAttribute("href"))!.slice(1);
+
+  await page.goto("about:blank");
+  for (const open of [() => page.goto(`${path}#${id}`), () => page.reload()]) {
+    await open();
+    await expect(link).toHaveAttribute("aria-current", "location", {
+      timeout: 15_000
+    });
+    await expect.poll(() => gapBelowHeader(page, id)).toBeLessThan(14);
+    expect(await gapBelowHeader(page, id)).toBeGreaterThan(10);
+  }
+
+  // A visitor who starts using the page before the dossier arrives keeps it.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**/api${path}`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto("about:blank");
+  await page.goto(`${path}#${id}`);
+  await expect(page.locator(".dossier-loading-spinner")).toBeVisible();
+  await page.keyboard.press("Tab");
+  release();
+  await expect(link).toBeVisible({ timeout: 15_000 });
+  // As long as a jump is held for, so a late one would show.
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
 
 test("finds, prints and scrolls past raids that have not been drawn", async ({
   page

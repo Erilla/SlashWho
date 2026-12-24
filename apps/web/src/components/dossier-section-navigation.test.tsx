@@ -6,7 +6,10 @@ import userEvent from "@testing-library/user-event";
 import type { ApplicantDossier } from "@slashwho/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { DossierSectionNavigation } from "./dossier-section-navigation";
+import {
+  DossierSectionNavigation,
+  usePageUntouched
+} from "./dossier-section-navigation";
 
 type Raid = ApplicantDossier["raids"][number];
 type Boss = Raid["bosses"][number];
@@ -60,6 +63,8 @@ function raid(id: string, bosses: Boss[]): Raid {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
 });
 
 it("shows the strongest raid evidence and describes the colour without changing navigation names", () => {
@@ -222,4 +227,121 @@ it("holds a jump in place while raids take their real heights, until the visitor
   expect(scrollY).toBe(4_288);
 
   target.remove();
+});
+
+/** A dossier page whose sections arrive after the page itself has rendered. */
+function LatePage({
+  raids,
+  hasLimitations = false
+}: Readonly<{ raids: Raid[] | null; hasLimitations?: boolean }>) {
+  const untouched = usePageUntouched();
+  return raids ? (
+    <>
+      <DossierSectionNavigation
+        hasLimitations={hasLimitations}
+        landOnFragment={untouched}
+        raids={raids}
+      />
+      {raids.map(({ raidId }) => (
+        <section key={raidId} id={`dossier-raid-${raidId}`} />
+      ))}
+    </>
+  ) : null;
+}
+
+function mockPageScroll(startY = 0, loadType = "navigate") {
+  // jsdom has no navigation timing.
+  vi.stubGlobal("performance", {
+    now: () => 0,
+    getEntriesByType: () => [{ type: loadType }]
+  });
+  let scrollY = startY;
+  vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => scrollY);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      return {
+        top: (this.id === "dossier-raid-named" ? 5_000 : 100) - scrollY,
+        bottom: 0
+      } as DOMRect;
+    }
+  );
+  return vi.spyOn(window, "scrollTo").mockImplementation(((
+    options: ScrollToOptions
+  ) => {
+    scrollY = options.top!;
+  }) as typeof window.scrollTo);
+}
+
+const lateRaids = [raid("named", [kill]), raid("other", [kill])];
+
+it("lands on the section the address names once the dossier has loaded, and only once", () => {
+  window.history.replaceState(null, "", "/#dossier-raid-named");
+  const scrollTo = mockPageScroll();
+  const { rerender } = render(<LatePage raids={null} />);
+  expect(scrollTo).not.toHaveBeenCalled();
+
+  rerender(<LatePage raids={lateRaids} />);
+  expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
+    top: 4_988,
+    behavior: "instant"
+  });
+  expect(screen.getByRole("link", { name: "Raid: named" })).toHaveAttribute(
+    "aria-current",
+    "location"
+  );
+
+  // A later refresh replaces the raids, with the visitor back at the top.
+  window.scrollTo({ top: 0 });
+  scrollTo.mockClear();
+  rerender(<LatePage hasLimitations raids={[...lateRaids].reverse()} />);
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it.each(["wheel", "touchstart", "pointerdown", "keydown"])(
+  "stays put when the visitor used the page before it loaded (%s)",
+  (input) => {
+    window.history.replaceState(null, "", "/#dossier-raid-named");
+    const scrollTo = mockPageScroll();
+    const { rerender } = render(<LatePage raids={null} />);
+    window.dispatchEvent(new Event(input));
+
+    rerender(<LatePage raids={lateRaids} />);
+    expect(scrollTo).not.toHaveBeenCalled();
+  }
+);
+
+it("leaves a page that is already scrolled where it is", () => {
+  window.history.replaceState(null, "", "/#dossier-raid-named");
+  const scrollTo = mockPageScroll(700);
+  render(<LatePage raids={lateRaids} />);
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it("leaves a page reached by going back to the browser's own restoration", () => {
+  window.history.replaceState(null, "", "/#dossier-raid-named");
+  const scrollTo = mockPageScroll(0, "back_forward");
+  render(<LatePage raids={lateRaids} />);
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it.each(["", "#", "#dossier-raid-unknown", "#other-element", "#%E0%A4%A"])(
+  "does nothing for an address that names no section (%s)",
+  (fragment) => {
+    const other = document.createElement("div");
+    other.id = "other-element";
+    document.body.append(other);
+    window.history.replaceState(null, "", `/${fragment}`);
+    const scrollTo = mockPageScroll();
+    render(<LatePage raids={lateRaids} />);
+    expect(scrollTo).not.toHaveBeenCalled();
+    other.remove();
+  }
+);
+
+it("leaves the fragment to the browser when the sections were in the server's HTML", () => {
+  window.history.replaceState(null, "", "/#dossier-raid-named");
+  const scrollTo = mockPageScroll();
+  render(<DossierSectionNavigation hasLimitations={false} raids={lateRaids} />);
+  expect(scrollTo).not.toHaveBeenCalled();
 });

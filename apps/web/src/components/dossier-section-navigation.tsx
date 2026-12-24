@@ -2,7 +2,7 @@
 
 import type { ApplicantDossier } from "@slashwho/contracts";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 
 // The raids are subsections of this heading, so it stays lit while one of
 // them is current.
@@ -14,6 +14,14 @@ const SECTION_GAP = 12;
 export function dossierRaidTargetId(raidId: string) {
   return `dossier-raid-${raidId}`;
 }
+
+/** The visitor's own input, which a jump must never override. */
+const VISITOR_INPUTS = [
+  "wheel",
+  "touchstart",
+  "pointerdown",
+  "keydown"
+] as const;
 
 /** Frames a jump is held for once its target has stopped moving. */
 const SETTLED_FRAMES = 3;
@@ -42,10 +50,9 @@ function scrollToSection(target: HTMLElement): () => void {
   let frame = 0;
   let frames = 0;
   let settled = 0;
-  const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
   const stop = () => {
     cancelAnimationFrame(frame);
-    for (const input of inputs) window.removeEventListener(input, stop);
+    for (const input of VISITOR_INPUTS) window.removeEventListener(input, stop);
   };
   const hold = () => {
     settled = align() ? 0 : settled + 1;
@@ -55,10 +62,38 @@ function scrollToSection(target: HTMLElement): () => void {
   };
 
   align();
-  for (const input of inputs)
+  for (const input of VISITOR_INPUTS)
     window.addEventListener(input, stop, { passive: true });
   frame = requestAnimationFrame(hold);
   return stop;
+}
+
+/**
+ * Whether the visitor has yet to use the page, counted from the caller's mount.
+ * Call it from the page, which is there before its sections are.
+ */
+export function usePageUntouched(): RefObject<boolean> {
+  const untouched = useRef(true);
+  useEffect(() => {
+    const stop = () => {
+      for (const input of VISITOR_INPUTS)
+        window.removeEventListener(input, touch);
+    };
+    const touch = () => {
+      untouched.current = false;
+      stop();
+    };
+    for (const input of VISITOR_INPUTS)
+      window.addEventListener(input, touch, { passive: true });
+    return stop;
+  }, []);
+  return untouched;
+}
+
+/** Whether this page load is a step back or forward through the history. */
+function loadedFromHistory() {
+  const [load] = performance.getEntriesByType("navigation");
+  return (load as PerformanceNavigationTiming)?.type === "back_forward";
 }
 
 type Section = Readonly<{
@@ -113,12 +148,18 @@ function raidEvidence(raid: Raid): RaidEvidence {
 export const DossierSectionNavigation = memo(function DossierSectionNavigation({
   raids,
   hasGuildHistory = false,
-  hasLimitations
+  hasLimitations,
+  landOnFragment
 }: Readonly<{
   raids: ApplicantDossier["raids"];
   /** Absent on payloads written before the guild history existed. */
   hasGuildHistory?: boolean;
   hasLimitations: boolean;
+  /**
+   * Set where the sections arrive after the page, too late for the browser to
+   * find the one the address names: jump there on mount if this still holds.
+   */
+  landOnFragment?: RefObject<boolean> | undefined;
 }>) {
   const sections = useMemo<Section[]>(
     () => [
@@ -343,6 +384,17 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
       observer?.disconnect();
     };
   }, [sectionIds]);
+
+  // Once, on mount, so a later refresh never moves the page. A page already
+  // scrolled was put there by the visitor or by the browser, and one loaded
+  // from the history may be about to be: the browser can still be restoring it.
+  const landRef = useRef(() => {
+    if (!landOnFragment?.current || window.scrollY !== 0) return;
+    const id = window.location.hash.slice(1);
+    if (!sections.some((section) => section.id === id)) return;
+    if (!loadedFromHistory()) navigateTo(id, false);
+  });
+  useEffect(() => landRef.current(), []);
 
   return (
     <nav

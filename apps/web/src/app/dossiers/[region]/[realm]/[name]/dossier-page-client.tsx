@@ -83,7 +83,10 @@ import { DossierRaidList } from "../../../../../components/dossier-raid-list";
 import { DossierRateLimitCountdown } from "../../../../../components/dossier-rate-limit-countdown";
 import { DossierRefreshControl } from "../../../../../components/dossier-refresh-control";
 import { DossierResearchState } from "../../../../../components/dossier-research-state";
-import { DossierSectionNavigation } from "../../../../../components/dossier-section-navigation";
+import {
+  DossierSectionNavigation,
+  usePageUntouched
+} from "../../../../../components/dossier-section-navigation";
 import { CharacterProfileLinks } from "../../../../../components/profile-links";
 
 type DossierPageClientProps = Readonly<{
@@ -282,6 +285,7 @@ function DossierPageState({
   canAddCharacters = true
 }: DossierPageClientProps) {
   const [dossier, setDossier] = useState(initialDossier);
+  const pageUntouched = usePageUntouched();
   const characters = dossier?.characters;
   const visibility = useCharacterVisibility(identity, characters ?? []);
   // The evidence follows the eye rather than holding it up (#833): the toggle
@@ -1251,6 +1255,7 @@ function DossierPageState({
               raids={dossier.raids}
               hasGuildHistory={dossier.guildHistory !== undefined}
               hasLimitations={dossier.limitations.length > 0}
+              landOnFragment={initialDossier ? undefined : pageUntouched}
             />
             <div className="dossier-layout">
               <DossierCharacterList
