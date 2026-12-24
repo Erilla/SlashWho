@@ -9,10 +9,11 @@ import {
 } from "../decode/reports";
 import type {
   WarcraftLogsLimitation,
-  WarcraftLogsReportResult
+  WarcraftLogsReportResult,
+  WarcraftLogsRequestEvent
 } from "../types";
 import type { GraphqlResult } from "../transport";
-import type { CollectionRun } from "./context";
+import { observedRequest, type CollectionRun } from "./context";
 import {
   attachHistoryActors,
   readHistoryPage,
@@ -63,9 +64,74 @@ type HistoryPages = Readonly<{
   read: (page: number) => Promise<GraphqlResult>;
   /** Whether the next page's listing has already been asked for. */
   nextRequested: () => boolean;
-  /** Waits out a listing nobody read. */
-  settle: () => Promise<void>;
+  /** Cancels and counts a listing nobody will read. */
+  discardNext: () => Promise<void>;
 }>;
+
+/** A listing asked for before the scan knows it will be read. */
+type EarlyListing = Readonly<{
+  /** Its answer, reported to the run's observer as any request is. */
+  take: () => Promise<GraphqlResult>;
+  discard: () => Promise<void>;
+}>;
+
+/**
+ * Asks for a listing early. What it came to is held back until it is taken:
+ * nobody may be waiting when it fails, and a failure of a page nobody needed
+ * must not be read as the run's. Discarding cancels it, so one that hangs
+ * costs the run neither its deadline nor, through `stopAfterFirstTimeout`,
+ * the requests that follow. It was sent all the same, so it is still counted.
+ */
+function requestEarly(run: CollectionRun, page: number): EarlyListing {
+  const { monotonic } = run.ctx;
+  const cancel = new AbortController();
+  const signal = run.options.signal
+    ? AbortSignal.any([run.options.signal, cancel.signal])
+    : cancel.signal;
+  const startedAt = monotonic();
+  let event: WarcraftLogsRequestEvent | undefined;
+  const settled = requestHistoryListing(
+    {
+      ...run,
+      options: { ...run.options, signal },
+      counted: (query, issue) =>
+        observedRequest(monotonic, (seen) => (event = seen), query, issue)
+    },
+    run.lookup,
+    page,
+    true
+  ).then(
+    (result) => ({ kind: "answered", result }) as const,
+    (error: unknown) => ({ kind: "threw", error }) as const
+  );
+  const report = (seen: WarcraftLogsRequestEvent) => {
+    try {
+      run.options.onRequest?.(seen);
+    } catch {
+      // A counter must never cost the collection it is measuring.
+    }
+  };
+  return {
+    async take() {
+      const outcome = await settled;
+      if (event) report(event);
+      if (outcome.kind === "threw") throw outcome.error;
+      return outcome.result;
+    },
+    async discard() {
+      cancel.abort(new Error("history_listing_unused"));
+      const outcome = await settled;
+      // Answered with no event is a request that was never sent.
+      if (outcome.kind === "answered" && !event) return;
+      report({
+        query: "history_scan",
+        limited: false,
+        durationMs:
+          event?.durationMs ?? Math.max(0, Math.round(monotonic() - startedAt))
+      });
+    }
+  };
+}
 
 /**
  * Reads history pages in order, overlapping each with the next (#849).
@@ -75,29 +141,21 @@ type HistoryPages = Readonly<{
  * load: two requests in flight at most. The floor, the end of the history and
  * the page ceiling can all be read from a listing, so the next is asked for
  * early only when the scan would go on to it and the cap covers it. It goes
- * unused only when the page before it cannot be read or decoded. It is then
- * thrown away, having been counted like any other.
+ * unused only when the page before it cannot be read or decoded.
  */
 function overlappedPages(run: CollectionRun): HistoryPages {
   const { lookup, options } = run;
-  let next: Promise<() => GraphqlResult> | undefined;
-  // Counted as it is sent, so an early listing is never one the cap does not
-  // cover. The outcome is held rather than thrown: nobody may be waiting when
-  // it fails, and it matters only if its page is reached.
-  const request = (page: number): Promise<() => GraphqlResult> => {
-    run.historyRequests += 1;
-    return requestHistoryListing(run, lookup, page, true).then(
-      (result) => () => result,
-      (error: unknown) => () => {
-        throw error;
-      }
-    );
-  };
+  let next: EarlyListing | undefined;
   return {
     async read(page) {
-      const requested = next ?? request(page);
+      const early = next;
       next = undefined;
-      const listing = (await requested)();
+      // Counted as it is sent, so an early listing is never one the cap does
+      // not cover.
+      if (!early) run.historyRequests += 1;
+      const listing = await (early
+        ? early.take()
+        : requestHistoryListing(run, lookup, page, true));
       if (listing.kind !== "success") return listing;
       return attachHistoryActors(run, listing.value, true, () => {
         if (
@@ -106,13 +164,14 @@ function overlappedPages(run: CollectionRun): HistoryPages {
           hasMoreReportPages(listing.value) === true &&
           !belowFloor(listing.value, options.killScanFloor)
         ) {
-          next = request(page + 1);
+          run.historyRequests += 1;
+          next = requestEarly(run, page + 1);
         }
       });
     },
     nextRequested: () => next !== undefined,
-    async settle() {
-      await next;
+    async discardNext() {
+      await next?.discard();
     }
   };
 }
@@ -129,9 +188,7 @@ export async function scanHistory(
   try {
     return await scanPages(run, pages);
   } finally {
-    // An unused listing is paid for all the same, so it is waited for: no
-    // request outlives the run that is charged for it.
-    await pages.settle();
+    await pages.discardNext();
   }
 }
 

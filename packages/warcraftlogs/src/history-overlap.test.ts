@@ -132,6 +132,7 @@ function scan(
     /** Pages whose night holds nothing Mythic, so no actors are asked for. */
     withoutMythic?: readonly number[];
     onSent?: (name: RequestName) => void;
+    onZone?: () => void;
     options?: Partial<Options>;
   }>
 ) {
@@ -150,6 +151,17 @@ function scan(
         query: string;
         variables: { page?: number; code0?: string };
       };
+      if (body.query.includes("CharacterZoneParses")) {
+        setup.onZone?.();
+        const none = { rankings: [] };
+        return Response.json({
+          data: {
+            characterData: {
+              character: { damage: none, healing: none, bossDamage: none }
+            }
+          }
+        });
+      }
       const isListing = body.query.includes("query RecentReports");
       const page = isListing
         ? body.variables.page!
@@ -181,9 +193,9 @@ function scan(
   });
   return {
     sent,
+    events,
     result,
     peak: () => peak,
-    inFlight: () => inFlight,
     counted: (query: WarcraftLogsRequestEvent["query"]) =>
       events.filter((event) => event.query === query).length
   };
@@ -359,15 +371,54 @@ describe("history pages overlap the actor follow-up (#849)", () => {
     }
   );
 
-  it("waits for a discarded listing before it returns", async () => {
+  it("cancels a discarded listing that hangs, and goes on with the run", async () => {
+    // Break caught: waiting out its deadline would mark the call timed out,
+    // which skips every later request over a page nobody needed.
+    const asked: string[] = [];
     const run = scan({
       pages: 5,
-      answers: { actors2: outage, list3: later(() => listing(3, 5), 30) }
+      answers: {
+        actors2: later(outage),
+        list3: () => new Promise<Response>(() => undefined)
+      },
+      options: {
+        plan: {
+          ...plan,
+          tierZones: () => ({
+            zones: [
+              {
+                zoneId: 38,
+                raidName: "Nerub-ar Palace",
+                latestKilledAt: new Date(NEWEST).toISOString()
+              }
+            ],
+            unreached: []
+          })
+        }
+      },
+      onZone: () => asked.push("zone")
     });
 
-    await run.result;
-    expect(run.inFlight()).toBe(0);
+    expect(await nights(run)).toEqual(["night1"]);
+    expect(asked).toEqual(["zone"]);
     expect(run.counted("history_scan")).toBe(3);
+  });
+
+  it("counts a discarded listing without passing on why it failed", async () => {
+    // Break caught: the evidence job records the query of any event that
+    // drifted as the one that limited the run.
+    const run = scan({
+      pages: 5,
+      answers: { actors2: later(outage), list3: () => new Response("<html>") }
+    });
+
+    expect(await run.result).toMatchObject({
+      limitation: { code: "unavailable" }
+    });
+    expect(run.counted("history_scan")).toBe(3);
+    expect(
+      run.events.filter((event) => event.limitationCode === "schema_drift")
+    ).toEqual([]);
   });
 
   it("reports the page's own failure, not that of a listing nobody needed", async () => {

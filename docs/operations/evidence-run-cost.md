@@ -469,9 +469,10 @@ other. Two requests are in flight at most, and pages are decoded in order.
   history, the five-page ceiling and the request cap are all known from a
   page's listing, before the next is asked for. A page with no actors to load
   asks for nothing early.
-- **At most one page a scan is read and thrown away**, about 10 points. That
-  happens only when the page before it cannot be read or decoded. It still
-  counts in `history_scan_requests` and against the cap, and the resume cursor
+- **At most one page a scan is asked for and thrown away**, about 10 points.
+  That happens only when the page before it cannot be read or decoded. The
+  request is cancelled if it has not answered, and why it failed, if it did, is
+  not reported as the run's. It still counts in `history_scan_requests` and against the cap, and the resume cursor
   stays on the last page decoded. Five pages are well inside what
   `EVIDENCE_POINTS_RESERVE` holds back, so the overlap reads no allowance of
   its own.
