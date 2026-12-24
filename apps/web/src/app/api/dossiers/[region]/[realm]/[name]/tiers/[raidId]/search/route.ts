@@ -84,15 +84,10 @@ export async function POST(
     // show for it: every character busy, or with nothing to add to. One whose
     // only attempts failed says so, with each character's outcome.
     const { reserved, body } = dossierTierSearchResponse(result.characters);
-    // These refusals carry a state, not a public error code, so the record
-    // names it (#859).
-    if (
-      body.state === "busy" ||
-      body.state === "no_evidence" ||
-      body.state === "failed"
-    ) {
-      scope.label("tierSearchState", body.state);
-    }
+    // The answer carries a state, not a public error code, so the record
+    // names it (#859), beside the outcome counts `searchTier` put there
+    // (#854).
+    scope.label("tierSearchState", body.state);
     return respond(
       body,
       reserved

@@ -55,6 +55,43 @@ export type SearchDossierTierResult =
     }>;
 
 /**
+ * The request record's count of characters met with each outcome (#854),
+ * keyed by the outcome the visitor is answered with. `searched` is counted
+ * as "recent": the character was searched too recently to search again.
+ * Exhaustive, so a new outcome does not compile until it has a count.
+ */
+const TIER_SEARCH_COUNT_FIELD = {
+  queued: "tierSearchQueued",
+  already_queued: "tierSearchAlreadyQueued",
+  running: "tierSearchRunning",
+  searched: "tierSearchRecent",
+  busy: "tierSearchBusy",
+  no_evidence: "tierSearchNoEvidence",
+  over_limit: "tierSearchOverLimit",
+  failed: "tierSearchFailed"
+} as const satisfies Record<DossierTierSearchOutcome["outcome"], string>;
+
+export const TIER_SEARCH_COUNT_FIELDS: readonly string[] = Object.values(
+  TIER_SEARCH_COUNT_FIELD
+);
+
+/**
+ * Counts a press's outcomes on its request's record: every count, zeros
+ * included, so they add up to the characters answered. A press that answered
+ * no character records none, rather than claiming zeros.
+ */
+function recordOutcomes(
+  scope: MeasurementScope | undefined,
+  characters: readonly DossierTierSearchCharacterResult[]
+): void {
+  if (!scope || characters.length === 0) return;
+  for (const field of TIER_SEARCH_COUNT_FIELDS) scope.increment(field, 0);
+  for (const { outcome } of characters) {
+    scope.increment(TIER_SEARCH_COUNT_FIELD[outcomeOf(outcome).outcome]);
+  }
+}
+
+/**
  * Searches one tier for every included dossier character (#449): the
  * submitted character and each connected one, in the dossier's order.
  *
@@ -134,6 +171,7 @@ export async function searchDossierTier(options: {
       // Only an uncharged press can meet this, so nothing is queued yet, and
       // every later character would answer the same.
       if (outcome.kind === "rate_limited") {
+        recordOutcomes(options.scope, characters);
         return {
           kind: "rate_limited",
           retryAfterSeconds: retryAfterSeconds(outcome.retryAt, options.at)
@@ -147,6 +185,8 @@ export async function searchDossierTier(options: {
       characters.push({ ...base, outcome: { kind: "failed" } });
     }
   }
+  // Before the throw below, so a press that only failed is counted too.
+  recordOutcomes(options.scope, characters);
   // A press that did nothing but fail is a failed press, as it was for one
   // character: there is no outcome to report but the error.
   if (errors.length > 0 && errors.length === characters.length) {

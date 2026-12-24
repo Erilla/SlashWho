@@ -9,6 +9,7 @@ import {
   RANKINGS_FAILURE_FIELDS,
   failureFields,
   throttleFields,
+  TIER_SEARCH_COUNT_FIELDS,
   timeoutFields,
   WORK_MEMORY_FIELDS,
   WORK_USAGE_FIELDS
@@ -128,6 +129,14 @@ const expectedPerformanceFields = [
   "code",
   "limiter",
   "tierSearchState",
+  "tierSearchQueued",
+  "tierSearchAlreadyQueued",
+  "tierSearchRunning",
+  "tierSearchRecent",
+  "tierSearchBusy",
+  "tierSearchNoEvidence",
+  "tierSearchOverLimit",
+  "tierSearchFailed",
   "raiderIoCharacterFailure",
   // Process usage over the request (#878); the rest are in baseFields.
   "eventLoopActiveMs",
@@ -728,6 +737,14 @@ it("allowlists every provider cache failure count (#861)", () => {
   expect(CACHE_FAILURE_FIELDS.length).toBeGreaterThan(0);
   expect(
     CACHE_FAILURE_FIELDS.filter((field) => !allowedFields.has(field))
+  ).toEqual([]);
+});
+
+it("allowlists every tier-search outcome count (#854)", () => {
+  // Built from a map, so the source scans cannot see them.
+  expect(TIER_SEARCH_COUNT_FIELDS).toHaveLength(8);
+  expect(
+    TIER_SEARCH_COUNT_FIELDS.filter((field) => !allowedFields.has(field))
   ).toEqual([]);
 });
 

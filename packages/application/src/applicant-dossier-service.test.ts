@@ -17,8 +17,12 @@ import type {
 import type { WarcraftLogsGateway } from "@slashwho/warcraftlogs";
 import type { BlizzardGateway } from "@slashwho/blizzard";
 import { createRaiderIoClient, type RaiderIoGateway } from "@slashwho/raiderio";
-import type { CharacterKey } from "@slashwho/contracts";
-import { supportedRaidCatalogue } from "@slashwho/domain";
+import {
+  applicantDossierSchema,
+  type ApplicantDossier,
+  type CharacterKey
+} from "@slashwho/contracts";
+import { supportedRaidCatalogue, toRaiderIoUrl } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import { applicationConfigSchema } from "./config";
@@ -957,6 +961,71 @@ describe("applicant dossier service", () => {
         ]
       })
     );
+  });
+
+  it("validates a read once, with its wipes folded and every field in place (#828)", async () => {
+    // Break caught: a dossier was validated with every stored pull still in
+    // it, then again in the route once those had been folded away. The page's
+    // own fields were added in between, so only the second pass saw them.
+    const pull = (fight: number): StoredCharacterMythicWipe => ({
+      id: `10000000-0000-4000-8000-0000000001${fight}`,
+      raidId: "42",
+      raidName: "Nerub-ar Palace",
+      bossId: "2599",
+      bossName: "Sikran",
+      journalBossId: "2599",
+      bossOrder: 5,
+      attemptedAt: `2024-09-01T20:${fight}:00.000Z`,
+      reportUrl: "https://www.warcraftlogs.com/reports/wipe",
+      fightUrl: `https://www.warcraftlogs.com/reports/wipe#fight=${fight}`,
+      guild: null,
+      uploader: null
+    });
+    const { dossiers, repositories } = fixture({
+      includeCachedKills: false,
+      wipes: [pull(10), pull(11), pull(12)]
+    });
+    Object.assign(withGroupRead(repositories), {
+      rejected: [{ raiderIoUrl: toRaiderIoUrl(alt), displayName: "Ryalts" }]
+    });
+    const parse = vi.spyOn(applicantDossierSchema, "parse");
+    try {
+      const result = await dossiers.read(root);
+      if (result.kind !== "ready") throw new Error("dossier_not_ready");
+
+      expect(parse).toHaveBeenCalledTimes(1);
+      const input = parse.mock.calls[0]![0] as ApplicantDossier;
+      const wipesIn = (dossier: ApplicantDossier) =>
+        dossier.raids.flatMap((raid) =>
+          raid.bosses.flatMap((boss) => ("wipes" in boss ? boss.wipes : []))
+        );
+      expect(wipesIn(input)).toMatchObject([
+        { attemptedAt: "2024-09-01T20:12:00.000Z", characters: [root, alt] }
+      ]);
+      expect(wipesIn(result.dossier)).toEqual(wipesIn(input));
+      expect(result.dossier).toMatchObject({
+        groupStale: true,
+        rejected: [{ displayName: "Ryalts" }]
+      });
+      // The bytes a second validation used to produce, key order included.
+      expect(JSON.stringify(result.dossier)).toBe(
+        JSON.stringify(applicantDossierSchema.parse(result.dossier))
+      );
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("refuses a read whose page-only fields break the contract (#828)", async () => {
+    const { dossiers, repositories } = fixture();
+    Object.assign(withGroupRead(repositories), {
+      rejected: [
+        { raiderIoUrl: "http://elsewhere.example/", displayName: "Ryalts" }
+      ]
+    });
+    await expect(dossiers.read(root)).rejects.toMatchObject({
+      name: "ZodError"
+    });
   });
 
   it("maps fresh cached wipes and complete scans into aggregate boss states", async () => {

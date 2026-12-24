@@ -1258,19 +1258,22 @@ describe("rankRaiderIoFirstKills", () => {
     expect((await result)[0]?.historicWorldRank).toBe(3);
   });
 
-  it("asks nothing for a kill a Warcraft Logs kill already matches", async () => {
-    const { getMythicBossRankings, result } = rank([], {
-      warcraftLogsKills: [
-        {
-          raidName: "March on Quel'Danas",
-          bossName: "Midnight Falls",
-          killedAt: "2026-07-20T18:25:00.000Z"
-        }
-      ]
-    });
-    expect(await result).toEqual([readKill]);
-    expect(getMythicBossRankings).not.toHaveBeenCalled();
-  });
+  it.each(["March on Quel'Danas", "VS / DR / MQD", "Isle of Quel'Danas"])(
+    "asks nothing for a kill a Warcraft Logs kill under %s already matches",
+    async (raidName) => {
+      const { getMythicBossRankings, result } = rank([], {
+        warcraftLogsKills: [
+          {
+            raidName,
+            bossName: "Midnight Falls",
+            killedAt: "2026-07-20T18:25:00.000Z"
+          }
+        ]
+      });
+      expect(await result).toEqual([readKill]);
+      expect(getMythicBossRankings).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([3, null])(
     "asks nothing again once a rank is checked, a null rank included (%s)",

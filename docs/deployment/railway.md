@@ -284,7 +284,7 @@ every level.
 A refused `http_request` says why in closed names (#859): `code` is the public
 error code it answered with, and `retryAfterMs` the wait it gave. A 429 also
 names the `limiter` that refused it, a tier search's 409 or 503 its
-`tierSearchState` (it answers with a state, not a code), and an initial
+`tierSearchState` (it answers with a state, not a code; see below), and an initial
 dossier read whose Raider.IO check failed `raiderIoCharacterFailure`, which an
 ordinary `discovery_not_ready` never carries. To count refusals by cause:
 
@@ -302,6 +302,44 @@ console.table(counts);'
 ```
 
 It reads the current deployment only, and at most 5,000 lines.
+
+A tier-search press (`endpoint` `dossier_tier_search`) records what it did
+whether or not it was refused (#854). `tierSearchState` is the summary it was
+answered with: `queued`, `running`, `searched`, `busy`, `failed` or
+`no_evidence`. Beside it is one count of characters per outcome:
+
+| Field                     | Characters that                                           |
+| ------------------------- | --------------------------------------------------------- |
+| `tierSearchQueued`        | had a search queued by this press                         |
+| `tierSearchAlreadyQueued` | already had this tier's search queued                     |
+| `tierSearchRunning`       | already had this tier's search running                    |
+| `tierSearchRecent`        | were searched too recently to search again                |
+| `tierSearchBusy`          | had another collection or another tier's search in flight |
+| `tierSearchNoEvidence`    | had no stored evidence to add to                          |
+| `tierSearchOverLimit`     | were past the most one press may queue                    |
+| `tierSearchFailed`        | could not be reserved or queued because of an error       |
+
+All eight are written together, zeros included, and add up to `count` when the
+press was answered with a state. A press refused before it reached a character
+has none of them: absent is not zero. Two presses carry counts but no state or
+`count`: one that failed for every character (a 500 with `code`
+`search_failed`), and one whose last slot was taken by another press (a 429),
+which counts only the characters answered before it stopped. To list presses:
+
+```bash
+railway logs -e test -s web --json -n 5000 --since 24h --filter "@endpoint:dossier_tier_search" | node -e '
+const rows = [];
+for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
+  let r; try { r = JSON.parse(line); } catch { continue; }
+  if (r.event !== "http_request" || r.endpoint !== "dossier_tier_search") continue;
+  const row = { status: r.status, state: r.tierSearchState, code: r.code,
+    limiter: r.limiter, count: r.count };
+  for (const name of ["Queued", "AlreadyQueued", "Running", "Recent", "Busy",
+    "NoEvidence", "OverLimit", "Failed"]) row[name] = r["tierSearch" + name];
+  rows.push(row);
+}
+console.table(rows);'
+```
 
 To follow one search from the press to its run and its completion, see
 [Following a search](../operations/following-a-search.md).

@@ -133,11 +133,21 @@ const allowlist = new Set([
   "readTrigger",
   // Why a request was refused (#859): its public error code, the caller
   // allowance behind a 429 (the limiter's name, never the caller's bucket),
-  // the tier-search state behind a 409 or 503, and how the Raider.IO check
+  // the summary state a tier-search press was answered with, and how the Raider.IO check
   // behind a not-ready initial read failed. Closed literals only.
   "code",
   "limiter",
   "tierSearchState",
+  // How many of a tier-search press's characters met each outcome (#854).
+  // Counts; pinned to `TIER_SEARCH_COUNT_FIELDS` by the logger test.
+  "tierSearchQueued",
+  "tierSearchAlreadyQueued",
+  "tierSearchRunning",
+  "tierSearchRecent",
+  "tierSearchBusy",
+  "tierSearchNoEvidence",
+  "tierSearchOverLimit",
+  "tierSearchFailed",
   "raiderIoCharacterFailure",
   "assembleBuildMs",
   "assembleBuildCalls",

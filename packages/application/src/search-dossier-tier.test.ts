@@ -4,10 +4,12 @@ import { supportedRaidCatalogue } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import { applicationConfigSchema } from "./config";
+import { createMeasurementScope } from "./measurement";
 import {
   DOSSIER_TIER_SEARCH_CHARACTER_LIMIT,
   dossierTierSearchResponse,
-  searchDossierTier
+  searchDossierTier,
+  TIER_SEARCH_COUNT_FIELDS
 } from "./search-dossier-tier";
 import { TIER_SEARCH_SPACING_MS } from "./tier-search";
 
@@ -92,7 +94,15 @@ function harness(reservations: Readonly<Record<string, Reservation>>) {
   const enqueueCharacterEvidence = vi.fn(
     async (runId: string) => `job-${runId}`
   );
+  const scope = createMeasurementScope();
   return {
+    /** The outcome counts the request's record would carry. */
+    counts: () =>
+      Object.fromEntries(
+        Object.entries(scope.totals()).filter(([field]) =>
+          TIER_SEARCH_COUNT_FIELDS.includes(field)
+        )
+      ),
     reserveTierSearch,
     markEnqueued,
     enqueueCharacterEvidence,
@@ -114,6 +124,7 @@ function harness(reservations: Readonly<Record<string, Reservation>>) {
         },
         queue: { enqueueCharacterEvidence, promoteCharacterEvidence: vi.fn() },
         charge: options.charge,
+        scope,
         ...(options.limit === undefined ? {} : { limit: options.limit })
       })
   };
@@ -348,6 +359,122 @@ describe("searching a dossier tier for every character", () => {
       test.search([subject(ryii)], { raidId: "not-a-raid" })
     ).resolves.toEqual({ kind: "unknown_tier" });
     expect(test.reserveTierSearch).not.toHaveBeenCalled();
+  });
+
+  describe("the record's outcome counts (#854)", () => {
+    const none = {
+      tierSearchQueued: 0,
+      tierSearchAlreadyQueued: 0,
+      tierSearchRunning: 0,
+      tierSearchRecent: 0,
+      tierSearchBusy: 0,
+      tierSearchNoEvidence: 0,
+      tierSearchOverLimit: 0,
+      tierSearchFailed: 0
+    };
+    const inFlight = (status: string, raidId: string | null) => ({
+      kind: "active" as const,
+      mode: raidId === null ? "full" : "tier_search",
+      raidId,
+      status
+    });
+
+    it.each<[string, Reservation]>([
+      ["tierSearchQueued", { kind: "reserved" }],
+      ["tierSearchAlreadyQueued", inFlight("queued", eternalPalace)],
+      ["tierSearchRunning", inFlight("running", eternalPalace)],
+      [
+        "tierSearchRecent",
+        { kind: "recent", status: "complete", createdAt: at }
+      ],
+      ["tierSearchBusy", inFlight("running", null)],
+      ["tierSearchNoEvidence", { kind: "no_evidence" }]
+    ])("counts %s alone, and the rest as zero", async (field, reservation) => {
+      const test = harness({ ryii: reservation });
+
+      await test.search([subject(ryii)]);
+
+      expect(test.counts()).toEqual({ ...none, [field]: 1 });
+    });
+
+    it("counts a mixed press once per character considered", async () => {
+      const test = harness({
+        cooling: { kind: "recent", status: "complete", createdAt: at },
+        active: inFlight("running", eternalPalace),
+        busy: inFlight("running", null),
+        alt: { kind: "no_evidence" }
+      });
+      test.enqueueCharacterEvidence.mockRejectedValueOnce(
+        new Error("queue_down")
+      );
+
+      const result = await test.search(
+        [
+          subject(ryii),
+          subject(cooling),
+          subject(active),
+          subject(busy),
+          subject(alt),
+          subject(fresh),
+          // The same character again, which is not considered twice.
+          subject(ryii),
+          subject(character("beyond")),
+          subject(character("further"))
+        ],
+        { limit: 2 }
+      );
+
+      expect(test.counts()).toEqual({
+        ...none,
+        tierSearchFailed: 1,
+        tierSearchRecent: 1,
+        tierSearchRunning: 1,
+        tierSearchBusy: 1,
+        tierSearchNoEvidence: 1,
+        tierSearchQueued: 1,
+        tierSearchOverLimit: 2
+      });
+      if (result.kind !== "searched") throw new Error("not_searched");
+      expect(
+        Object.values(test.counts()).reduce<number>(
+          (sum, count) => sum + Number(count),
+          0
+        )
+      ).toBe(result.characters.length);
+    });
+
+    it("counts a press that failed for every character, though it throws", async () => {
+      const test = harness({});
+      test.enqueueCharacterEvidence.mockRejectedValue(new Error("queue_down"));
+
+      await expect(test.search([subject(ryii), subject(alt)])).rejects.toThrow(
+        "queue_down"
+      );
+
+      expect(test.counts()).toEqual({ ...none, tierSearchFailed: 2 });
+    });
+
+    it("leaves the counts out of a press refused before any character", async () => {
+      const refused = { kind: "rate_limited" as const, retryAt: at };
+      const unknown = harness({});
+      await unknown.search([subject(ryii)], { raidId: "not-a-raid" });
+      expect(unknown.counts()).toEqual({});
+
+      const limited = harness({ ryii: refused });
+      await limited.search([subject(ryii), subject(alt)]);
+      expect(limited.counts()).toEqual({});
+    });
+
+    it("counts the characters answered before the caller's limit stopped it", async () => {
+      const test = harness({
+        fresh: { kind: "no_evidence" },
+        ryii: { kind: "rate_limited", retryAt: at }
+      });
+
+      await test.search([subject(fresh), subject(ryii), subject(alt)]);
+
+      expect(test.counts()).toEqual({ ...none, tierSearchNoEvidence: 1 });
+    });
   });
 
   describe("the caller's slot (#852)", () => {
