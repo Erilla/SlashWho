@@ -16,6 +16,8 @@ function fakeSources() {
     loop: { idle: 0, active: 0 },
     cpu: { user: 0, system: 0 },
     memory: { rss: 100, heapUsed: 40, external: 7 },
+    maxRssKilobytes: 200,
+    heapLimit: 1_000,
     // Delays recorded since the last reset, in nanoseconds.
     delays: [] as number[]
   };
@@ -39,6 +41,8 @@ function fakeSources() {
     eventLoopUtilization: () => ({ ...state.loop }),
     cpuUsage: () => ({ ...state.cpu }),
     memoryUsage: () => ({ ...state.memory }),
+    maxRssKilobytes: () => state.maxRssKilobytes,
+    heapLimitBytes: () => state.heapLimit,
     now: () => state.now
   };
   return { state, histogram, sources };
@@ -55,6 +59,8 @@ describe("createProcessStatsSampler", () => {
     state.loop = { idle: 45_000, active: 15_000 };
     state.cpu = { user: 12_400_000, system: 1_600_000 };
     state.memory = { rss: 268_435_456, heapUsed: 90_000_000, external: 3_000 };
+    state.maxRssKilobytes = 300_000;
+    state.heapLimit = 1_124_073_472;
     state.delays = [20 * MS, 21 * MS, 22 * MS, 5_494 * MS];
 
     expect(sampler.sample()).toEqual({
@@ -67,7 +73,10 @@ describe("createProcessStatsSampler", () => {
       cpuSystemMs: 1_600,
       rssBytes: 268_435_456,
       heapUsedBytes: 90_000_000,
-      externalBytes: 3_000
+      externalBytes: 3_000,
+      // Node reports maxRSS in kilobytes; the record is in bytes.
+      rssPeakBytes: 307_200_000,
+      heapLimitBytes: 1_124_073_472
     });
   });
 
@@ -119,6 +128,27 @@ describe("createProcessStatsSampler", () => {
       expect(Number.isFinite(value)).toBe(true);
   });
 
+  it.each([
+    ["reads as zero", () => 0],
+    ["is not a number", () => Number.NaN],
+    [
+      "throws",
+      () => {
+        throw new Error("unreadable");
+      }
+    ]
+  ])("leaves a peak or limit off when it %s, never 0 (#880)", (_name, read) => {
+    const { sources } = fakeSources();
+    const stats = createProcessStatsSampler({
+      ...sources,
+      maxRssKilobytes: read,
+      heapLimitBytes: read
+    }).sample();
+    expect(stats).not.toHaveProperty("rssPeakBytes");
+    expect(stats).not.toHaveProperty("heapLimitBytes");
+    expect(stats.rssBytes).toBe(100);
+  });
+
   it("disables the histogram once, on stop", () => {
     const { histogram, sources } = fakeSources();
     const sampler = createProcessStatsSampler(sources);
@@ -133,6 +163,11 @@ describe("createProcessStatsSampler", () => {
       const stats = sampler.sample();
       expect(stats.rssBytes).toBeGreaterThan(0);
       expect(stats.heapUsedBytes).toBeGreaterThan(0);
+      // Holds Node to kilobytes: a peak left unconverted, or converted
+      // twice, is a thousandfold away from the RSS read beside it.
+      expect(stats.rssPeakBytes).toBeGreaterThan(stats.rssBytes / 2);
+      expect(stats.rssPeakBytes).toBeLessThan(stats.rssBytes * 100);
+      expect(stats.heapLimitBytes).toBeGreaterThan(stats.heapUsedBytes);
       expect(stats.eventLoopUtilization).toBeGreaterThanOrEqual(0);
       expect(stats.eventLoopUtilization).toBeLessThanOrEqual(1);
     } finally {

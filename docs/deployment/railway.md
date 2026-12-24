@@ -236,6 +236,28 @@ The scheduled GitHub live smoke reads the worker domain from the repository vari
 
 After each staging deploy, verify `/health`, `/ready`, one new search, one stale refresh, one immutable historical snapshot, rate limiting, a suppressed character, and a graceful worker restart. For the new cold search, confirm that submitted-character evidence and `Linked-character research is still running; this evidence covers only the submitted character.` appear before linked-character discovery finishes. Also open a character with stored evidence but no current discovery snapshot and confirm `Linked-character research is pending; stored evidence is shown only for the submitted character.` appears immediately. Release discovery and confirm `Linked-character research is complete.` replaces either pending state. In `test`, temporarily use a deliberately bounded fingerprint sweep to exercise a capped run and confirm `Additional linked characters may exist; this dossier is not exhaustive.` appears, then confirm that the continuation cycles run without operator action and the message becomes `Linked-character research is complete.` once the roster is exhausted. Restore the normal test budget afterwards. Promote only the validated `main` commit by fast-forwarding `prod`.
 
+## Memory
+
+Both images set `NODE_OPTIONS=--max-old-space-size=1024`, which caps the
+JavaScript heap near 1 GB (#880). Without it Node takes a default from the
+container's memory limit: about 4 GB at the 24 GB limit test had on 2026-12-24.
+
+It is a ceiling for a spike or a leak, not a saving. Railway bills the memory
+in use, and an idle process holds the same with or without it. What it does not
+cover: buffers outside the heap (`externalBytes`), and the worker's parser
+threads, which each get a heap limit of their own.
+
+**To raise it at once**, set a Railway variable named `NODE_OPTIONS` on the
+service, such as `--max-old-space-size=2048`. It replaces the image's value and
+redeploys the service. Deleting the variable goes back to the image's value.
+**To change it for good**, edit both Dockerfiles; reverting that commit undoes it.
+
+A process that reaches the limit stops with `JavaScript heap out of memory` in
+its deploy log, and Railway restarts it. `heapLimitBytes` on `process_stats`
+and `worker_process` says which limit a running process has.
+[Memory per dossier read](../operations/dossier-read-memory.md) has the query
+for it, and for what a dossier read does to the process.
+
 ## Log levels
 
 Both services write JSON lines through pino, so Railway's level filter works

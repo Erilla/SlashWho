@@ -19,7 +19,9 @@ const stats: ProcessStats = {
   cpuSystemMs: 1_600,
   rssBytes: 268_435_456,
   heapUsedBytes: 90_000_000,
-  externalBytes: 3_000
+  externalBytes: 3_000,
+  rssPeakBytes: 300_000_000,
+  heapLimitBytes: 1_124_073_472
 };
 
 function fakeSampler(): ProcessStatsSampler & {

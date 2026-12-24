@@ -153,6 +153,7 @@ export {
   defaultWorkUsageSources,
   LOOP_DELAY_PROBE_MS,
   PARSER_USAGE_FIELDS,
+  WORK_MEMORY_FIELDS,
   WORK_USAGE_FIELDS
 } from "./work-usage";
 export type {

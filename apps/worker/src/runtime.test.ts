@@ -2687,7 +2687,9 @@ describe("worker runtime", () => {
       cpuSystemMs: 3_200,
       rssBytes: 272_629_760,
       heapUsedBytes: 120_000_000,
-      externalBytes: 9_000_000
+      externalBytes: 9_000_000,
+      rssPeakBytes: 477_000_000,
+      heapLimitBytes: 1_124_073_472
     });
     /** Each sampler the runtime builds, in order, numbered from 1. */
     function samplers(fakes: ReturnType<typeof runtimeFakes>) {

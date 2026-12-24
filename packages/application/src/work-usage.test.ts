@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   createWorkTracker,
   defaultWorkUsageSources,
   LOOP_DELAY_PROBE_MS,
   PARSER_USAGE_FIELDS,
+  WORK_MEMORY_FIELDS,
   WORK_USAGE_FIELDS,
   type WorkUsageSources,
   type WorkWindow
@@ -16,6 +17,8 @@ function fakeSources() {
     now: 1_000,
     loop: { idle: 0, active: 0 },
     cpu: { user: 0, system: 0 },
+    heapUsed: 50,
+    maxRssKilobytes: 100,
     probe: undefined as (() => void) | undefined,
     probeStarts: 0,
     probeStops: 0
@@ -24,6 +27,8 @@ function fakeSources() {
     eventLoopUtilization: () => ({ ...state.loop }),
     cpuUsage: () => ({ ...state.cpu }),
     now: () => state.now,
+    heapUsedBytes: () => state.heapUsed,
+    maxRssKilobytes: () => state.maxRssKilobytes,
     setInterval: (callback) => {
       state.probe = callback;
       state.probeStarts += 1;
@@ -212,6 +217,109 @@ describe("createWorkTracker", () => {
     });
   });
 
+  describe("memory (#880)", () => {
+    it("records the heap at the start, its highest reading and the RSS peak's growth", async () => {
+      // Break caught: a minutely sample misses the peak inside a read, so
+      // nothing said how far one dossier read pushed the process's memory.
+      const { state, sources, tick } = fakeSources();
+      const tracker = createWorkTracker(sources);
+      const memory = await tracker.track(
+        async (window) => {
+          state.heapUsed = 900;
+          tick(LOOP_DELAY_PROBE_MS);
+          state.heapUsed = 300;
+          state.maxRssKilobytes = 164;
+          return window.memory();
+        },
+        { memory: true }
+      );
+      expect(memory).toEqual({
+        heapUsedStartBytes: 50,
+        heapUsedPeakBytes: 900,
+        rssPeakGrowthBytes: 64 * 1_024
+      });
+      expect(Object.keys(memory).sort()).toEqual(
+        [...WORK_MEMORY_FIELDS].sort()
+      );
+    });
+
+    it("counts the heap as the record is written, with no probe between", async () => {
+      const { state, sources } = fakeSources();
+      const memory = await createWorkTracker(sources).track(
+        async (window) => {
+          state.heapUsed = 700;
+          return window.memory();
+        },
+        { memory: true }
+      );
+      expect(memory).toEqual({
+        heapUsedStartBytes: 50,
+        heapUsedPeakBytes: 700,
+        // A read that set no new high: a real 0, not an unread one.
+        rssPeakGrowthBytes: 0
+      });
+    });
+
+    it("does not give a later unit a peak from before it opened", async () => {
+      const { state, sources, tick } = fakeSources();
+      const tracker = createWorkTracker(sources);
+      const first = openWork(tracker);
+      state.heapUsed = 900;
+      tick(LOOP_DELAY_PROBE_MS);
+      state.heapUsed = 100;
+      const memory = await tracker.track(async (window) => window.memory(), {
+        memory: true
+      });
+      expect(memory.heapUsedPeakBytes).toBe(100);
+      first.finish();
+      await first.done;
+    });
+
+    it.each([
+      ["read as zero", () => 0],
+      ["are not numbers", () => Number.NaN],
+      [
+        "throw",
+        () => {
+          throw new Error("unreadable");
+        }
+      ]
+    ])("leaves the fields off when the readings %s", async (_name, read) => {
+      const { sources, tick } = fakeSources();
+      const tracker = createWorkTracker({
+        ...sources,
+        heapUsedBytes: read,
+        maxRssKilobytes: read
+      });
+      const memory = await tracker.track(
+        async (window) => {
+          tick(LOOP_DELAY_PROBE_MS);
+          return window.memory();
+        },
+        { memory: true }
+      );
+      expect(memory).toEqual({});
+    });
+
+    it("reads no memory for work that did not ask", async () => {
+      const { sources, tick } = fakeSources();
+      const heapUsedBytes = vi.fn(() => 50);
+      const maxRssKilobytes = vi.fn(() => 100);
+      const tracker = createWorkTracker({
+        ...sources,
+        heapUsedBytes,
+        maxRssKilobytes
+      });
+      const memory = await tracker.track(async (window) => {
+        tick(LOOP_DELAY_PROBE_MS);
+        return window.memory();
+      });
+      expect(memory).toEqual({});
+      expect(heapUsedBytes).not.toHaveBeenCalled();
+      expect(maxRssKilobytes).not.toHaveBeenCalled();
+    });
+  });
+
   it("measures this process with the default sources", async () => {
     const usage = await createWorkTracker(defaultWorkUsageSources()).track(
       async (window) => {
@@ -222,5 +330,17 @@ describe("createWorkTracker", () => {
     expect(usage.eventLoopUtilization).toBeGreaterThanOrEqual(0);
     expect(usage.eventLoopUtilization).toBeLessThanOrEqual(1);
     expect(usage.cpuUserMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("measures this process's memory with the default sources", async () => {
+    const memory = await createWorkTracker(defaultWorkUsageSources()).track(
+      async (window) => window.memory(),
+      { memory: true }
+    );
+    expect(memory.heapUsedStartBytes).toBeGreaterThan(0);
+    expect(memory.heapUsedPeakBytes).toBeGreaterThanOrEqual(
+      memory.heapUsedStartBytes!
+    );
+    expect(memory.rssPeakGrowthBytes).toBeGreaterThanOrEqual(0);
   });
 });
