@@ -560,6 +560,15 @@ saved "resume at page 2" for that alias. Because the former name goes unread,
 such a run always publishes partial, so it never drops kills only that name
 holds.
 
+A light refresh re-reads no stored report either. Its page can be the
+character's whole history, and then the run publishes complete, which used to
+drop kills and wipes recovered from guild reports that are never on that page
+(#847). It now lists the stored reports outside finished raids that it did not
+read, and the publish carries their rows forward. This is not a shortfall: the
+run stays `complete`, with no limitation and no retry. A report it did read is
+treated as before, and a full run still re-reads every one of them. A raid with
+an unread row is not marked finished by that run.
+
 A kill whose first defeat was never logged can never be held, so it would be
 searched for on every full run until its tier settles. For a character with no
 stored Warcraft Logs evidence at all, that is never, because nothing gives it a
@@ -1301,3 +1310,74 @@ In recovery, `republishFailed` on `evidence_resume_sweep` counts staged
 collections whose publish failed. Each also logs `evidence_republish_failed`
 with the run's id and the error's class and code. A run that had already
 settled is not counted: nothing was lost.
+
+## What holds each scan floor
+
+A full run stops paging at the character's scan floor: the oldest kill or wipe
+in a raid not yet marked finished for `kills`. One zone that can never be marked
+therefore keeps it low. Since #764 a scan reads at most five pages, so a low
+floor costs at most four extra pages a run, where it once cost over 250.
+
+The query lists the zones holding the floors, for characters that have at least
+one mark and so have a floor at all.
+
+```sql
+WITH newest AS (
+  SELECT DISTINCT ON (region, realm_slug, normalized_name)
+         id, region, realm_slug, normalized_name
+    FROM character_evidence_runs
+   WHERE status IN ('complete', 'partial')
+   ORDER BY region, realm_slug, normalized_name, completed_at DESC, id DESC
+), held AS (
+  SELECT evidence_run_id, raid_id, raid_name, boss_name, killed_at AS at,
+         true AS killed
+    FROM character_mythic_kills
+  UNION ALL
+  SELECT evidence_run_id, raid_id, raid_name, boss_name, attempted_at, false
+    FROM character_mythic_wipes
+), marks AS (
+  SELECT newest.id, tier.raid_id
+    FROM newest
+    JOIN character_terminal_tiers tier USING (region, realm_slug, normalized_name)
+   WHERE tier.domain = 'kills'
+     AND tier.collection_version >= 2 -- CURRENT_COLLECTION_VERSIONS.kills
+), outstanding AS (
+  SELECT held.evidence_run_id, held.raid_id, min(held.raid_name) AS raid_name,
+         min(held.at) AS oldest, bool_or(held.killed) AS has_kill,
+         array_agg(DISTINCT held.boss_name) AS bosses
+    FROM held
+   WHERE held.evidence_run_id IN (SELECT id FROM marks)
+     AND NOT EXISTS (
+       SELECT 1 FROM marks
+        WHERE marks.id = held.evidence_run_id
+          AND marks.raid_id = held.raid_id
+     )
+   GROUP BY held.evidence_run_id, held.raid_id
+), floor_holder AS (
+  SELECT DISTINCT ON (evidence_run_id) *
+    FROM outstanding
+   ORDER BY evidence_run_id, oldest, raid_id
+)
+SELECT raid_id, raid_name, has_kill,
+       count(DISTINCT evidence_run_id) AS characters,
+       min(oldest) AS oldest,
+       array_agg(DISTINCT boss) AS bosses
+  FROM floor_holder
+ CROSS JOIN LATERAL unnest(bosses) AS boss
+ GROUP BY raid_id, raid_name, has_kill
+ ORDER BY characters DESC, raid_id;
+```
+
+How to read a row:
+
+- **A raid that is still open** is right to hold the floor.
+- **A closed raid with `has_kill = false`** holds only wipes. Nothing marks it,
+  on purpose: it would save very little, and a permanent mark could hide a log
+  uploaded late that holds the character's first kill (#847).
+- **A closed raid with kills** waits for a scan that finishes. One that stops at
+  page five (`history_limit`) marks nothing.
+- **Any other name** is a zone or boss the catalogue cannot place. Look for the
+  boss in `bosses`. A reviewed alias in `raid-catalogue.ts`, or a dungeon entry
+  in `dungeon-catalogue.ts`, fixes it.
+- **A dungeon** can show until the character's next publication drops its rows.
+  The code already ignores it.

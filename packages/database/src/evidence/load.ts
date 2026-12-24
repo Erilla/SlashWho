@@ -365,10 +365,10 @@ export async function loadPositiveEvidenceForPartial(
   return {
     kills: kills.rows
       .map(mapCharacterMythicKill)
-      .filter((kill) => !isNonRaidZone(kill.raidName)),
+      .filter((kill) => !isNonRaidZone(kill.raidName, kill.bossName)),
     wipes: wipes.rows
       .map(mapCharacterMythicWipe)
-      .filter((wipe) => !isNonRaidZone(wipe.raidName))
+      .filter((wipe) => !isNonRaidZone(wipe.raidName, wipe.bossName))
   };
 }
 

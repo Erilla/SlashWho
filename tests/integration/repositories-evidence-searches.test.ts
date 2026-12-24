@@ -2279,8 +2279,83 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the thirteen queries the document describes", () => {
-        expect(queries).toHaveLength(13);
+      it("finds exactly the fourteen queries the document describes", () => {
+        expect(queries).toHaveLength(14);
+      });
+
+      it("lists what holds each character's scan floor (#847)", async () => {
+        const at = new Date("2026-08-20T12:00:00.000Z");
+        const publish = async (
+          key: typeof rootKey | typeof altKey,
+          completedAt: Date,
+          kills: ReturnType<typeof mythicKill>[],
+          wipes: ReturnType<typeof mythicWipe>[],
+          markedRaidIds: string[]
+        ) => {
+          const runId = await reserveRun(key, completedAt);
+          await repositories.evidence.publish(runId, {
+            state: "complete",
+            limitationCode: null,
+            parseLimitationCode: null,
+            kills,
+            wipes,
+            tierBests: [],
+            completedAt
+          });
+          await repositories.evidence.markTerminalTiers(
+            key,
+            markedRaidIds.map((raidId) => ({
+              raidId,
+              domain: "kills" as const
+            })),
+            completedAt
+          );
+        };
+        const marked = mythicKill({
+          raidId: "40",
+          raidName: "Marked Raid",
+          killedAt: "2026-01-01T20:00:00.000Z"
+        });
+        const wipe = mythicWipe({
+          raidId: "41",
+          raidName: "Wipes Only",
+          bossName: "Floor Boss",
+          attemptedAt: "2026-02-01T20:00:00.000Z"
+        });
+        const newer = mythicKill({
+          raidId: "42",
+          fightUrl: "https://www.warcraftlogs.com/reports/example#fight=2"
+        });
+        // Older than everything marked or held, but only in a superseded run.
+        await publish(
+          rootKey,
+          new Date(at.getTime() - 60_000),
+          [
+            mythicKill({
+              raidId: "39",
+              raidName: "Superseded",
+              killedAt: "2025-01-01T20:00:00.000Z"
+            })
+          ],
+          [],
+          []
+        );
+        await publish(rootKey, at, [marked, newer], [wipe], ["40"]);
+        // No mark, so no floor for anything to hold.
+        await publish(altKey, at, [newer], [], []);
+
+        const result = await pool.query(queries[13] as string);
+
+        expect(result.rows).toEqual([
+          {
+            raid_id: "41",
+            raid_name: "Wipes Only",
+            has_kill: false,
+            characters: "1",
+            oldest: new Date("2026-02-01T20:00:00.000Z"),
+            bosses: ["Floor Boss"]
+          }
+        ]);
       });
 
       it("compares fight-parse wall time before and after the overlap (#850)", async () => {

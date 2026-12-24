@@ -446,7 +446,7 @@ function catalogueEncounter(evidence: {
   bossName: string;
   journalBossId: string | null;
 }): RaidCatalogueEncounter | null {
-  if (isNonRaidZone(evidence.raidName)) return null;
+  if (isNonRaidZone(evidence.raidName, evidence.bossName)) return null;
   return lookupRaidEncounterForEvidence(evidence);
 }
 
@@ -813,7 +813,7 @@ export function buildApplicantDossier(
       // A Mythic+ dungeon fight is expected noise in a character's reports. A
       // raid-shaped zone the catalogue cannot place is evidence going missing,
       // and silence there reads as "never killed it".
-      if (!isNonRaidZone(suppliedKill.raidName)) {
+      if (!isNonRaidZone(suppliedKill.raidName, suppliedKill.bossName)) {
         withhold("unmatched_encounter", suppliedKill);
       }
       continue;

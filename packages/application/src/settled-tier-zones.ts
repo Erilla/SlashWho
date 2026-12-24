@@ -40,7 +40,7 @@ export function finishedTierZones(
   const zones = new Map<string, FinishedTierZone>();
   const unfinished = new Set<string>();
   for (const kill of kills) {
-    if (isNonRaidZone(kill.raidName)) continue;
+    if (isNonRaidZone(kill.raidName, kill.bossName)) continue;
     const key = tierBestRaidId(kill);
     if (unfinished.has(key)) continue;
     const evidence = {

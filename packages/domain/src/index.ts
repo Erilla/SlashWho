@@ -143,3 +143,4 @@ export type { GroupRunFact, GroupSweepState } from "./group-freshness";
 export { groupPageMembers, groupPageMakers } from "./character-connections";
 export { DISCOVERY_SOURCES } from "./deduplicate";
 export { groupMemberFacts } from "./group-freshness";
+export { warcraftLogsReportCode } from "./warcraftlogs-report-code";

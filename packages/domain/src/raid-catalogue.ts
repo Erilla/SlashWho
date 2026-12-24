@@ -384,11 +384,14 @@ const raiderIoBossSlugOverrides = new Map<string, string>([
  * lookup, on the same terms as a Journal name: Warcraft Logs files Ny'alotha
  * kills under the zone name `Ny'alotha`, which names no Journal raid, so only
  * the boss can place them. `Wrathion` is here for that lookup alone -- inside
- * the raid, the legacy-prefix rule already reaches it.
+ * the raid, the legacy-prefix rule already reaches it. `Za'qul` is the same: some
+ * Eternal Palace fights carry only a report's zone, `Ny'alotha` or `Mythic+
+ * Dungeons`, and unplaced they kept that whole zone from ever settling (#847).
  */
 const warcraftLogsBossAliases = new Map<string, readonly string[]>([
   ["2025", ["The Defense of Eonar"]],
   ["2334", ["Mekkatorque"]],
+  ["2349", ["Za'qul"]],
   ["2368", ["Wrathion"]],
   ["2369", ["Prophet Skitra"]],
   ["2644", ["One-Armed Bandit"]]

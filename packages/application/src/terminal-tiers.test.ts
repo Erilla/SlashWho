@@ -315,6 +315,21 @@ describe("terminalTiersFrom, for a zone the catalogue cannot name", () => {
     ).toContainEqual({ raidId: "2913", domain: "kills" });
   });
 
+  it("marks the mixed Ny'alotha zone that holds a Za'qul kill (#847)", () => {
+    expect(
+      input({
+        kills: [
+          kill("24", "Ny'alotha", "2020-05-01T20:00:00.000Z", {
+            bossName: "Maut"
+          }),
+          kill("24", "Ny'alotha", "2020-01-10T20:00:00.000Z", {
+            bossName: "Za'qul"
+          })
+        ]
+      })
+    ).toContainEqual({ raidId: "24", domain: "kills" });
+  });
+
   it("never marks a Mythic dungeon", () => {
     expect(
       input({
@@ -431,6 +446,50 @@ describe("killScanFloorFrom", () => {
         []
       )
     ).toBe("2026-06-01T00:00:00.000Z");
+  });
+
+  it("is not pinned by dungeon bosses filed under another zone name", () => {
+    expect(
+      killScanFloorFrom(
+        terminalKills,
+        [
+          kill(
+            "1753",
+            "The Seat of the Triumvirate",
+            "2017-12-01T21:00:00.000Z",
+            { bossName: "L'ura" }
+          ),
+          kill("2738", "K'aresh", "2025-09-01T21:00:00.000Z", {
+            bossName: "So'leah"
+          }),
+          kill("42", concluded, "2026-06-01T00:00:00.000Z")
+        ],
+        [
+          {
+            ...wipe("2738", "2025-09-01T20:00:00.000Z", "K'aresh"),
+            bossName: "So'azmi"
+          }
+        ]
+      )
+    ).toBe("2026-06-01T00:00:00.000Z");
+  });
+
+  it("is still pinned by an unknown boss in K'aresh", () => {
+    const at = "2025-09-01T21:00:00.000Z";
+    const held = [kill("42", concluded, "2026-06-01T00:00:00.000Z")];
+    const bossName = "A Boss Nobody Has Catalogued";
+    expect(
+      killScanFloorFrom(
+        terminalKills,
+        [kill("2738", "K'aresh", at, { bossName }), ...held],
+        []
+      )
+    ).toBe(at);
+    expect(
+      killScanFloorFrom(terminalKills, held, [
+        { ...wipe("2738", at, "K'aresh"), bossName }
+      ])
+    ).toBe(at);
   });
 
   it("is not pinned by a Mythic+ season zone", () => {

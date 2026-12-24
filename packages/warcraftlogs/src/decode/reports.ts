@@ -265,7 +265,7 @@ export function firstKillReports(
       // dungeon is dropped -- a zone in neither catalogue is a raid nobody can
       // place, and still collected, because silence there reads as "never
       // killed it" (#346).
-      if (isNonRaidZone(fightRaidName)) continue;
+      if (isNonRaidZone(fightRaidName, bossName)) continue;
       if (!bossName) return schemaDrift();
 
       const evidenceAtMilliseconds = reportStartTime + fightEndTime;

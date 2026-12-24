@@ -2,6 +2,7 @@ import {
   raiderIoRaidContentWindowEnd,
   STORED_KILL_MATCH_MS,
   supportedRegions,
+  warcraftLogsReportCode,
   type CharacterKey
 } from "@slashwho/domain";
 import {
@@ -247,9 +248,7 @@ export function storedKillReportCodes(
   const codes = new Set<string>();
   for (const kill of storedKills) {
     if (terminalKillRaidIds.has(kill.raidId)) continue;
-    const code = kill.reportUrl?.match(
-      /\/reports\/([A-Za-z0-9]+)(?:[/?#]|$)/
-    )?.[1];
+    const code = warcraftLogsReportCode(kill.reportUrl);
     if (code) codes.add(code);
   }
   return [...codes];

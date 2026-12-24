@@ -66,6 +66,7 @@ function stage(
     wipes: [],
     tierBests: [],
     completedAt: "2026-09-18T13:26:00.000Z",
+    unreadStoredReports: { reportCodes: [], raidIds: [] },
     ...overrides
   };
 }
@@ -359,9 +360,45 @@ describe("recoverAbandonedEvidenceRuns", () => {
       // Likewise: a stage from before this field recorded no attempts, and
       // reading its silence as "none" only costs a re-request.
       parsedFightUrls: [],
+      unreadStoredReports: { reportCodes: [], raidIds: [] },
       completedAt: new Date("2026-09-18T13:26:00.000Z")
     });
     expect(evidence.releaseAbandoned).not.toHaveBeenCalled();
+  });
+
+  it("keeps everything and finishes no raid for a stage that cannot say what it left unread", async () => {
+    // Break caught: a stage an older worker wrote has no list (#847). Read as
+    // an empty one, recovering a light run would drop evidence it never read.
+    const { unreadStoredReports, ...older } = stage({
+      kills: [settledKill],
+      troubledRaidIds: { parses: [], tierBests: [] }
+    });
+    expect(unreadStoredReports).toBeDefined();
+    const evidence = evidenceFor(
+      [
+        {
+          runId: "run-older",
+          key,
+          queueJobId: "job-dead",
+          startedAt: new Date("2026-09-18T13:25:00.000Z"),
+          createdAt: new Date("2026-09-18T13:24:00.000Z")
+        }
+      ],
+      { "run-older": older }
+    );
+
+    await recoverAbandonedEvidenceRuns(evidence, queueFor(["job-dead"]), {
+      startedBefore,
+      reservedBefore,
+      settleMs,
+      limit: 50
+    });
+
+    expect(evidence.publish).toHaveBeenCalledWith(
+      "run-older",
+      expect.objectContaining({ unreadStoredReports: "unknown" })
+    );
+    expect(evidence.markTerminalTiers).not.toHaveBeenCalled();
   });
 
   it("carries a staged retry deadline through, so the resume pass can take it", async () => {

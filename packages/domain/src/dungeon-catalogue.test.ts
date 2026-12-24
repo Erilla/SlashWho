@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import dungeonCatalogue from "./dungeon-catalogue.generated.json";
 import { isKnownDungeonZone, isNonRaidZone } from "./dungeon-catalogue";
@@ -25,6 +25,42 @@ it("recognizes the Mythic dungeons a veteran's history is full of", () => {
 it("recognizes a dungeon however Warcraft Logs punctuates it", () => {
   expect(isKnownDungeonZone("tazavesh the veiled market")).toBe(true);
   expect(isKnownDungeonZone("  Operation:  Mechagon  ")).toBe(true);
+});
+
+it("recognizes the Seat of the Triumvirate under its in-game name", () => {
+  // The Journal has no article, Warcraft Logs' game zone does (#847).
+  for (const bossName of [
+    "L'ura",
+    "Saprish",
+    "Viceroy Nezhar",
+    "Zuraal the Ascended"
+  ]) {
+    expect(isNonRaidZone("The Seat of the Triumvirate", bossName)).toBe(true);
+  }
+});
+
+describe("K'aresh, the outdoor zone Tazavesh is filed under (#847)", () => {
+  it.each([
+    "Hylbrande",
+    "Mailroom Mayhem",
+    "Myza's Oasis",
+    "So'azmi",
+    "So'leah",
+    "The Grand Menagerie",
+    "Timecap'n Hooktail",
+    "Zo'phex the Sentinel"
+  ])("is a dungeon for %s", (bossName) => {
+    expect(isNonRaidZone("K'aresh", bossName)).toBe(true);
+    // The boss alone proves nothing: only the pair does.
+    expect(isNonRaidZone("Manaforge Omega", bossName)).toBe(false);
+  });
+
+  it.each(["A Boss Nobody Has Catalogued", "Plexus Sentinel", "", undefined])(
+    "stays unplaced for %s",
+    (bossName) => {
+      expect(isNonRaidZone("K'aresh", bossName)).toBe(false);
+    }
+  );
 });
 
 it("never claims a raid is a dungeon", () => {

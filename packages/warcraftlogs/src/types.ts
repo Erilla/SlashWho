@@ -444,6 +444,12 @@ export type WarcraftLogsReportResult =
        * searching for these for a while. Absent when none qualified.
        */
       attendanceSearchedEmpty?: readonly WarcraftLogsVerifiedKill[];
+      /**
+       * Stored reports a finished scan left unread because
+       * `leaveStoredReportsUnread` was set. The run says nothing about what
+       * they hold, so a complete publish must carry it forward.
+       */
+      unreadStoredReportCodes?: readonly string[];
       /** Present only when a tier search was asked for. */
       tierSearch?: WarcraftLogsTierSearchOutcome;
       /** Position after a capped ranked search; null means it completed. */
@@ -636,6 +642,12 @@ export interface WarcraftLogsGateway {
        * provider, so a Raider.IO failure cannot drop what it once helped find.
        */
       storedKillReportCodes?: readonly string[];
+      /**
+       * Name the stored reports a finished scan did not read, in
+       * `unreadStoredReportCodes`, instead of re-reading them. For a light
+       * refresh, whose one request is its page (#847).
+       */
+      leaveStoredReportsUnread?: boolean;
       /**
        * A targeted collection that deliberately reads no history (#450).
        * Requires a request cap of zero. Unlike a parse-only resume, whose zero

@@ -1,3 +1,4 @@
+import { warcraftLogsReportCode } from "@slashwho/domain";
 import { parsePerformanceValues } from "../mappers";
 import type {
   CharacterMythicKillInput,
@@ -74,7 +75,13 @@ export interface StoredEvidenceForMerge {
 
 export type EvidencePublishInput = Pick<
   Parameters<EvidenceRepository["publish"]>[1],
-  "state" | "completedAt" | "kills" | "wipes" | "tierBests" | "parsedFightUrls"
+  | "state"
+  | "completedAt"
+  | "kills"
+  | "wipes"
+  | "tierBests"
+  | "parsedFightUrls"
+  | "unreadStoredReports"
 >;
 
 export interface MergedKill {
@@ -112,25 +119,32 @@ export function mergePublishedEvidence(
   // confirmed by the latest explicit search of each tier. An ordinary
   // history scan cannot re-find those old exact reports through
   // recentReports. Every other raid keeps the contract where a kill a
-  // complete run stopped finding stops being claimed. A targeted
-  // search is only ever additive, whatever its state.
+  // complete run stopped finding stops being claimed, unless the run says it
+  // left that kill's report unread (#847). A targeted search is only ever
+  // additive, whatever its state.
+  const unreadCodes = new Set(
+    typeof input.unreadStoredReports === "object"
+      ? input.unreadStoredReports.reportCodes
+      : []
+  );
+  const kept = (row: Readonly<{ raidId: string; reportUrl: string }>) =>
+    stored.terminalKillRaidIds.has(row.raidId) ||
+    unreadCodes.has(warcraftLogsReportCode(row.reportUrl) ?? "");
   const previous =
-    input.state === "partial" || targeted
+    input.state === "partial" ||
+    targeted ||
+    input.unreadStoredReports === "unknown"
       ? stored.positive
       : {
           kills: [
             ...new Map(
               [
                 ...stored.tierSearchKills,
-                ...stored.positive.kills.filter((kill) =>
-                  stored.terminalKillRaidIds.has(kill.raidId)
-                )
+                ...stored.positive.kills.filter(kept)
               ].map((kill) => [kill.fightUrl, kill] as const)
             ).values()
           ],
-          wipes: stored.positive.wipes.filter((wipe) =>
-            stored.terminalKillRaidIds.has(wipe.raidId)
-          )
+          wipes: stored.positive.wipes.filter(kept)
         };
   const incomingFightUrls = new Set(input.kills.map((kill) => kill.fightUrl));
   // Fights this run got a ranking answer about, whatever the answer
