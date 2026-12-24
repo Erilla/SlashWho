@@ -1,7 +1,7 @@
 "use client";
 
 import type { ApplicantDossier } from "@slashwho/contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 // The raids are subsections of this heading, so it stays lit while one of
@@ -69,7 +69,7 @@ function raidEvidence(raid: Raid): RaidEvidence {
   return { state, label: raidEvidenceLabels[state] };
 }
 
-export function DossierSectionNavigation({
+export const DossierSectionNavigation = memo(function DossierSectionNavigation({
   raids,
   hasGuildHistory = false,
   hasLimitations
@@ -385,4 +385,4 @@ export function DossierSectionNavigation({
       </ol>
     </nav>
   );
-}
+});

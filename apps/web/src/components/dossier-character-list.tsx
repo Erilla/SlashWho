@@ -1,6 +1,6 @@
 import type { DossierCharacter } from "@slashwho/contracts";
 import { canonicalCharacterId } from "@slashwho/domain";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import type { CharacterVisibilityControls } from "../lib/use-character-visibility";
 
@@ -47,7 +47,7 @@ const evidenceStateLabel = {
   scanning: "Evidence currently being scanned"
 } as const;
 
-export function DossierCharacterList({
+export const DossierCharacterList = memo(function DossierCharacterList({
   characters,
   onCharacterAdded,
   onCharactersChanged,
@@ -230,4 +230,4 @@ export function DossierCharacterList({
       ) : null}
     </section>
   );
-}
+});

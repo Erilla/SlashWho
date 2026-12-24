@@ -826,7 +826,7 @@ function RaidArtwork({ raid }: { raid: Raid }) {
   ) : null;
 }
 
-export function DossierRaidList({
+export const DossierRaidList = memo(function DossierRaidList({
   raids,
   limitations = [],
   loading = false,
@@ -943,4 +943,4 @@ export function DossierRaidList({
       )}
     </section>
   );
-}
+});
