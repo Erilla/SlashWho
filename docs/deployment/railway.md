@@ -383,9 +383,10 @@ console.table(Object.fromEntries(["dossier_research_status",
 ```
 
 A full dossier read also checks, in the background, whether the character's
-connected-character sweep is due. That work is on no `http_request`. Each check
-writes one `fingerprint_sweep_scheduled` instead (#862), read with
-`--filter "@event:fingerprint_sweep_scheduled"`:
+connected-character sweep is due. Those calls are in no request's `dbCalls` or
+`dbMs`; any wait for a database client while the request is still open does count
+in its `dbPoolWait*` fields. Each check writes one `fingerprint_sweep_scheduled`
+instead (#862), read with `--filter "@event:fingerprint_sweep_scheduled"`:
 
 | Field             | Meaning                                                                                                                                |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
