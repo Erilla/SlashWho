@@ -175,7 +175,15 @@ export type CreateDiscoveryQueueOptions = {
   onError?: DatabaseErrorHandler | undefined;
   /** Told about each pg-boss `warning`, by closed type only (#868). */
   onWarning?: ((warningType: QueueWarningType) => void) | undefined;
+  /**
+   * How often the discovery and admission workers look for work. For tests
+   * only: a long interval shows which jobs were woken for, not polled for.
+   */
+  sweepPollSeconds?: number | undefined;
 };
+
+/** How often the discovery and admission workers look for work. */
+const SWEEP_QUEUE_POLL_SECONDS = 0.5;
 
 /**
  * How often to look for a job only a schedule sends (#843). Nobody waits on
@@ -360,6 +368,7 @@ export function createDiscoveryQueue(
   let groupRejoinNoticesRegistered = false;
   let characterEvidenceRegistered = false;
   let acceptingFingerprintAdmissions = false;
+  const sweepPollSeconds = options.sweepPollSeconds ?? SWEEP_QUEUE_POLL_SECONDS;
 
   async function settleInFlight(timeoutMs: number): Promise<void> {
     const executions = [...inFlight];
@@ -546,7 +555,7 @@ export function createDiscoveryQueue(
         { pollingIntervalSeconds: number; includeMetadata: true }
       >(
         discoverCharacterQueueName,
-        { pollingIntervalSeconds: 0.5, includeMetadata: true },
+        { pollingIntervalSeconds: sweepPollSeconds, includeMetadata: true },
         async ([job]) => {
           if (!job) return;
           const execution = (async () => {
@@ -616,7 +625,7 @@ export function createDiscoveryQueue(
         { pollingIntervalSeconds: number; includeMetadata: true }
       >(
         fingerprintAdmissionQueueName,
-        { pollingIntervalSeconds: 0.5, includeMetadata: true },
+        { pollingIntervalSeconds: sweepPollSeconds, includeMetadata: true },
         async ([job]) => {
           if (!job || !acceptingFingerprintAdmissions) return;
           const execution = (async () => {
