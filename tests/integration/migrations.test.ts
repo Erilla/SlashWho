@@ -194,7 +194,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-55).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-56).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -250,7 +250,8 @@ describe("database migrations", () => {
       { idx: 83, tag: "0084_superseded_evidence_pruned_at" },
       { idx: 84, tag: "0085_evidence_run_slot_wait" },
       { idx: 85, tag: "0086_evidence_run_cost_opening" },
-      { idx: 86, tag: "0087_evidence_run_cost_reasons" }
+      { idx: 86, tag: "0087_evidence_run_cost_reasons" },
+      { idx: 87, tag: "0088_evidence_run_service_fallback" }
     ]);
   });
 
@@ -501,6 +502,49 @@ describe("database migrations", () => {
           raiderio_limitation_code: null,
           limitation_query: null
         }))
+      );
+    } finally {
+      await stop();
+    }
+  });
+
+  it("leaves a stored run's key marker unknown, and widens the credentials class (#856)", async () => {
+    // Break caught: a default of false would claim an older run was reserved
+    // without a key, and a NOT NULL column would refuse the old web's inserts.
+    const { pool, stop } = await startPostgres();
+    try {
+      await runMigrationsThrough(pool, "0087_evidence_run_cost_reasons");
+      const oldWebReserves = async (name: string) =>
+        (
+          await pool.query<{ id: string }>(
+            `INSERT INTO character_evidence_runs (region, realm_slug, normalized_name)
+             VALUES ('eu', 'hyjal', $1) RETURNING id`,
+            [name]
+          )
+        ).rows[0]!.id;
+      const id = await oldWebReserves("fallbackbefore");
+      const cost = (attempt: number, credentials: string) =>
+        pool.query(
+          `INSERT INTO character_evidence_run_costs
+             (run_id, attempt, outcome, credentials, request_cap_used,
+              parse_request_cap_used)
+           VALUES ($1, $2, 'complete', $3, 300, 24)`,
+          [id, attempt, credentials]
+        );
+      await cost(1, "own");
+      await cost(2, "visitor");
+
+      await runMigrations(pool);
+
+      await oldWebReserves("fallbackafter");
+      const markers = await pool.query(
+        "SELECT reserved_with_visitor_key AS marker FROM character_evidence_runs"
+      );
+      expect(markers.rows).toEqual([{ marker: null }, { marker: null }]);
+      await cost(3, "own");
+      await cost(4, "service_fallback");
+      await expect(cost(5, "someone")).rejects.toThrow(
+        "character_evidence_run_costs_credentials_check"
       );
     } finally {
       await stop();

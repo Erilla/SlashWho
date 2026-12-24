@@ -428,6 +428,12 @@ export interface CharacterEvidenceRun {
   wclClientSecretEncrypted: string | null;
   accountCredentialOwnerId?: string | null;
   accountCredentialVersion?: number | null;
+  /**
+   * Reserved with a visitor's or an account's key (#856). It outlives the key,
+   * so a claim that finds none can say the run fell back. Absent when it was
+   * not, or when the run predates the marker.
+   */
+  reservedWithVisitorKey?: boolean;
   /** The character's class, carried so evidence collection can resolve shared specialisation names. */
   className: string | null;
   /** What the run was reserved to do; see `EvidenceRunMode`. */
@@ -1215,6 +1221,14 @@ export type EvidenceRunCostOpening = Readonly<
 >;
 
 /**
+ * Whose allowance an attempt spent, as a class and never an identity.
+ * `service_fallback` spent the service's, like `own`, on a run reserved with a
+ * visitor's key that was gone or unusable at claim (#856). A query about the
+ * service's allowance has to count both.
+ */
+export type EvidenceRunCostCredentials = "own" | "visitor" | "service_fallback";
+
+/**
  * What one attempt of an evidence run spent, and the configuration it spent it
  * under. Written once per attempt, from the same record the `evidence_job` log
  * line is built from, so the table and the log can never disagree.
@@ -1224,8 +1238,7 @@ export type EvidenceRunCost = Readonly<{
   attempt: number;
   /** How the attempt ended, as `evidence_job` names it. */
   outcome: string;
-  /** Whose allowance was spent, as the class the budget arithmetic branches on. */
-  credentials: "own" | "visitor";
+  credentials: EvidenceRunCostCredentials;
   limitationCode: string | null;
   parseLimitationCode: string | null;
   /**
@@ -1753,19 +1766,20 @@ export interface EvidenceRepository {
    * completion path; this is the backstop for a run whose job never reaches
    * either (a crash, a timeout, a killed process between `claim()` and
    * `publish()`/`fail()`), so ciphertext never outlives the run by more than
-   * the retention window. Returns the number of rows cleared.
+   * the retention window. Returns the runs whose keys were cleared, settled
+   * and still active apart: only an active one can go on to fall back.
    *
    * Two cutoffs, because a still-active run may legitimately be waiting: a
    * points-budget refusal defers it for up to five attempts of 1800 seconds.
    * Stripping its credentials mid-flight would not fail the run -- it would
-   * silently fall back to the worker's shared account and spend the wrong
-   * allowance on a visitor's dossier. `active` must therefore outlive the
-   * longest deferral chain; `settled` applies to everything else.
+   * fall back to the worker's shared account and spend the wrong allowance on
+   * a visitor's dossier, costed as `service_fallback`. `active` must therefore
+   * outlive the longest deferral chain; `settled` applies to everything else.
    */
   clearStaleCredentials(cutoffs: {
     settled: Date;
     active: Date;
-  }): Promise<number>;
+  }): Promise<Readonly<{ settled: number; active: number }>>;
   /**
    * Persisted runs, projected only to the fields the operator monitor displays:
    * every unsettled and failed run, plus the `completedLimit` most recently

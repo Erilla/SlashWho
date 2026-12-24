@@ -3746,6 +3746,7 @@ describe("applicant evidence job handler", () => {
           claim: async (id) => ({
             ...run,
             id,
+            reservedWithVisitorKey: true,
             wclClientIdEncrypted: encryptCredential("user-id", encryptionKey),
             wclClientSecretEncrypted: encryptCredential(
               "user-secret",
@@ -3781,6 +3782,81 @@ describe("applicant evidence job handler", () => {
         expect(serialized).not.toContain("user-id");
         expect(serialized).not.toContain("user-secret");
       });
+
+      it.each([
+        {
+          why: "the hourly cleanup cleared a visitor's queued key",
+          claimed: { reservedWithVisitorKey: true }
+        },
+        {
+          why: "the account's saved key was replaced or removed",
+          claimed: {
+            reservedWithVisitorKey: true,
+            accountCredentialOwnerId: "alice",
+            accountCredentialVersion: 4
+          }
+        },
+        {
+          why: "a run from before the marker was bound to a deleted account",
+          claimed: {
+            accountCredentialOwnerId: null,
+            accountCredentialVersion: 4
+          }
+        }
+      ])(
+        "records a fallback to the service allowance when $why (#856)",
+        async ({ claimed }) => {
+          // Break caught: such a run spent the service's points and was costed
+          // `own`, so nothing said it had been reserved with a visitor's key.
+          const openings: EvidenceRunCostOpening[] = [];
+          const { costs, store: evidence } = recordingStore({
+            claim: async (id) => ({ ...run, id, ...claimed }),
+            openRunCost: async (opening) => {
+              openings.push(opening);
+            }
+          });
+          const createWarcraftLogsGateway = vi.fn();
+          const serviceSearch = vi.fn(async () => ({
+            kind: "evidence" as const,
+            troubledRaidIds: { parses: [], tierBests: [] },
+            parsedFightUrls: [],
+            tierBests: [],
+            kills: [],
+            wipes: []
+          }));
+          const options = {
+            ...baseOptions(),
+            warcraftLogs: { ...openGate, getFirstKillReports: serviceSearch },
+            createWarcraftLogsGateway,
+            resolveAccountWarcraftLogs: async () => null,
+            decryptionKey: encryptionKey
+          };
+
+          await handlerFor({ ...options, evidence }).execute("run-fallback");
+
+          // It still runs, on the service's own allowance.
+          expect(createWarcraftLogsGateway).not.toHaveBeenCalled();
+          expect(serviceSearch).toHaveBeenCalledOnce();
+          expect(openings).toEqual([
+            expect.objectContaining({ credentials: "service_fallback" })
+          ]);
+          expect(costs).toEqual([
+            expect.objectContaining({ credentials: "service_fallback" })
+          ]);
+          expect(JSON.stringify([openings, costs])).not.toContain("alice");
+
+          // And on the caps an ordinary service run is given.
+          const own = recordingStore();
+          await handlerFor({ ...options, evidence: own.store }).execute(
+            "run-own"
+          );
+          expect(own.costs[0]!.credentials).toBe("own");
+          expect(costs[0]!.requestCapUsed).toBe(own.costs[0]!.requestCapUsed);
+          expect(costs[0]!.parseRequestCapUsed).toBe(
+            own.costs[0]!.parseRequestCapUsed
+          );
+        }
+      );
 
       it("names the allowance as a visitor's when their credentials fail to decrypt", async () => {
         // Break caught: deciding whose allowance a run spends in the same

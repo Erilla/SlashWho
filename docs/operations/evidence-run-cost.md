@@ -248,7 +248,7 @@ WITH attempts AS (
          ) AS cancelled_so_far
   FROM character_evidence_run_costs
   WHERE recorded_at >= now() - interval '1 day'
-    AND credentials = 'own'
+    AND credentials IN ('own', 'service_fallback')
 ),
 handovers AS (
   SELECT recorded_at,
@@ -279,8 +279,9 @@ ORDER BY recorded_at, run_id, attempt;
 ```
 
 A row whose `unaccounted_spend` is above about `0.01` is the marker. Scoped to
-`credentials = 'own'` on purpose: a visitor's run draws on their own account's
-counter, so its readings are not comparable to the worker's or to each other's.
+`own` and `service_fallback` on purpose: a visitor's run draws on their own
+account's counter, so its readings are not comparable to the worker's or to each
+other's.
 
 `cancelled_between` is how many cancelled attempts opened between the two
 readings (#890). When it is above zero, the gap holds their spend: suspect the
@@ -1180,7 +1181,7 @@ WITH openings AS (
          END AS opened_at
   FROM character_evidence_run_costs
   WHERE recorded_at >= now() - interval '7 days'
-    AND credentials = 'own'
+    AND credentials IN ('own', 'service_fallback')
     AND points_remaining_before IS NOT NULL
 )
 SELECT cancelled.run_id,
@@ -1381,3 +1382,47 @@ How to read a row:
   in `dungeon-catalogue.ts`, fixes it.
 - **A dungeon** can show until the character's next publication drops its rows.
   The code already ignores it.
+
+## Whose allowance a run spent
+
+`credentials` is a class, never an identity:
+
+| Value              | The attempt spent                                                    |
+| ------------------ | -------------------------------------------------------------------- |
+| `own`              | the service's allowance, on a run reserved without a key             |
+| `visitor`          | the allowance of the visitor's or account's key it was reserved with |
+| `service_fallback` | the service's allowance, on a run whose reserved key was not usable  |
+
+A `service_fallback` attempt (#856) belongs to a run reserved with a key that
+was gone or unusable when a worker looked for it: the hourly cleanup cleared a
+queued key after six hours, or the account's saved key was replaced or removed.
+It collects as any service run does, under the same caps. Before #856 it was
+recorded as `own`. **Anything about the service's allowance has to count both.**
+
+`character_evidence_runs.reserved_with_visitor_key` is what the run was reserved
+with, and outlives the key. Null is a run from before the column.
+
+This lists what runs reserved with a key went on to spend. A `fell_back` above
+zero is a visitor's search paid for by the service. A `marked_own` is an attempt
+that ended before it settled on a key, such as one that republished a stored
+collection, and spent nothing.
+
+```sql
+SELECT run.reserved_with_visitor_key,
+       count(*) AS attempts,
+       count(*) FILTER (WHERE cost.credentials = 'visitor') AS on_their_key,
+       count(*) FILTER (
+         WHERE cost.credentials = 'service_fallback'
+       ) AS fell_back,
+       count(*) FILTER (WHERE cost.credentials = 'own') AS marked_own,
+       round(
+         sum(cost.points_spent) FILTER (
+           WHERE cost.credentials = 'service_fallback'
+         )::numeric, 2
+       ) AS service_points_spent
+FROM character_evidence_run_costs cost
+JOIN character_evidence_runs run ON run.id = cost.run_id
+WHERE cost.recorded_at >= now() - interval '28 days'
+GROUP BY run.reserved_with_visitor_key
+ORDER BY run.reserved_with_visitor_key;
+```

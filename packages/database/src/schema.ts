@@ -1174,6 +1174,10 @@ export const characterEvidenceRuns = pgTable(
       { onDelete: "set null" }
     ),
     accountCredentialVersion: integer("account_credential_version"),
+    // Whether the run was reserved with a visitor's or an account's key
+    // (#856). A class, never an identity, and it outlives the key: a claim
+    // that finds none is costed as a fallback. Null is a run from before it.
+    reservedWithVisitorKey: boolean("reserved_with_visitor_key"),
     // What the run was reserved to do. `tier_search` is a targeted collection
     // of one tier's guild attendance and ranked kills, asked for from the
     // dossier (#435, #450). It lives on the run rather than only in the queue
@@ -1374,6 +1378,8 @@ export const characterEvidenceRunCosts = pgTable(
      * Whose allowance was spent, as a class rather than an identity: the scan
      * share `evidenceRunBudget` grants branches on exactly this, and anything
      * narrower would put a visitor identifier in this table.
+     * `service_fallback` spent the service's allowance on a run reserved with
+     * a visitor's key that was gone or unusable at claim (#856).
      */
     credentials: text("credentials").notNull(),
     /**
@@ -1574,7 +1580,7 @@ export const characterEvidenceRunCosts = pgTable(
     index("character_evidence_run_costs_recorded_idx").on(table.recordedAt),
     check(
       "character_evidence_run_costs_credentials_check",
-      sql`${table.credentials} in ('own', 'visitor')`
+      sql`${table.credentials} in ('own', 'visitor', 'service_fallback')`
     ),
     check(
       "character_evidence_run_costs_raiderio_limitation_check",

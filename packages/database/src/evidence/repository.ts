@@ -287,10 +287,10 @@ export function createEvidenceRepositories(
                wcl_client_id_encrypted, wcl_client_secret_encrypted, account_credential_owner_id, account_credential_version,
                light_refresh, origin,
                root_region, root_realm_slug, root_normalized_name,
-               correlation_id)
+               correlation_id, reserved_with_visitor_key)
              VALUES ($1, $2, $3,
                      CASE WHEN $4::text IS NULL THEN 'full' ELSE 'tier_search' END,
-                     $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                     $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
              RETURNING ${evidenceRunColumns()}`,
         [
           key.region,
@@ -317,7 +317,8 @@ export function createEvidenceRepositories(
           root?.region ?? null,
           root?.realm ?? null,
           root?.name ?? null,
-          runCorrelationId(correlationId)
+          runCorrelationId(correlationId),
+          Boolean(credentials)
         ]
       );
       const reservedRun = mapEvidenceRun(one(inserted));
@@ -622,8 +623,9 @@ export function createEvidenceRepositories(
             `INSERT INTO character_evidence_runs
                (region, realm_slug, normalized_name, mode, tier_search_raid_id, created_at, account_credential_owner_id, account_credential_version, origin,
                 root_region, root_realm_slug, root_normalized_name, correlation_id,
-                wcl_client_id_encrypted, wcl_client_secret_encrypted)
-             VALUES ($1, $2, $3, 'tier_search', $4, $5, $6, $7, 'tier_search', $8, $9, $10, $11, $12, $13)
+                wcl_client_id_encrypted, wcl_client_secret_encrypted,
+                reserved_with_visitor_key)
+             VALUES ($1, $2, $3, 'tier_search', $4, $5, $6, $7, 'tier_search', $8, $9, $10, $11, $12, $13, $14)
              RETURNING ${columns}`,
             [
               key.region,
@@ -638,7 +640,8 @@ export function createEvidenceRepositories(
               root?.name ?? null,
               runCorrelationId(correlationId),
               credentials?.wclClientIdEncrypted ?? null,
-              credentials?.wclClientSecretEncrypted ?? null
+              credentials?.wclClientSecretEncrypted ?? null,
+              Boolean(credentials)
             ]
           );
           const run = mapEvidenceRun(one(inserted));
@@ -1918,20 +1921,28 @@ export function createEvidenceRepositories(
         }
         // A run still in the active set keeps its credentials for the longer
         // window: it may simply be waiting out a points-budget deferral, and a
-        // run stripped mid-flight does not fail -- it quietly spends the
-        // worker's shared allowance instead of the visitor's.
-        const result = await pool.query(
-          `UPDATE character_evidence_runs
-           SET wcl_client_id_encrypted = NULL, wcl_client_secret_encrypted = NULL
-           WHERE created_at < CASE
-                   WHEN status IN ('queued', 'running', 'retrying')
-                     THEN $2::timestamptz
-                   ELSE $1::timestamptz
-                 END
-             AND (wcl_client_id_encrypted IS NOT NULL OR wcl_client_secret_encrypted IS NOT NULL)`,
+        // run stripped mid-flight does not fail -- it spends the worker's
+        // shared allowance instead of the visitor's, which is why the two are
+        // counted apart (#856).
+        const result = await pool.query<{ settled: number; active: number }>(
+          `WITH cleared AS (
+             UPDATE character_evidence_runs
+             SET wcl_client_id_encrypted = NULL, wcl_client_secret_encrypted = NULL
+             WHERE created_at < CASE
+                     WHEN status IN ('queued', 'running', 'retrying')
+                       THEN $2::timestamptz
+                     ELSE $1::timestamptz
+                   END
+               AND (wcl_client_id_encrypted IS NOT NULL OR wcl_client_secret_encrypted IS NOT NULL)
+             RETURNING status IN ('queued', 'running', 'retrying') AS active
+           )
+           SELECT count(*) FILTER (WHERE NOT active)::int AS settled,
+                  count(*) FILTER (WHERE active)::int AS active
+             FROM cleared`,
           [cutoffs.settled, cutoffs.active]
         );
-        return result.rowCount ?? 0;
+        const { settled, active } = one(result);
+        return { settled, active };
       },
 
       async listForMonitor({ completedLimit }) {

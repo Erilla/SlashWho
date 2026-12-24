@@ -858,7 +858,7 @@ export async function drainApplicantIntents(input: {
       break;
     }
     const recentCost = await input.pool.query<{ reserve: number | null }>(
-      "SELECT MAX(points_spent) * 1.2 AS reserve FROM character_evidence_run_costs WHERE credentials = 'own' AND points_spent > 0 AND recorded_at >= now() - interval '28 days'"
+      "SELECT MAX(points_spent) * 1.2 AS reserve FROM character_evidence_run_costs WHERE credentials IN ('own', 'service_fallback') AND points_spent > 0 AND recorded_at >= now() - interval '28 days'"
     );
     const neededPoints = Math.max(
       policy.minimumPoints,
