@@ -2915,7 +2915,7 @@ export function createApplicantDossierService(options: {
           : { kind: "not_found" };
       };
       return scope
-        ? scope.time("assemble", async () => assemble())
+        ? scope.time("assemble", () => Promise.resolve(assemble()))
         : assemble();
     }
   };

@@ -216,7 +216,11 @@ describe("createBossEvidenceStore", () => {
 
     store.shown(dossier("g.one"));
     const { kills, wipes } = evidence("g.one");
-    const { roster: _roster, ...unrostered } = kills[0]!;
+    const unrostered = {
+      killedAt,
+      reportUrl,
+      reports: kills[0]!.reports
+    };
     expect(store.get(ansurek)).toEqual({
       state: "loading",
       evidence: { kills: [unrostered], wipes }

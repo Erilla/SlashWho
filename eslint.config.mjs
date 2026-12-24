@@ -2,7 +2,11 @@ import eslint from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 const typeScriptFiles = ["**/*.{ts,tsx,mts,cts}"];
-const testFiles = ["**/*.test.{ts,tsx,mts}", "**/*-test-fixture.ts"];
+const testFiles = [
+  "**/*.test.{ts,tsx,mts}",
+  "**/*-test-fixture.ts",
+  "**/test-support/**"
+];
 
 export default tseslint.config(
   {
