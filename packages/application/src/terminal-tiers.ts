@@ -61,6 +61,11 @@ export type TerminalTierInput = Readonly<{
    * marked whatever the history scan did.
    */
   settledTierZones?: readonly string[];
+  /**
+   * Raids with stored evidence in a report this run left unread (#847). What it
+   * saw of them is not all there is, so it cannot mark them finished.
+   */
+  unreadRaidIds?: readonly string[];
 }>;
 
 /**
@@ -113,6 +118,7 @@ export function terminalTiersFrom(
   const settledBefore = input.at.getTime() - input.settleMs;
   const troubledParses = new Set(input.troubledRaidIds.parses);
   const troubledTierBests = new Set(input.troubledRaidIds.tierBests);
+  const unreadRaids = new Set(input.unreadRaidIds);
   type TierState = { concluded: boolean; settled: boolean };
   const raids = new Map<string, TierState>();
   // Tier bests are read a rankings zone at a time, and a zone can rank several
@@ -126,7 +132,10 @@ export function terminalTiersFrom(
     const killedAt = Date.parse(kill.killedAt);
     // An undatable kill cannot be shown to have settled, so it holds its tier
     // open rather than being waved through.
-    const settled = !Number.isNaN(killedAt) && killedAt < settledBefore;
+    const settled =
+      !Number.isNaN(killedAt) &&
+      killedAt < settledBefore &&
+      !unreadRaids.has(kill.raidId);
     // Asked of every kill rather than the first one seen. One stored zone can
     // carry more than one raid -- a fight with no game zone of its own falls
     // back to the report's, and Warcraft Logs files the three opening Midnight
@@ -175,7 +184,9 @@ export function terminalTiersFrom(
   return [...marks, ...tierBestMarks(settledTierZones)];
 }
 
-function tierBestMarks(zoneIds: Iterable<string>): readonly TerminalTier[] {
+export function tierBestMarks(
+  zoneIds: Iterable<string>
+): readonly TerminalTier[] {
   return [...zoneIds]
     .sort((a, b) => a.localeCompare(b))
     .map((raidId) => ({ raidId, domain: "tier_bests" }));

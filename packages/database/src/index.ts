@@ -109,6 +109,7 @@ export type {
   EvidenceRunCredentials,
   EvidenceRunMode,
   EvidenceRunOrigin,
+  UnreadStoredReports,
   EvidenceRunRequestOrigin,
   EvidenceRunStatus,
   EvidenceRunPhase,

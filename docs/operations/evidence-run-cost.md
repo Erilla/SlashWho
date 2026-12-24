@@ -560,6 +560,15 @@ saved "resume at page 2" for that alias. Because the former name goes unread,
 such a run always publishes partial, so it never drops kills only that name
 holds.
 
+A light refresh re-reads no stored report either. Its page can be the
+character's whole history, and then the run publishes complete, which used to
+drop kills and wipes recovered from guild reports that are never on that page
+(#847). It now lists the stored reports outside finished raids that it did not
+read, and the publish carries their rows forward. This is not a shortfall: the
+run stays `complete`, with no limitation and no retry. A report it did read is
+treated as before, and a full run still re-reads every one of them. A raid with
+an unread row is not marked finished by that run.
+
 A kill whose first defeat was never logged can never be held, so it would be
 searched for on every full run until its tier settles. For a character with no
 stored Warcraft Logs evidence at all, that is never, because nothing gives it a

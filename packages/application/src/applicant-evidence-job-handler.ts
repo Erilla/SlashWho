@@ -27,7 +27,8 @@ import {
   isAccountWideCuttingEdgeAchievement,
   lookupRaidForEvidence,
   tierBestRaidId,
-  warcraftLogsRankingsZoneForRaid
+  warcraftLogsRankingsZoneForRaid,
+  warcraftLogsReportCode
 } from "@slashwho/domain";
 import type {
   MythicBossRanking,
@@ -2061,12 +2062,17 @@ export function createApplicantEvidenceJobHandler(
                 // answered: a complete publish keeps only what the run finds again
                 // outside terminal raids, so a kill recovered from attendance is
                 // re-read rather than dropped.
-                ...(requestCap > 1
+                ...(requestCap > 0
                   ? {
                       storedKillReportCodes: storedKillReportCodes(
                         [...storedEvidence.kills, ...storedEvidence.wipes],
                         terminalRaidIds.kills
-                      )
+                      ),
+                      // One request is one page, with none left to re-read
+                      // with. What it leaves unread is carried instead (#847).
+                      ...(requestCap === 1
+                        ? { leaveStoredReportsUnread: true }
+                        : {})
                     }
                   : {}),
                 ...(attendanceSearch
@@ -2778,6 +2784,19 @@ export function createApplicantEvidenceJobHandler(
               troubled: response.troubledRaidIds.tierBests,
               collectedTierZones
             });
+        const unreadCodes = new Set(response.unreadStoredReportCodes);
+        const unreadStoredReports = {
+          reportCodes: [...unreadCodes],
+          raidIds: [
+            ...new Set(
+              [...storedEvidence.kills, ...storedEvidence.wipes]
+                .filter((row) =>
+                  unreadCodes.has(warcraftLogsReportCode(row.reportUrl) ?? "")
+                )
+                .map((row) => row.raidId)
+            )
+          ]
+        };
         await stageAndPublish(
           {
             state: incomplete ? "partial" : "complete",
@@ -2838,6 +2857,7 @@ export function createApplicantEvidenceJobHandler(
             cuttingEdges,
             ...(raiderIoFirstKills ? { raiderIoFirstKills } : {}),
             parsedFightUrls: publishedParsedFightUrls,
+            ...(unreadCodes.size > 0 ? { unreadStoredReports } : {}),
             completedAt: now()
           },
           targeted ? undefined : response.troubledRaidIds,
@@ -2875,6 +2895,7 @@ export function createApplicantEvidenceJobHandler(
           scanSkipped: response.scanSkipped === true,
           scanLimitation: response.limitation?.code ?? null,
           troubledRaidIds: response.troubledRaidIds,
+          unreadRaidIds: unreadStoredReports.raidIds,
           settledTierZones
         });
         record.terminalTierCount = marks.length;

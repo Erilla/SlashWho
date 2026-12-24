@@ -88,7 +88,7 @@ export async function collectFirstKillReports(
 
   const scan = await scanHistory(run);
   if (scan.kind !== "history_scan") return scan;
-  await rereadStoredReports(run, scan);
+  const unreadStoredReportCodes = await rereadStoredReports(run, scan);
   const recovery = await recoverFromAttendance(run, scan);
   // The ranked walk goes first: what it finds is what says whether the
   // character raided the tier at all, and so whether its guilds' attendance
@@ -183,6 +183,7 @@ export async function collectFirstKillReports(
     ...(recovery.searchedEmpty.length > 0
       ? { attendanceSearchedEmpty: recovery.searchedEmpty }
       : {}),
+    ...(unreadStoredReportCodes.length > 0 ? { unreadStoredReportCodes } : {}),
     ...(tierSearchOutcome ? { tierSearch: tierSearchOutcome } : {}),
     ...(rankedBackfill?.kind === "evidence"
       ? { rankedBackfillCursor: rankedBackfill.cursor ?? null }

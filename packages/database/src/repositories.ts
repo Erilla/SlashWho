@@ -1084,6 +1084,16 @@ export type TerminalTier = Readonly<{
 }>;
 
 /**
+ * Stored reports outside finished raids that a run neither found on its page
+ * nor re-read (#847). It says nothing about them, so a complete publish keeps
+ * every row they hold, and no raid they hold a row in is marked finished.
+ */
+export type UnreadStoredReports = Readonly<{
+  reportCodes: readonly string[];
+  raidIds: readonly string[];
+}>;
+
+/**
  * One run's collected evidence, held between a finished Warcraft Logs scan and
  * a successful publication. Timestamps are ISO strings because this crosses a
  * JSON boundary; everything else is the publication input verbatim.
@@ -1157,6 +1167,12 @@ export interface StagedEvidenceCollection {
    * a stage written before the field existed.
    */
   limitationQuery?: EvidenceLimitationQuery;
+  /**
+   * Written by every run, empty when nothing was left unread. **Absent is not
+   * the same as empty**: a stage written before this field existed cannot say
+   * what it left unread, so it is republished as `"unknown"`.
+   */
+  unreadStoredReports?: UnreadStoredReports;
 }
 
 /** Rankings lookup failures by closed class; `total` is their sum (#892). */
@@ -1511,6 +1527,12 @@ export interface EvidenceRepository {
        * tier that was never cleanly read.
        */
       parsedFightUrls?: readonly string[];
+      /**
+       * What a complete run left unread, kept rather than dropped. Absent
+       * means it read everything; `"unknown"`, from a stage that cannot say,
+       * keeps every stored row.
+       */
+      unreadStoredReports?: UnreadStoredReports | "unknown";
       completedAt: Date;
     }
   ): Promise<void>;

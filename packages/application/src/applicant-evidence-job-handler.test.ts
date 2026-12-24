@@ -2658,6 +2658,7 @@ describe("applicant evidence job handler", () => {
       // pages the original run had earned the right to stop re-querying.
       const evidence = store();
       evidence.staged.set(run.id, {
+        unreadStoredReports: { reportCodes: [], raidIds: [] },
         state: "complete",
         limitationCode: null,
         parseLimitationCode: null,

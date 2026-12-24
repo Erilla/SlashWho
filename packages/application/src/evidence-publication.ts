@@ -5,11 +5,12 @@ import type {
   CharacterCuttingEdgeInput,
   RaiderIoFirstKillsPublication,
   StagedEvidenceCollection,
-  TerminalTier
+  TerminalTier,
+  UnreadStoredReports
 } from "@slashwho/database";
 import type { WarcraftLogsLimitationCode } from "@slashwho/warcraftlogs";
 
-import { terminalTiersFrom } from "./terminal-tiers";
+import { terminalTiersFrom, tierBestMarks } from "./terminal-tiers";
 
 /**
  * What a run may name as its shortfall.
@@ -79,6 +80,11 @@ export type EvidencePublication = Readonly<{
    * quietly forget it. A run that read nothing publishes an empty list.
    */
   parsedFightUrls: readonly string[];
+  /**
+   * Stored reports this run left unread (#847). Absent means none;
+   * `"unknown"` only ever comes from a stage that cannot say.
+   */
+  unreadStoredReports?: UnreadStoredReports | "unknown";
   completedAt: Date;
 }>;
 
@@ -136,7 +142,15 @@ export function toStagedCollection(
     completedAt: publication.completedAt.toISOString(),
     ...(troubledRaidIds ? { troubledRaidIds } : {}),
     ...(settledTierZones.length > 0 ? { settledTierZones } : {}),
-    ...(limitationQuery ? { limitationQuery } : {})
+    ...(limitationQuery ? { limitationQuery } : {}),
+    ...(publication.unreadStoredReports === "unknown"
+      ? {}
+      : {
+          unreadStoredReports: publication.unreadStoredReports ?? {
+            reportCodes: [],
+            raidIds: []
+          }
+        })
   };
 }
 
@@ -189,6 +203,7 @@ export function fromStagedCollection(
     // `troubledRaidIds` above, where the same reading would settle a tier
     // that was never cleanly read.
     parsedFightUrls: staged.parsedFightUrls ?? [],
+    unreadStoredReports: staged.unreadStoredReports ?? "unknown",
     completedAt: new Date(staged.completedAt)
   };
 }
@@ -222,6 +237,12 @@ export function terminalTiersFromStage(
   if (!staged.troubledRaidIds) return [];
   const completedAt = new Date(staged.completedAt);
   if (Number.isNaN(completedAt.valueOf())) return [];
+  // A stage from before #847 that scanned cannot say what it left unread, so
+  // it cannot say which raids it saw all of either. A run that did not scan
+  // left nothing unread that its marks rest on.
+  if (!staged.unreadStoredReports && staged.scanSkipped !== true) {
+    return tierBestMarks(staged.settledTierZones ?? []);
+  }
   return terminalTiersFrom({
     at: completedAt,
     settleMs,
@@ -229,6 +250,7 @@ export function terminalTiersFromStage(
     scanSkipped: staged.scanSkipped === true,
     scanLimitation: staged.limitationCode,
     troubledRaidIds: staged.troubledRaidIds,
+    unreadRaidIds: staged.unreadStoredReports?.raidIds ?? [],
     ...(staged.settledTierZones
       ? { settledTierZones: staged.settledTierZones }
       : {})

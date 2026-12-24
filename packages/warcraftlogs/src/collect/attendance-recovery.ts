@@ -55,13 +55,21 @@ async function hydrateReport(
  * finding, which a complete publish is meant to drop. Anything else puts the
  * stored kill at risk, so it limits the scan: a partial publish carries every
  * stored kill forward.
+ *
+ * A light refresh has no request to spend on this, so it re-reads nothing and
+ * returns the codes it left unread, for the publish to carry (#847).
  */
 export async function rereadStoredReports(
   run: CollectionRun,
   scan: HistoryScan
-): Promise<void> {
-  if (scan.resumedFromCursor || !scan.finished || scan.limitation) return;
+): Promise<readonly string[]> {
+  if (scan.resumedFromCursor || !scan.finished || scan.limitation) return [];
   const { options, kills, wipes, scannedReportCodes } = run;
+  if (options.leaveStoredReportsUnread) {
+    return [...new Set(options.storedKillReportCodes ?? [])].filter(
+      (code) => !scannedReportCodes.has(code)
+    );
+  }
   for (const code of new Set(options.storedKillReportCodes ?? [])) {
     if (scannedReportCodes.has(code)) continue;
     if (run.historyRequests >= options.requestCap) {
@@ -84,6 +92,7 @@ export async function rereadStoredReports(
       scan.limitation ??= decoded.limitation;
     }
   }
+  return [];
 }
 
 export type AttendanceRecovery = Readonly<{
