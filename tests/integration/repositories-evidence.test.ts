@@ -4075,7 +4075,8 @@ describe("PostgreSQL repositories: character evidence", () => {
         wipes: [],
         tierBests: [],
         completedAt: at.toISOString(),
-        troubledRaidIds: { parses: [kill.raidId], tierBests: [] }
+        troubledRaidIds: { parses: [kill.raidId], tierBests: [] },
+        unreadStoredReports: { reportCodes: [], raidIds: [] }
       });
 
       const recovered = await recoverAbandonedEvidenceRuns(
@@ -4143,7 +4144,9 @@ describe("PostgreSQL repositories: character evidence", () => {
         kills: [kill],
         wipes: [],
         tierBests: [],
-        completedAt: at.toISOString()
+        completedAt: at.toISOString(),
+        // Present, so the missing trouble sets alone are what stop the marks.
+        unreadStoredReports: { reportCodes: [], raidIds: [] }
       });
 
       const recovered = await recoverAbandonedEvidenceRuns(
