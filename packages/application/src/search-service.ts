@@ -37,7 +37,7 @@ import type { ApplicationConfig } from "./config";
 import { currentCorrelationId } from "./throttle-attribution";
 import { logFailure, type StructuredLogger } from "./log-levels";
 import { measuredRepositories } from "./measured-repositories";
-import type { MeasurementScope } from "./measurement";
+import { createMeasurementScope, type MeasurementScope } from "./measurement";
 import { createRateLimiter } from "./rate-limit";
 import {
   serializeCharacterResource,
@@ -154,14 +154,23 @@ export interface SearchService {
     headers: Pick<Headers, "get">,
     scope?: MeasurementScope
   ): Promise<PublicReadAuthorizationResult>;
-  getRun(jobId: string): Promise<JobStatusResponse | null>;
+  /** `scope` charges the run and suppression reads to the request's totals. */
+  getRun(
+    jobId: string,
+    scope?: MeasurementScope
+  ): Promise<JobStatusResponse | null>;
   getCurrent(key: CharacterKey): Promise<CharacterResource | null>;
   getHistory(key: CharacterKey, cursor?: string): Promise<HistoryPage | null>;
   getSnapshot(
     key: CharacterKey,
     snapshotId: string
   ): Promise<HistoricalSnapshot | null>;
-  /** Queues a bounded connected-character refresh without blocking the dossier. */
+  /**
+   * Queues a bounded connected-character refresh without blocking the dossier.
+   * It outlives the request that asked for it, so it measures itself: leave
+   * `scope` undefined, and never pass a request's. Each check writes one
+   * `fingerprint_sweep_scheduled` record (#862).
+   */
   scheduleConnectedCharacterSweep?(
     key: CharacterKey,
     scope?: MeasurementScope,
@@ -226,8 +235,11 @@ export function createSearchService(options: {
   raiderio: Pick<RaiderIoGateway, "getCharacter">;
   config: ApplicationConfig;
   now?: () => Date;
-  /** Where a failure a search carries on from is logged (#861). */
-  logger?: Pick<StructuredLogger, "warn"> | undefined;
+  /**
+   * Where a failure a search carries on from is logged (#861), and what each
+   * connected-character sweep check did (#862).
+   */
+  logger?: Pick<StructuredLogger, "info" | "warn"> | undefined;
 }): SearchService {
   const now = options.now ?? (() => new Date());
   const pendingRootLookups = new Map<string, Promise<RaiderIoCharacter>>();
@@ -621,11 +633,14 @@ export function createSearchService(options: {
           };
     },
 
-    async getRun(jobId) {
-      const run = await options.repositories.runs.find(jobId);
+    async getRun(jobId, scope) {
+      const repositories = scope
+        ? measuredRepositories(options.repositories, scope)
+        : options.repositories;
+      const run = await repositories.runs.find(jobId);
       if (
         !run ||
-        (await options.repositories.suppressions.isActive(run.rootKey, now()))
+        (await repositories.suppressions.isActive(run.rootKey, now()))
       ) {
         return null;
       }
@@ -657,55 +672,81 @@ export function createSearchService(options: {
         : null;
     },
 
-    async scheduleConnectedCharacterSweep(key, scope, groupRead) {
-      const repositories = scope
-        ? measuredRepositories(options.repositories, scope)
-        : options.repositories;
-      const at = now();
-      const cadenceCutoff = new Date(
-        at.getTime() -
-          options.config.FINGERPRINT_SWEEP_CADENCE_HOURS * 3_600_000
-      );
-      const group = groupRead ?? (await repositories.groupReads.read(key, at));
-      if (!group) return;
-      const facts = groupMemberFacts(group, key);
-      if (
-        !isSweepDue(
-          facts.sweepStates,
-          facts.runs,
-          cadenceCutoff,
-          MAX_CONTINUATION_NON_PROGRESS_CYCLES
+    async scheduleConnectedCharacterSweep(
+      key,
+      scope = createMeasurementScope(),
+      groupRead
+    ) {
+      const repositories = measuredRepositories(options.repositories, scope);
+      let due = false;
+      let enqueued = false;
+      try {
+        const at = now();
+        const cadenceCutoff = new Date(
+          at.getTime() -
+            options.config.FINGERPRINT_SWEEP_CADENCE_HOURS * 3_600_000
+        );
+        const group =
+          groupRead ?? (await repositories.groupReads.read(key, at));
+        if (!group) return;
+        const facts = groupMemberFacts(group, key);
+        if (
+          !isSweepDue(
+            facts.sweepStates,
+            facts.runs,
+            cadenceCutoff,
+            MAX_CONTINUATION_NON_PROGRESS_CYCLES
+          )
         )
-      )
-        return;
-      // The dossier visit that found the sweep due, if it ran in a request.
-      const correlationId = currentCorrelationId();
-      const reservation = await repositories.searchReservations.reserve({
-        key,
-        callerClass: "anonymous",
-        callerBucketHash: "fingerprint-sweep-visit",
-        limit: 1_000_000,
-        expiresAt: new Date(at.getTime() + 3_600_000),
-        at,
-        freshnessCutoff: at,
-        ignoreFreshness: true,
-        sweepDue: {
-          cadenceCutoff,
-          maxFailures: MAX_CONTINUATION_NON_PROGRESS_CYCLES
-        },
-        correlationId
-      });
-      if (reservation.kind !== "reserved") return;
-      const queueJobId = await options.queue.enqueue({
-        runId: reservation.run.id,
-        key: reservation.run.rootKey,
-        correlationId,
-        enqueuedAt: at.toISOString()
-      });
-      await repositories.searchReservations.markEnqueued(
-        reservation.run.id,
-        queueJobId
-      );
+          return;
+        due = true;
+        // The dossier visit that found the sweep due, if it ran in a request.
+        const correlationId = currentCorrelationId();
+        const reservation = await repositories.searchReservations.reserve({
+          key,
+          callerClass: "anonymous",
+          callerBucketHash: "fingerprint-sweep-visit",
+          limit: 1_000_000,
+          expiresAt: new Date(at.getTime() + 3_600_000),
+          at,
+          freshnessCutoff: at,
+          ignoreFreshness: true,
+          sweepDue: {
+            cadenceCutoff,
+            maxFailures: MAX_CONTINUATION_NON_PROGRESS_CYCLES
+          },
+          correlationId
+        });
+        if (reservation.kind !== "reserved") return;
+        const queueJobId = await options.queue.enqueue({
+          runId: reservation.run.id,
+          key: reservation.run.rootKey,
+          correlationId,
+          enqueuedAt: at.toISOString()
+        });
+        enqueued = true;
+        await repositories.searchReservations.markEnqueued(
+          reservation.run.id,
+          queueJobId
+        );
+      } finally {
+        // Written when the check throws too, since a failed call is the
+        // expensive case; the caller logs the failure itself.
+        const { dbCalls = 0, dbMs = 0 } = scope.totals();
+        try {
+          // Nothing here may say whose dossier it was: no character key,
+          // correlation id or run id (#862).
+          options.logger?.info({
+            event: "fingerprint_sweep_scheduled",
+            due,
+            enqueued,
+            dbCalls,
+            dbMs
+          });
+        } catch {
+          /* Logging cannot fail the sweep, or hide why it failed. */
+        }
+      }
     },
 
     async cleanupExpired(at = now()) {

@@ -56,7 +56,10 @@ export async function GET(request: Request): Promise<Response> {
       return response;
     }
     const monitor = collectionMonitorResponseSchema.parse(
-      await collectionMonitor.list({ completedLimit: completedLimit(request) })
+      await collectionMonitor.list(
+        { completedLimit: completedLimit(request) },
+        scope
+      )
     );
     return Response.json(monitor, {
       headers: {

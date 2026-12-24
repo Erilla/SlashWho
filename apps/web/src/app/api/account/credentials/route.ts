@@ -37,7 +37,9 @@ export async function GET(request: Request): Promise<Response> {
     if (!container.accountCredentials)
       return accountFailure("Account credentials are unavailable.", 503);
     const response = Response.json(
-      { providers: await container.accountCredentials.summary(accountId) },
+      {
+        providers: await container.accountCredentials.summary(accountId, scope)
+      },
       { headers: { "cache-control": "no-store" } }
     );
     if (cookie) response.headers.set("set-cookie", cookie.header);
@@ -67,7 +69,10 @@ export async function PUT(request: Request): Promise<Response> {
       return accountFailure("Account changed. Refresh and try again.", 409);
     if (!container.accountCredentials)
       return accountFailure("Account credentials are unavailable.", 503);
-    const summary = await container.accountCredentials.summary(accountId);
+    const summary = await container.accountCredentials.summary(
+      accountId,
+      scope
+    );
     const slot = summary.find((item) => item.provider === body.provider)!;
     if (slot.present && !body.replace)
       return accountFailure("Credential already saved. Choose replace.", 409);
@@ -77,7 +82,8 @@ export async function PUT(request: Request): Promise<Response> {
       accountId,
       body.provider,
       body.values,
-      body.expectedVersion
+      body.expectedVersion,
+      scope
     );
     return result === "saved"
       ? Response.json(
@@ -115,7 +121,8 @@ export async function DELETE(request: Request): Promise<Response> {
     const removed = await container.accountCredentials.remove(
       accountId,
       body.provider,
-      body.expectedVersion as number
+      body.expectedVersion as number,
+      scope
     );
     if (!removed)
       return accountFailure("Credential changed. Refresh and try again.", 409);

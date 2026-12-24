@@ -591,6 +591,82 @@ describe("search freshness policy", () => {
     expect(fixture.getCharacter).not.toHaveBeenCalled();
   });
 
+  describe("fingerprint_sweep_scheduled (#862)", () => {
+    const setup = () => {
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const fixture = policyFixture({ current: snapshot(now), logger });
+      const group = () => fixture.repositories.groupReads.read(key, now);
+      const sweep = (read: Awaited<ReturnType<typeof group>>) =>
+        fixture.service.scheduleConnectedCharacterSweep!(
+          key,
+          undefined,
+          read ?? undefined
+        );
+      return { ...fixture, logger, group, sweep };
+    };
+    const line = (
+      due: boolean,
+      enqueued: boolean,
+      dbCalls: number
+    ): Record<string, unknown> => ({
+      event: "fingerprint_sweep_scheduled",
+      due,
+      enqueued,
+      dbCalls,
+      dbMs: expect.any(Number)
+    });
+
+    it("records a sweep it queued, then one that is no longer due", async () => {
+      const { logger, group, sweep, enqueued } = setup();
+
+      await sweep(await group());
+      // The reservation and its queue mark; the group read was the request's.
+      expect(logger.info).toHaveBeenCalledExactlyOnceWith(line(true, true, 2));
+
+      logger.info.mockClear();
+      await sweep(await group());
+      // Nothing was asked of the database, which is a measured zero.
+      expect(logger.info).toHaveBeenCalledExactlyOnceWith({
+        ...line(false, false, 0),
+        dbMs: 0
+      });
+      expect(enqueued).toHaveLength(1);
+    });
+
+    it("records a due sweep another visit had already reserved", async () => {
+      const { logger, group, sweep, enqueued } = setup();
+      const stale = await group();
+      await sweep(stale);
+      logger.info.mockClear();
+
+      await sweep(stale);
+
+      expect(logger.info).toHaveBeenCalledExactlyOnceWith(line(true, false, 1));
+      expect(enqueued).toHaveLength(1);
+    });
+
+    it("records what a check that failed cost, and still fails", async () => {
+      const { logger, group, sweep, repositories } = setup();
+      const read = await group();
+      vi.spyOn(repositories.searchReservations, "reserve").mockRejectedValue(
+        new Error("reserve_failed")
+      );
+
+      await expect(sweep(read)).rejects.toThrow("reserve_failed");
+      expect(logger.info).toHaveBeenCalledExactlyOnceWith(line(true, false, 1));
+    });
+
+    it("queues the sweep even when the record cannot be written", async () => {
+      const { logger, group, sweep, enqueued } = setup();
+      logger.info.mockImplementation(() => {
+        throw new Error("log_failed");
+      });
+
+      await expect(sweep(await group())).resolves.toBeUndefined();
+      expect(enqueued).toHaveLength(1);
+    });
+  });
+
   it("authorizes public reads through the independent read bucket", async () => {
     // Break caught: direct character/history reads could bypass auth and read limits.
     const fixture = policyFixture({ readLimit: 1 });

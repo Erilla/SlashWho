@@ -112,7 +112,7 @@ describe("GET /api/operations/collection-monitor", () => {
       );
 
       expect(response.status).toBe(200);
-      expect(list).toHaveBeenCalledWith({ completedLimit });
+      expect(list).toHaveBeenCalledWith({ completedLimit }, expect.anything());
     }
   );
 

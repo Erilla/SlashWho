@@ -36,6 +36,11 @@ const allowlist = new Set([
   "migrationsMs",
   "queueStartMs",
   "uptimeMs",
+  // fingerprint_sweep_scheduled (#862): whether a dossier read found its
+  // connected-character sweep due and queued one. Booleans, beside its
+  // `dbCalls` and `dbMs`; nothing on it names the character or the request.
+  "due",
+  "enqueued",
   // process_stats, once a minute (#877): event-loop delay and utilisation,
   // CPU time and memory over the interval. Numbers only; pinned to
   // `PROCESS_STATS_FIELDS` by the process-stats test.

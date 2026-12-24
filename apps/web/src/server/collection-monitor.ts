@@ -1,4 +1,8 @@
-import { collectionProgress } from "@slashwho/application";
+import {
+  collectionProgress,
+  measuredRepositories,
+  type MeasurementScope
+} from "@slashwho/application";
 import {
   collectionMonitorCompletedPageSize,
   collectionMonitorResponseSchema,
@@ -12,9 +16,11 @@ export const monitorDiscoveryRunLimit = 50;
 const activeStatuses = new Set(["queued", "running", "retrying"]);
 
 export type CollectionMonitorService = Readonly<{
-  list(options?: {
-    completedLimit?: number;
-  }): Promise<CollectionMonitorResponse>;
+  /** `scope` charges both list queries to the request's `db*` totals. */
+  list(
+    options?: { completedLimit?: number },
+    scope?: MeasurementScope
+  ): Promise<CollectionMonitorResponse>;
 }>;
 
 export function createCollectionMonitorService(options: {
@@ -23,15 +29,22 @@ export function createCollectionMonitorService(options: {
   clock?: () => Date;
 }): CollectionMonitorService {
   const clock = options.clock ?? (() => new Date());
+  const repositories = { evidence: options.evidence, runs: options.runs };
   return {
-    async list({ completedLimit = collectionMonitorCompletedPageSize } = {}) {
+    async list(
+      { completedLimit = collectionMonitorCompletedPageSize } = {},
+      scope
+    ) {
+      const { evidence, runs } = scope
+        ? measuredRepositories(repositories, scope)
+        : repositories;
       const generatedAt = clock();
       // One row past the limit says whether older completed runs remain.
       const [rows, discoveryRuns] = await Promise.all([
-        options.evidence.listForMonitor({
+        evidence.listForMonitor({
           completedLimit: completedLimit + 1
         }),
-        options.runs.listRecent(monitorDiscoveryRunLimit)
+        runs.listRecent(monitorDiscoveryRunLimit)
       ]);
       const hasActiveRuns =
         rows.some((row) => activeStatuses.has(row.status)) ||

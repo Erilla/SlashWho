@@ -166,7 +166,7 @@ export type WebContainerDependencies = Readonly<{
     queue: Pick<DiscoveryQueue, "enqueue">;
     raiderio: Pick<RaiderIoGateway, "getCharacter">;
     config: ApplicationConfig;
-    logger?: Pick<StructuredLogger, "warn">;
+    logger?: Pick<StructuredLogger, "info" | "warn">;
   }): SearchService;
   createRaiderIoGateway(options: {
     fetch: typeof globalThis.fetch;
