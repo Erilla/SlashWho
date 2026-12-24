@@ -8,7 +8,9 @@ import type { MeasurementScope } from "./measurement";
  */
 const rosterReadObserverIndex = new Map<string, number>([
   ["getCompleted", 1],
-  ["hydrateCompletedEvidence", 1],
+  ["hydrateDossierEvidence", 1],
+  ["getDossierEvidence", 1],
+  ["bossEvidence", 2],
   ["reserve", 1],
   ["reserveForScheduling", 2]
 ]);

@@ -109,6 +109,7 @@ export type {
   CreateDossierCommand,
   CreateDossierResult,
   DossierGatewayOverrides,
+  ReadBossEvidenceResult,
   ReadDossierResult,
   StoredDossierEvidence,
   StoredDossierRead,

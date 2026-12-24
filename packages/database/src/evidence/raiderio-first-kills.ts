@@ -10,7 +10,9 @@ import type {
   RaiderIoLoggedEncounterUnavailableCode,
   StoredCharacterRaiderIoFirstKill,
   StoredRaiderIoLoggedEncounter,
-  StoredRaiderIoLoggedEncounterAnswers
+  StoredRaiderIoLoggedEncounterAnswers,
+  SummarisedRaiderIoFirstKill,
+  SummarisedRaiderIoLoggedEncounter
 } from "../repositories";
 import { withTransaction, type Queryable } from "../sql";
 import { insertEvidenceRows } from "./rows";
@@ -104,15 +106,17 @@ function mapFirstKill(row: FirstKillRow): CharacterRaiderIoFirstKillInput {
   };
 }
 
+const firstKillColumns = `raid_slug, boss_slug, killed_at, guild_name, guild_realm,
+            guild_region, logged_encounter_id, encounter_state,
+            encounter_limitation_code, historic_world_rank,
+            historic_rank_checked_at, presence_checked`;
+
 async function loadRunRaiderIoFirstKills(
   client: Queryable,
   runId: string
 ): Promise<CharacterRaiderIoFirstKillInput[]> {
   const result = await client.query<FirstKillRow>(
-    `SELECT raid_slug, boss_slug, killed_at, guild_name, guild_realm,
-            guild_region, logged_encounter_id, encounter_state,
-            encounter_limitation_code, historic_world_rank,
-            historic_rank_checked_at, presence_checked
+    `SELECT ${firstKillColumns}
        FROM character_raiderio_first_kills
       WHERE evidence_run_id = $1
       ORDER BY killed_at, raid_slug, boss_slug`,
@@ -143,16 +147,29 @@ export async function loadLatestRaiderIoFirstKills(
   return runId === undefined ? [] : loadRunRaiderIoFirstKills(client, runId);
 }
 
+const encounterColumns = `logged_encounter_id, unavailable_code, raid_slug, boss_slug,
+            pulled_at, defeated_at, duration_ms, guild_name, guild_realm,
+            guild_region, item_level_average, item_level_min, item_level_max,
+            death_count, vantus_count, roster_state, share_raid_until,
+            read_at`;
+
+// The test `snapshots.ts` applies to a dossier's own characters, so a removed
+// character never appears on anyone else's dossier.
+const memberNotSuppressed = `NOT EXISTS (
+          SELECT 1
+            FROM suppressed_characters suppression
+           WHERE suppression.region = member.region
+             AND suppression.realm_slug = member.realm
+             AND suppression.normalized_name = member.normalized_name
+             AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
+        )`;
+
 async function selectEncounterRows(
   client: Queryable,
   ids: readonly number[]
 ): Promise<EncounterRow[]> {
   const result = await client.query<EncounterRow>(
-    `SELECT logged_encounter_id, unavailable_code, raid_slug, boss_slug,
-            pulled_at, defeated_at, duration_ms, guild_name, guild_realm,
-            guild_region, item_level_average, item_level_min, item_level_max,
-            death_count, vantus_count, roster_state, share_raid_until,
-            read_at
+    `SELECT ${encounterColumns}
        FROM raiderio_logged_encounters
       WHERE logged_encounter_id = ANY($1::bigint[])
       ORDER BY logged_encounter_id`,
@@ -163,9 +180,7 @@ async function selectEncounterRows(
 
 /**
  * The roster rows of these encounters. With `shownOnly`, a raider under an
- * active suppression is left out by the same test `snapshots.ts` applies to
- * a dossier's own characters, so a removed character never appears on anyone
- * else's dossier. The rows themselves are kept.
+ * active suppression is left out. The rows themselves are kept.
  */
 async function selectMemberRows(
   client: Queryable,
@@ -178,14 +193,7 @@ async function selectMemberRows(
             member.spec_name, member.role, member.item_level
        FROM raiderio_logged_encounter_members member
       WHERE member.logged_encounter_id = ANY($1::bigint[])
-        AND (NOT $2::boolean OR NOT EXISTS (
-          SELECT 1
-            FROM suppressed_characters suppression
-           WHERE suppression.region = member.region
-             AND suppression.realm_slug = member.realm
-             AND suppression.normalized_name = member.normalized_name
-             AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-        ))
+        AND (NOT $2::boolean OR ${memberNotSuppressed})
       ORDER BY member.logged_encounter_id, member.raiderio_character_id`,
     [ids, shownOnly]
   );
@@ -198,10 +206,9 @@ async function selectMemberRows(
   return byEncounter;
 }
 
-function mapEncounter(
-  row: EncounterRow,
-  members: readonly MemberRow[]
-): StoredRaiderIoLoggedEncounter {
+function mapEncounterKill(
+  row: EncounterRow
+): Omit<StoredRaiderIoLoggedEncounter, "members"> {
   return {
     loggedEncounterId: Number(row.logged_encounter_id),
     raidSlug: required(row.raid_slug),
@@ -220,6 +227,16 @@ function mapEncounter(
     vantusCount: row.vantus_count,
     shareRaidUntil: row.share_raid_until?.toISOString() ?? null,
     rosterState: required(row.roster_state),
+    readAt: row.read_at.toISOString()
+  };
+}
+
+function mapEncounter(
+  row: EncounterRow,
+  members: readonly MemberRow[]
+): StoredRaiderIoLoggedEncounter {
+  return {
+    ...mapEncounterKill(row),
     members: members.map((member) => ({
       raiderIoCharacterId: Number(member.raiderio_character_id),
       name: member.name,
@@ -229,8 +246,7 @@ function mapEncounter(
       specName: member.spec_name,
       role: member.role,
       itemLevel: member.item_level
-    })),
-    readAt: row.read_at.toISOString()
+    }))
   };
 }
 
@@ -309,13 +325,95 @@ async function loadShownRaiderIoLoggedEncounters(
   }));
 }
 
+/** The read encounters among these ids, and whether a dossier may name anyone on each. */
+async function loadSummarisedRaiderIoLoggedEncounters(
+  client: Queryable,
+  ids: readonly number[]
+): Promise<SummarisedRaiderIoLoggedEncounter[]> {
+  const result = await client.query<EncounterRow & { roster_shown: boolean }>(
+    `SELECT ${encounterColumns},
+            roster_state = 'available' AND EXISTS (
+              SELECT 1
+                FROM raiderio_logged_encounter_members member
+               WHERE member.logged_encounter_id = encounter.logged_encounter_id
+                 AND ${memberNotSuppressed}
+            ) AS roster_shown
+       FROM raiderio_logged_encounters encounter
+      WHERE logged_encounter_id = ANY($1::bigint[])
+        AND unavailable_code IS NULL
+      ORDER BY logged_encounter_id`,
+    [ids]
+  );
+  return result.rows.map((row) => ({
+    ...mapEncounterKill(row),
+    rosterShown: row.roster_shown
+  }));
+}
+
 /** One run's first kills, each with the stored encounter it names, as a dossier may show it. */
 export async function loadPublishedRaiderIoFirstKills(
   client: Queryable,
   runId: string,
   measureReadStep?: EvidenceReadStepMeasurement
 ): Promise<StoredCharacterRaiderIoFirstKill[]> {
-  const kills = await loadRunRaiderIoFirstKills(client, runId);
+  return withEncounters(
+    await loadRunRaiderIoFirstKills(client, runId),
+    (ids) => loadShownRaiderIoLoggedEncounters(client, ids),
+    measureReadStep
+  );
+}
+
+/** The same first kills without their raiders, for a dossier read (#827). */
+export async function loadSummarisedRaiderIoFirstKills(
+  client: Queryable,
+  runId: string,
+  measureReadStep?: EvidenceReadStepMeasurement
+): Promise<SummarisedRaiderIoFirstKill[]> {
+  return withEncounters(
+    await loadRunRaiderIoFirstKills(client, runId),
+    (ids) => loadSummarisedRaiderIoLoggedEncounters(client, ids),
+    measureReadStep
+  );
+}
+
+/** Several runs' first kills of the bosses `matches` accepts, by run, with their rosters. */
+export async function loadBossRaiderIoFirstKills(
+  client: Queryable,
+  runIds: readonly string[],
+  matches: (kill: CharacterRaiderIoFirstKillInput) => boolean,
+  measureReadStep?: EvidenceReadStepMeasurement
+): Promise<Map<string, StoredCharacterRaiderIoFirstKill[]>> {
+  const result = await client.query<FirstKillRow & { evidence_run_id: string }>(
+    `SELECT evidence_run_id, ${firstKillColumns}
+       FROM character_raiderio_first_kills
+      WHERE evidence_run_id = ANY($1::uuid[])
+      ORDER BY evidence_run_id, killed_at, raid_slug, boss_slug`,
+    [runIds]
+  );
+  const kills = result.rows
+    .map((row) => ({ ...mapFirstKill(row), runId: row.evidence_run_id }))
+    .filter(matches);
+  const byRun = new Map<string, StoredCharacterRaiderIoFirstKill[]>();
+  for (const { runId, ...kill } of await withEncounters(
+    kills,
+    (ids) => loadShownRaiderIoLoggedEncounters(client, ids),
+    measureReadStep
+  )) {
+    const run = byRun.get(runId);
+    if (run) run.push(kill);
+    else byRun.set(runId, [kill]);
+  }
+  return byRun;
+}
+
+async function withEncounters<
+  Kill extends CharacterRaiderIoFirstKillInput,
+  Encounter extends Readonly<{ loggedEncounterId: number }>
+>(
+  kills: readonly Kill[],
+  load: (ids: readonly number[]) => Promise<Encounter[]>,
+  measureReadStep?: EvidenceReadStepMeasurement
+): Promise<(Kill & { encounter: Encounter | null })[]> {
   const readIds = kills.flatMap((kill) =>
     kill.encounterState === "read" && kill.loggedEncounterId !== null
       ? [kill.loggedEncounterId]
@@ -327,11 +425,13 @@ export async function loadPublishedRaiderIoFirstKills(
   // unobserved read returns. With no read encounters there is no roster and
   // no queries, so no step is recorded: an empty name would otherwise count
   // as a call and could win dbMaxCallName at zero milliseconds.
-  const loadRoster = () => loadShownRaiderIoLoggedEncounters(client, readIds);
+  const loadRoster = () => load(readIds);
   const roster =
-    measureReadStep && readIds.length > 0
-      ? await measureReadStep("evidence.raiderIoRoster", loadRoster)
-      : await loadRoster();
+    readIds.length === 0
+      ? []
+      : measureReadStep
+        ? await measureReadStep("evidence.raiderIoRoster", loadRoster)
+        : await loadRoster();
   const encounters = new Map(
     roster.map((encounter) => [encounter.loggedEncounterId, encounter] as const)
   );

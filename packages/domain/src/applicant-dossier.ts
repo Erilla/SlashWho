@@ -458,6 +458,16 @@ function catalogueEncounter(evidence: {
   return lookupRaidEncounterForEvidence(evidence);
 }
 
+/** Whether the dossier files stored evidence under this boss. */
+export function isBossEvidence(
+  evidence: Parameters<typeof catalogueEncounter>[0],
+  raidId: string,
+  bossId: string
+): boolean {
+  const placed = catalogueEncounter(evidence);
+  return placed?.raidId === raidId && placed.bossId === bossId;
+}
+
 function currentness(killedAt: string, raidId: string): boolean | null {
   return currentContentEligibilityByRaidId(killedAt, raidId);
 }

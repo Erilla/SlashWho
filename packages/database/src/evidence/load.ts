@@ -1,6 +1,8 @@
 import {
   type CharacterKey,
+  isBossEvidence,
   isNonRaidZone,
+  lookupRaidEncounterByRaiderIoSlugs,
   lookupRaidForEvidence
 } from "@slashwho/domain";
 import {
@@ -21,13 +23,19 @@ import type {
   CharacterTierBestParseInput,
   CompletedCharacterEvidence,
   CompletedEvidenceSelection,
+  DossierCharacterEvidence,
   EvidenceReadStepMeasurement,
   EvidenceSettlementKill,
+  StoredBossEvidence,
   StoredCharacterMythicKill,
   StoredCharacterMythicWipe
 } from "../repositories";
 import type { Queryable } from "../sql";
-import { loadPublishedRaiderIoFirstKills } from "./raiderio-first-kills";
+import {
+  loadBossRaiderIoFirstKills,
+  loadPublishedRaiderIoFirstKills,
+  loadSummarisedRaiderIoFirstKills
+} from "./raiderio-first-kills";
 
 export async function loadCompletedEvidence(
   client: Queryable,
@@ -119,30 +127,97 @@ export async function hydrateCompletedEvidence(
   selection: CompletedEvidenceSelection,
   measureReadStep?: EvidenceReadStepMeasurement
 ): Promise<CompletedCharacterEvidence> {
+  const evidence = await hydrateEvidence(client, selection, {
+    uploader: "uploader",
+    wipes: `SELECT ${wipeColumns}
+     FROM character_mythic_wipes
+     WHERE evidence_run_id = $1
+     ORDER BY raid_id, boss_order, attempted_at DESC, fight_url`
+  });
+  return {
+    ...evidence,
+    // From the snapshot run, like the kills: the first kills are part of what
+    // the newest publication shows, read with today's suppressions.
+    raiderIoFirstKills: await loadPublishedRaiderIoFirstKills(
+      client,
+      selection.snapshotRunId,
+      measureReadStep
+    )
+  };
+}
+
+/**
+ * The same publication holding only what a dossier read shows (#827).
+ *
+ * A progression boss stores every pull, often a thousand, where the page shows
+ * one row per night, so only each night's newest pull in each report is read.
+ * With every panel closed that shows the same boss state and the same night.
+ * One case can list different characters on that night: a kill in another
+ * report falls between two pulls of one report, and a second report of the
+ * night overlaps it (`dossier-detail.test.ts` pins it). An opened panel reads
+ * every pull.
+ */
+export async function hydrateDossierEvidence(
+  client: Queryable,
+  selection: CompletedEvidenceSelection,
+  measureReadStep?: EvidenceReadStepMeasurement
+): Promise<DossierCharacterEvidence> {
+  const evidence = await hydrateEvidence(client, selection, {
+    uploader: "NULL::text AS uploader",
+    wipes: `SELECT DISTINCT ON (${wipeNight})
+            id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
+            boss_order, attempted_at, report_url, fight_url,
+            guild_name, guild_realm, NULL::text AS uploader
+     FROM character_mythic_wipes
+     WHERE evidence_run_id = $1
+     ORDER BY ${wipeNight}, attempted_at DESC, fight_url DESC`
+  });
+  return {
+    ...evidence,
+    snapshotRunId: selection.snapshotRunId,
+    raiderIoFirstKills: await loadSummarisedRaiderIoFirstKills(
+      client,
+      selection.snapshotRunId,
+      measureReadStep
+    )
+  };
+}
+
+const wipeColumns = `id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
+            boss_order, attempted_at, report_url, fight_url, guild_name, guild_realm, uploader`;
+
+/** A boss, a UTC night and a report: one row of the page. */
+const wipeNight = `raid_id, raid_name, boss_id, boss_name, journal_boss_id,
+            (attempted_at AT TIME ZONE 'UTC')::date, split_part(fight_url, '#', 1)`;
+
+const killColumns = (uploader: "uploader" | "NULL::text AS uploader") =>
+  `id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
+            boss_order, killed_at, report_url, fight_url,
+            guild_name, guild_region, guild_realm, ${uploader}, historic_world_rank, historic_rank_checked_at, spec_name, spec_icon_url,
+            damage_parse_state,
+            damage_percentile, healing_parse_state, healing_percentile,
+            boss_damage_parse_state, boss_damage_percentile, parses_read_at`;
+
+async function hydrateEvidence(
+  client: Queryable,
+  selection: CompletedEvidenceSelection,
+  read: Readonly<{
+    uploader: Parameters<typeof killColumns>[0];
+    wipes: string;
+  }>
+): Promise<Omit<CompletedCharacterEvidence, "raiderIoFirstKills">> {
   const kills = await readMapped(
     client,
     mapCharacterMythicKill,
-    `SELECT id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
-            boss_order, killed_at, report_url, fight_url,
-            guild_name, guild_region, guild_realm, uploader, historic_world_rank, historic_rank_checked_at, spec_name, spec_icon_url,
-            damage_parse_state,
-            damage_percentile, healing_parse_state, healing_percentile,
-            boss_damage_parse_state, boss_damage_percentile, parses_read_at
+    `SELECT ${killColumns(read.uploader)}
      FROM character_mythic_kills
      WHERE evidence_run_id = $1
      ORDER BY killed_at, source_fight_key`,
     [selection.snapshotRunId]
   );
-  const wipes = await readMapped(
-    client,
-    mapCharacterMythicWipe,
-    `SELECT id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
-            boss_order, attempted_at, report_url, fight_url, guild_name, guild_realm, uploader
-     FROM character_mythic_wipes
-     WHERE evidence_run_id = $1
-     ORDER BY raid_id, boss_order, attempted_at DESC, fight_url`,
-    [selection.snapshotRunId]
-  );
+  const wipes = await readMapped(client, mapCharacterMythicWipe, read.wipes, [
+    selection.snapshotRunId
+  ]);
   const tierBests = await readMapped(
     client,
     mapCharacterTierBestParse,
@@ -173,13 +248,6 @@ export async function hydrateCompletedEvidence(
     kills,
     wipes,
     tierBests,
-    // From the snapshot run, like the kills: the first kills are part of what
-    // the newest publication shows, read with today's suppressions.
-    raiderIoFirstKills: await loadPublishedRaiderIoFirstKills(
-      client,
-      selection.snapshotRunId,
-      measureReadStep
-    ),
     cuttingEdges: cuttingEdgesResult.rows.map((row) => ({
       achievementId: row.achievement_id,
       completedAt: row.completed_at.toISOString()
@@ -187,6 +255,115 @@ export async function hydrateCompletedEvidence(
     cuttingEdgesCollected: blizzardPhase.rows[0]?.state === "completed",
     wipeCapable: selection.wipeCapable
   };
+}
+
+type EncounterNames = {
+  raid_name: string;
+  boss_name: string;
+  journal_boss_id: string | null;
+};
+
+/**
+ * What these publications hold for one boss, by run (#827). Which stored rows
+ * are that boss is the dossier's own decision, made from the names they were
+ * logged under, so those are read first and placed by the same code. Matching
+ * stored boss ids in SQL instead could miss a kill the dossier shows.
+ */
+export async function loadBossEvidence(
+  client: Queryable,
+  runIds: readonly string[],
+  boss: Readonly<{ raidId: string; bossId: string }>,
+  measureReadStep?: EvidenceReadStepMeasurement
+): Promise<Map<string, StoredBossEvidence>> {
+  if (runIds.length === 0) return new Map();
+  const names = await client.query<EncounterNames>(
+    `SELECT raid_name, boss_name, journal_boss_id
+       FROM character_mythic_kills WHERE evidence_run_id = ANY($1::uuid[])
+      UNION
+     SELECT raid_name, boss_name, journal_boss_id
+       FROM character_mythic_wipes WHERE evidence_run_id = ANY($1::uuid[])`,
+    [runIds]
+  );
+  const placed = names.rows.filter((row) =>
+    isBossEvidence(
+      {
+        raidName: row.raid_name,
+        bossName: row.boss_name,
+        journalBossId: row.journal_boss_id
+      },
+      boss.raidId,
+      boss.bossId
+    )
+  );
+  const ofBoss = `evidence_run_id = ANY($1::uuid[])
+        AND EXISTS (
+          SELECT 1
+            FROM unnest($2::text[], $3::text[], $4::text[])
+              AS placed(raid_name, boss_name, journal_boss_id)
+           WHERE placed.raid_name = evidence.raid_name
+             AND placed.boss_name = evidence.boss_name
+             AND placed.journal_boss_id IS NOT DISTINCT FROM evidence.journal_boss_id
+        )`;
+  const values = [
+    runIds,
+    placed.map((row) => row.raid_name),
+    placed.map((row) => row.boss_name),
+    placed.map((row) => row.journal_boss_id)
+  ];
+  const kills =
+    placed.length === 0
+      ? []
+      : await readMapped(
+          client,
+          (row: CharacterMythicKillRow & { evidence_run_id: string }) => ({
+            runId: row.evidence_run_id,
+            kill: mapCharacterMythicKill(row)
+          }),
+          `SELECT evidence_run_id, ${killColumns("uploader")}
+             FROM character_mythic_kills evidence
+            WHERE ${ofBoss}
+            ORDER BY evidence_run_id, killed_at, source_fight_key`,
+          values
+        );
+  const wipes =
+    placed.length === 0
+      ? []
+      : await readMapped(
+          client,
+          (row: CharacterMythicWipeRow & { evidence_run_id: string }) => ({
+            runId: row.evidence_run_id,
+            wipe: mapCharacterMythicWipe(row)
+          }),
+          `SELECT evidence_run_id, ${wipeColumns}
+             FROM character_mythic_wipes evidence
+            WHERE ${ofBoss}
+            ORDER BY evidence_run_id, attempted_at DESC, fight_url`,
+          values
+        );
+  const firstKills = await loadBossRaiderIoFirstKills(
+    client,
+    runIds,
+    (kill) => {
+      const encounter = lookupRaidEncounterByRaiderIoSlugs(
+        kill.raidSlug,
+        kill.bossSlug
+      );
+      return (
+        encounter?.raidId === boss.raidId && encounter.bossId === boss.bossId
+      );
+    },
+    measureReadStep
+  );
+  return new Map(
+    runIds.map((runId) => [
+      runId,
+      {
+        kills: kills.flatMap((row) => (row.runId === runId ? [row.kill] : [])),
+        wipes: wipes.flatMap((row) => (row.runId === runId ? [row.wipe] : [])),
+        raiderIoFirstKills: firstKills.get(runId) ?? []
+      }
+    ])
+  );
 }
 
 /**

@@ -67,6 +67,7 @@ export type {
 } from "./killed-with-marks";
 export {
   buildApplicantDossier,
+  isBossEvidence,
   summarizeLimitationEncounters
 } from "./applicant-dossier";
 export type {

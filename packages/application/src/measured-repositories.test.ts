@@ -141,7 +141,7 @@ describe("measuredRepositories", () => {
     const measured = measuredRepositories(
       {
         evidence: {
-          async hydrateCompletedEvidence(
+          async hydrateDossierEvidence(
             _selection: unknown,
             measureReadStep?: <T>(
               label: "evidence.raiderIoRoster",
@@ -162,7 +162,7 @@ describe("measuredRepositories", () => {
     );
 
     await expect(
-      measured.evidence.hydrateCompletedEvidence({ id: "opaque" })
+      measured.evidence.hydrateDossierEvidence({ id: "opaque" })
     ).resolves.toBe("roster");
 
     // The parent still counts as a call, but its 3 ms excludes the 7 ms
@@ -210,7 +210,7 @@ describe("measuredRepositories", () => {
         },
         getCompleted: (_key: unknown, measureReadStep?: Measure) =>
           observe(measureReadStep),
-        hydrateCompletedEvidence: (
+        hydrateDossierEvidence: (
           _selection: unknown,
           measureReadStep?: Measure
         ) => observe(measureReadStep)
@@ -223,7 +223,7 @@ describe("measuredRepositories", () => {
     await measured.evidence.reserve({});
     await measured.evidence.reserveForScheduling({}, async () => true);
     await measured.evidence.getCompleted({});
-    await measured.evidence.hydrateCompletedEvidence({});
+    await measured.evidence.hydrateDossierEvidence({});
 
     // The scheduling callback keeps its second position; the observer is
     // supplied in the explicitly declared third position.

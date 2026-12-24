@@ -12,7 +12,8 @@ export const dossierReadTriggers = [
   "poll",
   "refresh",
   "research",
-  "tier-search"
+  "tier-search",
+  "stale-detail"
 ] as const;
 
 export type DossierReadTrigger = (typeof dossierReadTriggers)[number];
