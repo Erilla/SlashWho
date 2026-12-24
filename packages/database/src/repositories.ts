@@ -777,6 +777,42 @@ export interface StoredCharacterRaiderIoFirstKill extends CharacterRaiderIoFirst
   encounter: PublishedRaiderIoLoggedEncounter | null;
 }
 
+/**
+ * Every code the Raider.IO logged-encounter phase can fall short with, the
+ * same set as `RaiderIoEvidenceLimitation`. The cost table's CHECK holds it
+ * too, so a new code needs a migration (#891).
+ */
+export const EVIDENCE_RAIDERIO_LIMITATION_CODES = [
+  "not_found",
+  "private",
+  "rate_limited",
+  "request_cap",
+  "unavailable",
+  "schema_drift"
+] as const;
+
+export type EvidenceRaiderIoLimitationCode =
+  (typeof EVIDENCE_RAIDERIO_LIMITATION_CODES)[number];
+
+/**
+ * Every class of Warcraft Logs query a schema drift can be traced to, the same
+ * set as `WarcraftLogsQueryType`. Held by a CHECK like the codes above.
+ */
+export const EVIDENCE_LIMITATION_QUERIES = [
+  "history_scan",
+  "history_actors",
+  "character_guilds",
+  "guild_attendance",
+  "guild_reports",
+  "report_hydration",
+  "zone_rankings",
+  "fight_parses",
+  "ranking_identities"
+] as const;
+
+export type EvidenceLimitationQuery =
+  (typeof EVIDENCE_LIMITATION_QUERIES)[number];
+
 /** What one run hands storage about the character's Raider.IO first kills. */
 export type RaiderIoFirstKillsPublication = Readonly<{
   kills: readonly CharacterRaiderIoFirstKillInput[];
@@ -787,7 +823,7 @@ export type RaiderIoFirstKillsPublication = Readonly<{
    */
   askedRaidSlugs: readonly string[];
   /** Why the logged-encounter phase fell short, or null. Makes a partial run explicable. */
-  limitationCode: string | null;
+  limitationCode: EvidenceRaiderIoLimitationCode | null;
 }>;
 
 export interface CompletedCharacterEvidence {
@@ -1115,6 +1151,12 @@ export interface StagedEvidenceCollection {
    * means none, which only costs a zone being asked for again.
    */
   settledTierZones?: readonly string[];
+  /**
+   * The query behind the run's schema drift, so an attempt that republishes
+   * this stage can still name it (#891). Absent when there was no drift, or on
+   * a stage written before the field existed.
+   */
+  limitationQuery?: EvidenceLimitationQuery;
 }
 
 /** Rankings lookup failures by closed class; `total` is their sum (#892). */
@@ -1170,6 +1212,13 @@ export type EvidenceRunCost = Readonly<{
   credentials: "own" | "visitor";
   limitationCode: string | null;
   parseLimitationCode: string | null;
+  /**
+   * Why the Raider.IO logged-encounter phase fell short, which alone can make
+   * a run partial (#891). Null when it did not, or never ran.
+   */
+  raiderIoLimitationCode: EvidenceRaiderIoLimitationCode | null;
+  /** The Warcraft Logs query the attempt last met a schema drift in, or null. */
+  limitationQuery: EvidenceLimitationQuery | null;
   /**
    * The spend readings, each null when the allowance could not be read. Null
    * is `unavailable`; it is never collapsed into a zero, which is a legitimate

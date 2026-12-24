@@ -506,6 +506,7 @@ describe("worker logger", () => {
         retryReason: null,
         stopDisposition: null,
         limitationQuery: null,
+        raiderIoLimitationCode: null,
         durationMs: 0,
         // Measurement totals, by every suffix the scope writes.
         warcraftLogsMs: 1,

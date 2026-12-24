@@ -2118,13 +2118,14 @@ export function createEvidenceRepositories(
              raiderio_rankings_failure_throttled,
              raiderio_rankings_failure_private,
              raiderio_rankings_failure_thrown,
-             slot_wait_ms
+             slot_wait_ms, raiderio_limitation_code, limitation_query
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                    $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
                    $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
                    $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45,
-                   $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57)
+                   $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57,
+                   $58, $59)
            ON CONFLICT (run_id, attempt) DO UPDATE SET
              recorded_at = now(),
              outcome = EXCLUDED.outcome,
@@ -2193,7 +2194,9 @@ export function createEvidenceRepositories(
                EXCLUDED.raiderio_rankings_failure_private,
              raiderio_rankings_failure_thrown =
                EXCLUDED.raiderio_rankings_failure_thrown,
-             slot_wait_ms = EXCLUDED.slot_wait_ms`,
+             slot_wait_ms = EXCLUDED.slot_wait_ms,
+             raiderio_limitation_code = EXCLUDED.raiderio_limitation_code,
+             limitation_query = EXCLUDED.limitation_query`,
           [
             cost.runId,
             cost.attempt,
@@ -2252,7 +2255,9 @@ export function createEvidenceRepositories(
             cost.raiderIoRankingsFailures?.throttled ?? null,
             cost.raiderIoRankingsFailures?.private ?? null,
             cost.raiderIoRankingsFailures?.thrown ?? null,
-            cost.timings?.slotWaitMs ?? null
+            cost.timings?.slotWaitMs ?? null,
+            cost.raiderIoLimitationCode,
+            cost.limitationQuery
           ]
         );
       },

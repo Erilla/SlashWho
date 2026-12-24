@@ -3502,6 +3502,8 @@ describe("applicant evidence job handler", () => {
             credentials: "own",
             limitationCode: null,
             parseLimitationCode: null,
+            raiderIoLimitationCode: null,
+            limitationQuery: null,
             pointsSpent: 950.5,
             pointsLimitPerHour: 18_000,
             pointsRemainingBefore: 16_999.75,
@@ -6970,7 +6972,7 @@ describe("applicant evidence job handler", () => {
       return handlerFor({
         ...overrides,
         evidence,
-        warcraftLogs: {
+        warcraftLogs: overrides.warcraftLogs ?? {
           getFirstKillReports: vi.fn(async () => noKills),
           ...openGate
         },
@@ -7130,6 +7132,176 @@ describe("applicant evidence job handler", () => {
       }
     );
 
+    describe("the shortfall on the log line and the cost row (#891)", () => {
+      const limited = (code: "rate_limited" | "unavailable") =>
+        raiderIo({
+          getLoggedEncounter: vi.fn(async () => ({
+            kind: "limitation" as const,
+            code
+          }))
+        });
+      const reasons = (value: object | undefined) => {
+        const { outcome, raiderIoLimitationCode, limitationQuery } =
+          value as Record<string, unknown>;
+        return { outcome, raiderIoLimitationCode, limitationQuery };
+      };
+
+      async function recorded(
+        evidence: ReturnType<typeof loggedStore>,
+        raiderio: ReturnType<typeof raiderIo>,
+        overrides: Partial<ApplicantEvidenceJobHandlerOptions> = {},
+        context = {
+          attempt: 1,
+          maxAttempts: 3,
+          signal: new AbortController().signal
+        }
+      ) {
+        const lines: Array<Record<string, unknown>> = [];
+        await loggedHandler(evidence, raiderio, {
+          ...overrides,
+          logger: recordingLogger((line) => lines.push(line))
+        })
+          .execute(run.id, context)
+          .catch(() => undefined);
+        return reasons(lines.find((line) => line.event === "evidence_job"));
+      }
+
+      it.each(["rate_limited", "unavailable"] as const)(
+        "names %s where it alone made the run partial",
+        async (code) => {
+          // Break caught: such a run read as partial for no reason, because
+          // both Warcraft Logs codes are rightly null.
+          const evidence = loggedStore();
+
+          const line = await recorded(evidence, limited(code));
+
+          expect(line).toEqual({
+            outcome: "partial",
+            raiderIoLimitationCode: code,
+            limitationQuery: null
+          });
+          expect(evidence.costs.map(reasons)).toEqual([line]);
+          expect(evidence.costs[0]).toMatchObject({
+            limitationCode: null,
+            parseLimitationCode: null
+          });
+          expect(
+            evidence.published[0]!.result.raiderIoFirstKills?.limitationCode
+          ).toBe(code);
+        }
+      );
+
+      it("names nothing on a complete run", async () => {
+        const evidence = loggedStore();
+
+        const line = await recorded(evidence, raiderIo());
+
+        expect(line).toEqual({
+          outcome: "complete",
+          raiderIoLimitationCode: null,
+          limitationQuery: null
+        });
+        expect(evidence.costs.map(reasons)).toEqual([line]);
+      });
+
+      it("keeps both through a failed publication and its republication", async () => {
+        // Break caught: the retry collects nothing, so without the stage its
+        // row would claim the run it published had no shortfall.
+        const evidence = loggedStore();
+        const publish = evidence.publish;
+        evidence.publish = async () => {
+          throw Object.assign(new Error("connection terminated"), {
+            code: "57P01"
+          });
+        };
+        const drifted: Partial<ApplicantEvidenceJobHandlerOptions> = {
+          warcraftLogs: {
+            ...openGate,
+            getFirstKillReports: async (_key, options) => {
+              options.onLimitation?.("history_scan", "schema_drift");
+              return {
+                ...noKills,
+                limitation: {
+                  kind: "limitation" as const,
+                  code: "schema_drift" as const
+                }
+              };
+            }
+          }
+        };
+        const both = {
+          raiderIoLimitationCode: "rate_limited",
+          limitationQuery: "history_scan"
+        };
+
+        const failed = await recorded(
+          evidence,
+          limited("rate_limited"),
+          drifted
+        );
+        evidence.publish = publish;
+        const republished = await recorded(evidence, raiderIo(), drifted, {
+          attempt: 2,
+          maxAttempts: 3,
+          signal: new AbortController().signal
+        });
+
+        expect(failed).toEqual({ outcome: "unexpected_error", ...both });
+        expect(republished).toEqual({ outcome: "republished", ...both });
+        expect(evidence.costs.map(reasons)).toEqual([failed, republished]);
+      });
+
+      it("republishes a stage written before the query was kept", async () => {
+        const evidence = loggedStore();
+        evidence.staged.set(run.id, {
+          state: "partial",
+          limitationCode: "schema_drift",
+          parseLimitationCode: null,
+          retryAfterAt: null,
+          kills: [],
+          wipes: [],
+          tierBests: [],
+          completedAt: "2026-09-18T09:43:26.000Z"
+        });
+
+        await expect(recorded(evidence, raiderIo())).resolves.toEqual({
+          outcome: "republished",
+          raiderIoLimitationCode: null,
+          limitationQuery: null
+        });
+      });
+
+      it("writes no reason for a cancelled attempt", async () => {
+        const evidence = loggedStore();
+        const abort = new AbortController();
+        const opened: object[] = [];
+        evidence.openRunCost = async (opening) => {
+          opened.push(opening);
+        };
+
+        const line = await recorded(
+          evidence,
+          raiderIo({
+            getLoggedEncounter: vi.fn(async () => {
+              abort.abort();
+              throw new Error("aborted");
+            })
+          }),
+          {},
+          { attempt: 1, maxAttempts: 3, signal: abort.signal }
+        );
+
+        expect(line).toMatchObject({
+          outcome: "cancelled",
+          raiderIoLimitationCode: null
+        });
+        expect(evidence.costs).toEqual([]);
+        expect(opened).toHaveLength(1);
+        expect(opened[0]).not.toHaveProperty("raiderIoLimitationCode");
+        expect(opened[0]).not.toHaveProperty("limitationQuery");
+      });
+    });
+
     it("drains a capped backlog on ordinary runs, never on a cap retry", async () => {
       // Break caught (#734 review): at rollout every long-time Mythic raider has
       // more than 50 unread logs. A cap retry would be a whole evidence run,
@@ -7157,6 +7329,7 @@ describe("applicant evidence job handler", () => {
       const published = evidence.published[0]!.result;
       expect(published.state).toBe("partial");
       expect(published.raiderIoFirstKills?.limitationCode).toBe("request_cap");
+      expect(evidence.costs[0]?.raiderIoLimitationCode).toBe("request_cap");
       expect(published).not.toHaveProperty("retryAfterAt");
     });
 

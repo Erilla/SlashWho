@@ -109,6 +109,9 @@ const allowlist = new Set([
   // every record. `origin` is a closed class of reserving path (#708).
   "origin",
   "parseLimitationCode",
+  // A closed Raider.IO code: why a run can be partial with both codes above
+  // null (#891).
+  "raiderIoLimitationCode",
   "killCount",
   "raiderIoHistoricOutcome",
   "verifiedKillsSearched",
