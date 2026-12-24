@@ -269,7 +269,11 @@ describe("sweep cycle handover", () => {
 
   async function search(queue: DiscoveryQueue, key: CharacterKey) {
     const run = await repositories.runs.createOrReuse(key, "anonymous");
-    const jobId = await queue.enqueue({ runId: run.id, key });
+    const jobId = await queue.enqueue({
+      runId: run.id,
+      key,
+      enqueuedAt: new Date().toISOString()
+    });
     await repositories.searchReservations.markEnqueued(run.id, jobId);
     return run.id;
   }
@@ -449,9 +453,9 @@ describe("sweep cycle handover", () => {
       reading.open();
       await release.opened;
     };
-    const { queue } = await startRuntime(shared, {
-      pollSeconds: NO_POLL_SECONDS
-    });
+    // At the shipped poll: one wake covers one look, and both the other
+    // character and the next cycle can be queued before the worker's next one.
+    const { queue } = await startRuntime(shared);
 
     const runId = await search(queue, root);
     await reading.opened;
@@ -496,16 +500,16 @@ describe("sweep cycle handover", () => {
   it("finishes a chain stopped between two cycles", async () => {
     // A deploy lands as one cycle ends and the next is being handed over.
     const shared = world(8);
-    let stopping: Promise<void> | undefined;
+    const handingOver = gate();
     const first = await startRuntime(shared, {
       pollSeconds: NO_POLL_SECONDS
     });
     shared.state.afterCycle = async (delivery) => {
-      if (delivery === 1) stopping = first.stop();
+      if (delivery === 1) handingOver.open();
     };
     const runId = await search(first.queue, root);
-    await expect.poll(() => stopping, { timeout: 10_000 }).toBeDefined();
-    await stopping;
+    await handingOver.opened;
+    await first.stop();
     expect(shared.state.running).toBe(0);
     expect(
       await repositories.fingerprintSweeps.getResumeState(root)

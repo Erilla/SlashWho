@@ -379,7 +379,8 @@ export function createDiscoveryQueue(
    * again as soon as it is free.
    *
    * Only a hint: it carries no state, and a process without that worker, or a
-   * wake that fails, leaves the job to the poll.
+   * wake that fails, leaves the job to the poll. So does a second job stored
+   * before the worker looks: one wake covers one look, which takes one job.
    *
    * One order the poll used to hide: admission jobs are unique per run, so a
    * cycle that ended while the admission job that dispatched it was still
