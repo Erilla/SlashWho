@@ -1,3 +1,7 @@
+import {
+  searchDossierTier,
+  type MeasurementScope
+} from "@slashwho/application";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const searchCalls: { key: unknown; raidId: unknown; overrides?: unknown }[] =
@@ -22,19 +26,21 @@ const searched = (...outcomes: readonly unknown[]) => ({
   }))
 });
 let result: unknown = searched({ kind: "queued" });
+/** Answers in place of `result` when set, with the request's own scope. */
+let search: ((scope: MeasurementScope) => Promise<unknown>) | null = null;
 let authorization: unknown = { allowed: true, charge };
 
 const dossiers = {
   async searchTier(
     key: unknown,
     raidId: unknown,
-    _scope?: unknown,
+    scope?: unknown,
     overrides?: unknown,
     slot?: unknown
   ) {
     searchCalls.push({ key, raidId, overrides });
     charges.push(slot);
-    return result;
+    return search ? search(scope as MeasurementScope) : result;
   }
 };
 const searches = {
@@ -120,6 +126,7 @@ describe("dossier tier search route", () => {
   beforeEach(() => {
     searchCalls.length = 0;
     result = searched({ kind: "queued" });
+    search = null;
     charges.length = 0;
     authorization = { allowed: true, charge };
     signedInAccount = null;
@@ -239,7 +246,10 @@ describe("dossier tier search route", () => {
       }
 
       result = searched({ kind: "queued" });
-      expect(await press()).not.toHaveProperty("tierSearchState");
+      expect(await press()).toMatchObject({
+        status: 202,
+        tierSearchState: "queued"
+      });
 
       result = { kind: "rate_limited", retryAfterSeconds: 1_200 };
       expect(await press()).toMatchObject({
@@ -259,6 +269,76 @@ describe("dossier tier search route", () => {
         limiter: "public_read",
         retryAfterMs: 3_000
       });
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("records how many characters met each outcome, through the real logger (#854)", async () => {
+    // Break caught: the record carried a status and a character count only,
+    // so nothing durable said what a press's characters met.
+    const lines: string[] = [];
+    const written = createWebLogger({ write: (line) => lines.push(line) });
+    const info = vi
+      .spyOn(webLogger, "info")
+      .mockImplementation((record: unknown) => written.info(record));
+    const press = async () => {
+      lines.length = 0;
+      await POST(request(), context());
+      expect(lines).toHaveLength(1);
+      const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+      expect(record).not.toHaveProperty("droppedFields");
+      expect(lines[0]).not.toMatch(/ryun|silvermoon|203\.0/i);
+      return record;
+    };
+    const reservations: Record<string, unknown> = {
+      ryun: { kind: "reserved", run: { id: "run-1", origin: "tier_search" } },
+      alt: { kind: "no_evidence" }
+    };
+    search = (scope) =>
+      searchDossierTier({
+        root: ryun,
+        subjects: [ryun, alt].map((key) => ({ key, displayName: key.name })),
+        raidId: "1179",
+        at: new Date("2026-09-23T12:00:00.000Z"),
+        repositories: {
+          evidence: {
+            reserveTierSearch: async ({ key }: { key: { name: string } }) =>
+              reservations[key.name],
+            markEnqueued: async () => undefined
+          } as never
+        },
+        queue: {
+          enqueueCharacterEvidence: async () => "job-1",
+          promoteCharacterEvidence: async () => undefined
+        } as never,
+        scope
+      });
+    try {
+      expect(await press()).toMatchObject({
+        status: 202,
+        count: 2,
+        tierSearchState: "queued",
+        tierSearchQueued: 1,
+        tierSearchAlreadyQueued: 0,
+        tierSearchRunning: 0,
+        tierSearchRecent: 0,
+        tierSearchBusy: 0,
+        tierSearchNoEvidence: 1,
+        tierSearchOverLimit: 0,
+        tierSearchFailed: 0
+      });
+
+      authorization = {
+        allowed: false,
+        limiter: "tier_search",
+        retryAfterSeconds: 120
+      };
+      const refused = await press();
+      expect(refused).toMatchObject({ status: 429, limiter: "tier_search" });
+      expect(
+        Object.keys(refused).filter((field) => field.startsWith("tierSearch"))
+      ).toEqual([]);
     } finally {
       info.mockRestore();
     }

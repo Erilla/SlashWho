@@ -47,7 +47,8 @@ export type { SearchCharacterTierResult } from "./search-character-tier";
 export {
   DOSSIER_TIER_SEARCH_CHARACTER_LIMIT,
   dossierTierSearchResponse,
-  searchDossierTier
+  searchDossierTier,
+  TIER_SEARCH_COUNT_FIELDS
 } from "./search-dossier-tier";
 export type {
   DossierTierSearchCharacterOutcome,
