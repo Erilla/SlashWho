@@ -5,12 +5,19 @@
 //   corepack pnpm exec tsx scripts/diagnostics/heading-crossing-long-tasks.mts \
 //     --url http://127.0.0.1:3000/demo
 // Options: --loads N (default 3), --profile phone|desktop (default both).
+// With --dossier <file>, the page's dossier reads are answered from that saved
+// dossier, with every collection finished so that nothing polls, and its other
+// API calls are dropped, so a live dossier page can be
+// measured with no database or provider behind it:
+//     --url http://127.0.0.1:3000/dossiers/eu/silvermoon/ryii \
+//     --dossier apps/web/src/app/demo/ryii-dossier.json
 //
 // Each load is one fresh page, so --loads 1 with one profile costs the server
 // a single dossier view. It prints timings and whether the page announced
 // anything, never what a dossier holds. The browser reports only tasks of
 // 50 ms or more, so "none" means every task was shorter than that. Script time
 // is all the JavaScript a crossing ran, which shows work below that threshold.
+import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
 import {
@@ -43,6 +50,8 @@ type Crossing = { longTasks: number[]; scriptMs: number; badgeMs: number };
 type Load = {
   /** Long tasks that began after the dossier was on the page. */
   afterDossier: number[];
+  /** All the JavaScript the page ran up to 2.5 s after the dossier appeared. */
+  loadScriptMs: number;
   announced: boolean;
   away: Crossing;
   back: Crossing;
@@ -81,6 +90,23 @@ function observe(): void {
     );
     if (region?.textContent) marks.announced = true;
   }).observe(document, { childList: true, characterData: true, subtree: true });
+}
+
+/** The saved dossier as a page would read it once all collection had ended. */
+async function settledDossier(path: string): Promise<string> {
+  const saved = JSON.parse(await readFile(path, "utf8")) as {
+    characters: { evidenceState?: string }[];
+  };
+  return JSON.stringify({
+    ...saved,
+    research: { state: "complete", message: "Complete." },
+    characters: saved.characters.map((character) => ({
+      ...character,
+      researchState: "complete",
+      evidenceState:
+        character.evidenceState === "partial" ? "partial" : "complete"
+    }))
+  });
 }
 
 async function scriptSeconds(session: CDPSession): Promise<number> {
@@ -132,13 +158,23 @@ async function cross(
 async function measureLoad(
   browser: Browser,
   url: string,
-  name: ProfileName
+  name: ProfileName,
+  dossier: string | null
 ): Promise<Load> {
   const profile = profiles[name];
   const context = await browser.newContext(profile.context);
   try {
     const page = await context.newPage();
     await page.addInitScript(observe);
+    if (dossier !== null)
+      await page.route("**/api/**", (route) =>
+        route.request().method() === "GET" &&
+        /^\/api\/dossiers\/[^/]+\/[^/]+\/[^/]+$/.test(
+          new URL(route.request().url()).pathname
+        )
+          ? route.fulfill({ contentType: "application/json", body: dossier })
+          : route.abort()
+      );
     const session = await context.newCDPSession(page);
     await session.send("Performance.enable");
     await session.send("Emulation.setCPUThrottlingRate", {
@@ -152,6 +188,7 @@ async function measureLoad(
     );
     // Long enough for a second render after the first, and for a quiet page.
     await page.waitForTimeout(2_500);
+    const loadScriptMs = Math.round((await scriptSeconds(session)) * 1_000);
     const first = await page.evaluate(
       () => (window as unknown as { __crossing: Marks }).__crossing
     );
@@ -159,6 +196,7 @@ async function measureLoad(
       afterDossier: first.longTasks
         .filter((task) => task.start > first.dossierAt!)
         .map((task) => task.duration),
+      loadScriptMs,
       announced: first.announced,
       away: await cross(page, session, true),
       back: await cross(page, session, false)
@@ -176,6 +214,7 @@ async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       url: { type: "string" },
+      dossier: { type: "string" },
       loads: { type: "string", default: "3" },
       profile: { type: "string" }
     }
@@ -189,14 +228,15 @@ async function main(): Promise<void> {
   );
   if (names.length === 0) throw new Error("invalid_profile");
 
+  const dossier = values.dossier ? await settledDossier(values.dossier) : null;
   const browser = await chromium.launch();
   try {
     for (const name of names) {
       for (let load = 1; load <= loads; load += 1) {
-        const sample = await measureLoad(browser, values.url, name);
+        const sample = await measureLoad(browser, values.url, name, dossier);
         console.log(`${name}, load ${load} of ${loads}`);
         console.log(
-          `  long tasks after the dossier appeared: ${tasks(sample.afterDossier)}`
+          `  long tasks after the dossier appeared: ${tasks(sample.afterDossier)}, script in all ${sample.loadScriptMs} ms`
         );
         console.log(`  announced on load: ${sample.announced ? "yes" : "no"}`);
         for (const [label, crossing] of [
