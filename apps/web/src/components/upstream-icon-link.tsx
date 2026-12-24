@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
 
+// Imported rather than linked by path, so Next serves each mark from a hashed,
+// immutable URL that changes only with the artwork.
+import raiderIoMark from "../../public/brand/raiderio-mark.png";
+import warcraftLogsMark from "../../public/brand/warcraft-logs-mark.png";
+
 type UpstreamIconLinkProps = Readonly<{
   children?: ReactNode;
   evidenceState?: "kill" | "wipe" | undefined;
@@ -43,18 +48,18 @@ export function UpstreamIcon({
     source === "warcraft_logs" ? "warcraft-logs" : source
   }`;
 
+  // Low priority also stops React preloading the marks, which would compete
+  // with the page's scripts. The files are 48 px for high-density screens; the
+  // size here matches `.upstream-link-icon`.
   return (
     <img
       alt=""
       aria-hidden="true"
       className={className}
-      height="24"
-      src={
-        source === "warcraft_logs"
-          ? "/brand/warcraft-logs-mark.png"
-          : "/brand/raiderio-mark.png"
-      }
-      width="24"
+      fetchPriority="low"
+      height="16"
+      src={source === "warcraft_logs" ? warcraftLogsMark.src : raiderIoMark.src}
+      width="16"
     />
   );
 }

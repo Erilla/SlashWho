@@ -23,7 +23,10 @@ describe("UpstreamIconLink", () => {
     });
     const icon = link.querySelector("img");
 
-    expect(icon).toHaveAttribute("src", "/brand/raiderio-mark.png");
+    expect(icon).toHaveAttribute(
+      "src",
+      "/_next/static/media/raiderio-mark.png"
+    );
     expect(icon).toHaveAttribute("alt", "");
     expect(link.querySelector("svg")).not.toBeInTheDocument();
   });
@@ -42,7 +45,10 @@ describe("UpstreamIconLink", () => {
     });
     const icon = link.querySelector("img");
 
-    expect(icon).toHaveAttribute("src", "/brand/warcraft-logs-mark.png");
+    expect(icon).toHaveAttribute(
+      "src",
+      "/_next/static/media/warcraft-logs-mark.png"
+    );
     expect(icon).toHaveAttribute("alt", "");
     expect(link.querySelector("svg")).not.toBeInTheDocument();
   });

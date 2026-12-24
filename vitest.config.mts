@@ -1,11 +1,24 @@
 import react from "@vitejs/plugin-react";
+import { basename } from "node:path";
 import { defineConfig } from "vitest/config";
+
+// Next turns an imported PNG into an object with a hashed `src`; Vite would
+// hand back a bare URL string. Tests get Next's shape, without the hash.
+const nextStaticImages = {
+  name: "next-static-images",
+  enforce: "pre" as const,
+  load(id: string) {
+    if (!id.endsWith(".png")) return null;
+    const src = `/_next/static/media/${basename(id)}`;
+    return `export default ${JSON.stringify({ src, height: 48, width: 48 })};`;
+  }
+};
 
 export default defineConfig({
   test: {
     projects: [
       {
-        plugins: [react()],
+        plugins: [nextStaticImages, react()],
         test: {
           maxWorkers: 2,
           include: [
