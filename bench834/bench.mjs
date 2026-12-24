@@ -1,7 +1,7 @@
 import { chromium } from "playwright";
 import { readFileSync } from "node:fs";
 const [mode, which, device] = process.argv.slice(2);
-const LOADS = 10;
+const LOADS = 25;
 const phone = device === "phone";
 const size = phone ? { width: 390, height: 844 } : { width: 1366, height: 900 };
 const demo = JSON.parse(readFileSync("apps/web/src/app/demo/ryii-dossier.json", "utf8"));
