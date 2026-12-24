@@ -736,10 +736,11 @@ export type ApplicantDossier = z.infer<typeof applicantDossierSchema>;
  * Marks a dossier the schema accepted. The member is private so that TypeScript
  * drops the mark from any spread or rebuilt copy: a field added to a dossier
  * after validation leaves it unvalidated, and it no longer compiles where a
- * validated one is needed. A type only; nothing exists at runtime.
+ * validated one is needed. Used only as a type and never constructed. It is not
+ * a `declare class` because Playwright's Babel transform rejects those.
  */
-declare abstract class ValidatedMark {
-  private readonly validated: true;
+abstract class ValidatedMark {
+  private readonly validated = true;
 }
 export type ValidatedApplicantDossier = ApplicantDossier & ValidatedMark;
 
