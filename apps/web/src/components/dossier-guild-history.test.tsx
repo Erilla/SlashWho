@@ -159,11 +159,11 @@ it("opens a bar's guild on Raider.IO or Warcraft Logs from its context menu", ()
   // Each site's official, unaltered mark (docs/brand-assets.md).
   expect(raiderIo.querySelector("img")).toHaveAttribute(
     "src",
-    "/brand/raiderio-mark.png"
+    "/_next/static/media/raiderio-mark.png"
   );
   expect(warcraftLogs.querySelector("img")).toHaveAttribute(
     "src",
-    "/brand/warcraft-logs-mark.png"
+    "/_next/static/media/warcraft-logs-mark.png"
   );
   // A menu and a tooltip would compete for the same few lines of detail.
   expect(
