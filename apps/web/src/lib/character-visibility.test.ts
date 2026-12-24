@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 import {
   characterId,
   evidenceFilter,
-  filterBoss
+  filterBoss,
+  visibleEvidenceKey
 } from "./character-visibility";
 
 type Boss = ApplicantDossier["raids"][number]["bosses"][number];
@@ -247,5 +248,96 @@ describe("filterBoss", () => {
     const incomplete: Boss = { ...metadata, state: "incomplete" };
     expect(filterBoss(noLogs, hiding(ryalts))).toBe(noLogs);
     expect(filterBoss(incomplete, hiding(ryalts))).toBe(incomplete);
+  });
+});
+
+describe("visibleEvidenceKey", () => {
+  const pug: CharacterKey = { region: "eu", realm: "draenor", name: "pug" };
+  const ryiiKill: Boss = {
+    ...metadata,
+    state: "kill",
+    firstKill: kill("2025-01-10T20:00:00.000Z", [ryii], ["Ryii"]),
+    bestParses: [parses("Ryii")]
+  };
+
+  it("is unchanged by a filter that hides nobody on the boss", () => {
+    const unfiltered = visibleEvidenceKey(ryiiKill, null);
+    expect(visibleEvidenceKey(ryiiKill, hiding(ryalts))).toBe(unfiltered);
+    expect(visibleEvidenceKey(ryiiKill, hiding(ryii))).not.toBe(unfiltered);
+  });
+
+  it.each<[string, Boss]>([
+    [
+      "a later kill",
+      {
+        ...ryiiKill,
+        firstKills: [
+          ryiiKill.firstKill,
+          kill("2025-01-14T20:00:00.000Z", [ryii, ryalts], ["Ryii"])
+        ]
+      }
+    ],
+    [
+      "a wipe, under an alias",
+      {
+        ...ryiiKill,
+        wipes: [wipe("2025-01-09T20:00:00.000Z", [formerRyalts])]
+      }
+    ],
+    [
+      "the best parses alone",
+      { ...ryiiKill, bestParses: [parses("Ryii"), parses("Ryalts")] }
+    ],
+    [
+      "a wipe boss",
+      {
+        ...metadata,
+        state: "wipe",
+        wipe: wipe("2025-01-09T20:00:00.000Z", [ryii, ryalts])
+      }
+    ]
+  ])("changes when the hidden character is on %s", (_, boss) => {
+    expect(visibleEvidenceKey(boss, hiding(ryalts))).not.toBe(
+      visibleEvidenceKey(boss, null)
+    );
+  });
+
+  it("tells apart hiding different characters", () => {
+    const both: Boss = {
+      ...ryiiKill,
+      firstKill: kill("2025-01-10T20:00:00.000Z", [ryii, ryalts, pug], [])
+    };
+    expect(visibleEvidenceKey(both, hiding(ryii))).not.toBe(
+      visibleEvidenceKey(both, hiding(ryalts))
+    );
+  });
+
+  // `filterBoss` changes these whoever is hidden, so an unfiltered boss must
+  // not pass for a filtered one.
+  it.each<[string, Boss]>([
+    [
+      "names nobody on a kill",
+      {
+        ...ryiiKill,
+        firstKills: [
+          kill("2025-01-08T20:00:00.000Z", [], []),
+          ryiiKill.firstKill
+        ]
+      }
+    ],
+    [
+      "leads with a wipe other than its first listed",
+      {
+        ...metadata,
+        state: "wipe",
+        wipe: wipe("2025-01-09T20:00:00.000Z", [ryii]),
+        wipes: [wipe("2025-01-09T20:00:00.000Z", [ryii, pug])]
+      }
+    ]
+  ])("sets any filter apart from none when a boss %s", (_, boss) => {
+    expect(filterBoss(boss, hiding(ryalts))).not.toEqual(boss);
+    expect(visibleEvidenceKey(boss, hiding(ryalts))).not.toBe(
+      visibleEvidenceKey(boss, null)
+    );
   });
 });

@@ -16,7 +16,14 @@ import {
   canonicalCharacterId,
   formatCharacterDisplayName
 } from "@slashwho/domain";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -275,9 +282,14 @@ function DossierPageState({
   const [dossier, setDossier] = useState(initialDossier);
   const characters = dossier?.characters;
   const visibility = useCharacterVisibility(identity, characters ?? []);
+  // The evidence follows the eye rather than holding it up (#833): the toggle
+  // renders and paints with the previous filter still on the evidence, then
+  // the evidence re-renders at low priority. The hidden set itself stays
+  // urgent, so a second toggle always starts from the first one's result.
+  const evidenceHidden = useDeferredValue(visibility.hidden);
   const filter = useMemo(
-    () => evidenceFilter(characters ?? [], visibility.hidden),
-    [characters, visibility.hidden]
+    () => evidenceFilter(characters ?? [], evidenceHidden),
+    [characters, evidenceHidden]
   );
   const [activeJobId, setActiveJobId] = useState(jobId);
   const [initialError, setInitialError] = useState<string | null>(null);

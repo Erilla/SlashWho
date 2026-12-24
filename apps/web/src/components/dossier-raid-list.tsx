@@ -2,11 +2,19 @@ import type {
   ApplicantDossier,
   DossierTierSearchResponse
 } from "@slashwho/contracts";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode
+} from "react";
 import { createPortal } from "react-dom";
 
 import {
   filterBoss,
+  visibleEvidenceKey,
   type EvidenceFilter,
   type VisibleBoss
 } from "../lib/character-visibility";
@@ -480,22 +488,22 @@ function LazyDetails({
 
 const NO_PUBLIC_LOGS = "No public logs found";
 
-function KillEvidence({
-  boss,
-  loading,
-  linkContext
-}: {
+type KillEvidenceProps = Readonly<{
   boss: KillBoss;
   loading: boolean;
   linkContext: RaidLinkContext;
-}) {
-  const firstKills = [...(boss.firstKills ?? [boss.firstKill])].sort(
+}>;
+
+function killsInOrder(boss: KillBoss) {
+  return [...(boss.firstKills ?? [boss.firstKill])].sort(
     (a, b) =>
       a.killedAt.localeCompare(b.killedAt) ||
       (a.reportUrl ?? "").localeCompare(b.reportUrl ?? "")
   );
-  const firstKill = firstKills[0] ?? boss.firstKill;
-  const killGroups = firstKills.map((evidence) => ({
+}
+
+function killsWithWipes(boss: KillBoss) {
+  const killGroups = killsInOrder(boss).map((evidence) => ({
     evidence,
     wipes: [] as WipeEvidence[]
   }));
@@ -518,6 +526,112 @@ function KillEvidence({
   }
 
   for (const group of killGroups) group.wipes = sortWipes(group.wipes);
+  return killGroups;
+}
+
+/**
+ * The rows of an opened kill panel. Filing every wipe under its kill is the
+ * costly part of a boss, so it is left to this component, which is not
+ * rendered until the panel is first opened.
+ */
+function KillEvidenceRows({ boss, loading, linkContext }: KillEvidenceProps) {
+  return (
+    <section aria-label="Kill evidence" className="dossier-evidence-list">
+      {killsWithWipes(boss).map(({ evidence, wipes }, index) => {
+        const isChronologicalFirst = index === 0;
+        return (
+          <div key={`${evidence.killedAt}-${evidence.reportUrl ?? index}`}>
+            <div className="dossier-evidence-row">
+              <StatusIcon state="kill" />
+              <dl
+                className={`dossier-evidence${
+                  isChronologicalFirst ? " dossier-evidence-first-kill" : ""
+                }`}
+              >
+                <div>
+                  <dt>{isChronologicalFirst ? "First kill" : "Kill"}</dt>
+                  <dd>
+                    <time dateTime={evidence.killedAt}>
+                      {formatUtcDate(evidence.killedAt)}
+                    </time>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Guild</dt>
+                  <dd>
+                    {displayGuild(evidence.guild)}
+                    {evidence.guild ? (
+                      <GuildProfileLinks guild={evidence.guild} />
+                    ) : null}
+                  </dd>
+                </div>
+                <div>
+                  <dt>World rank</dt>
+                  <dd>World rank: {evidence.historicWorldRank ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Reports</dt>
+                  <dd>
+                    <ul className="dossier-report-links">
+                      <li>
+                        <ReportLinks evidence={evidence} />
+                      </li>
+                      {groupWipes(wipes).map((wipe) => (
+                        <li key={wipe.attemptedAt}>
+                          <ReportControl
+                            evidenceState="wipe"
+                            reports={wipe.reports}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Characters present</dt>
+                  <dd>
+                    <DossierCharacterNames
+                      characters={evidence.characters}
+                      linkContext={linkContext}
+                    />
+                  </dd>
+                </div>
+                <div>
+                  <dt>Parses</dt>
+                  <dd>
+                    <DossierParseList
+                      emptyText={NO_PUBLIC_LOGS}
+                      label={`${isChronologicalFirst ? "First kill" : "Kill"} parses`}
+                      loading={loading}
+                      parses={evidence.parses}
+                      showCharacterName={false}
+                    />
+                  </dd>
+                </div>
+                {evidence.roster ? (
+                  <div className="dossier-evidence-wide">
+                    <dt>Roster</dt>
+                    <dd>
+                      <LazyDetails summary="View roster">
+                        <DossierKillRoster
+                          guildRealm={evidence.guild?.realm ?? null}
+                          roster={evidence.roster}
+                        />
+                      </LazyDetails>
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function KillEvidence({ boss, loading, linkContext }: KillEvidenceProps) {
+  const firstKill = killsInOrder(boss)[0] ?? boss.firstKill;
   return (
     <>
       <div className="dossier-boss-heading">
@@ -554,97 +668,11 @@ function KillEvidence({
         parses={boss.bestParses}
       />
       <LazyDetails summary="View kill evidence">
-        <section aria-label="Kill evidence" className="dossier-evidence-list">
-          {killGroups.map(({ evidence, wipes }, index) => {
-            const isChronologicalFirst = index === 0;
-            return (
-              <div key={`${evidence.killedAt}-${evidence.reportUrl ?? index}`}>
-                <div className="dossier-evidence-row">
-                  <StatusIcon state="kill" />
-                  <dl
-                    className={`dossier-evidence${
-                      isChronologicalFirst ? " dossier-evidence-first-kill" : ""
-                    }`}
-                  >
-                    <div>
-                      <dt>{isChronologicalFirst ? "First kill" : "Kill"}</dt>
-                      <dd>
-                        <time dateTime={evidence.killedAt}>
-                          {formatUtcDate(evidence.killedAt)}
-                        </time>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Guild</dt>
-                      <dd>
-                        {displayGuild(evidence.guild)}
-                        {evidence.guild ? (
-                          <GuildProfileLinks guild={evidence.guild} />
-                        ) : null}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>World rank</dt>
-                      <dd>World rank: {evidence.historicWorldRank ?? "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>Reports</dt>
-                      <dd>
-                        <ul className="dossier-report-links">
-                          <li>
-                            <ReportLinks evidence={evidence} />
-                          </li>
-                          {groupWipes(wipes).map((wipe) => (
-                            <li key={wipe.attemptedAt}>
-                              <ReportControl
-                                evidenceState="wipe"
-                                reports={wipe.reports}
-                              />
-                            </li>
-                          ))}
-                        </ul>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Characters present</dt>
-                      <dd>
-                        <DossierCharacterNames
-                          characters={evidence.characters}
-                          linkContext={linkContext}
-                        />
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Parses</dt>
-                      <dd>
-                        <DossierParseList
-                          emptyText={NO_PUBLIC_LOGS}
-                          label={`${isChronologicalFirst ? "First kill" : "Kill"} parses`}
-                          loading={loading}
-                          parses={evidence.parses}
-                          showCharacterName={false}
-                        />
-                      </dd>
-                    </div>
-                    {evidence.roster ? (
-                      <div className="dossier-evidence-wide">
-                        <dt>Roster</dt>
-                        <dd>
-                          <LazyDetails summary="View roster">
-                            <DossierKillRoster
-                              guildRealm={evidence.guild?.realm ?? null}
-                              roster={evidence.roster}
-                            />
-                          </LazyDetails>
-                        </dd>
-                      </div>
-                    ) : null}
-                  </dl>
-                </div>
-              </div>
-            );
-          })}
-        </section>
+        <KillEvidenceRows
+          boss={boss}
+          linkContext={linkContext}
+          loading={loading}
+        />
       </LazyDetails>
     </>
   );
@@ -743,6 +771,40 @@ function BossEvidence({
   }
 }
 
+type RaidBossProps = Readonly<{
+  raidId: string;
+  boss: Boss;
+  filter: EvidenceFilter | null;
+  loading: boolean;
+}>;
+
+/**
+ * One boss, filtered to the characters on show. A dossier has hundreds, and a
+ * filter usually changes few of them, so a boss renders again only when who is
+ * visible on it changes (#833), not whenever the filter does.
+ */
+const RaidBoss = memo(
+  function RaidBoss({ raidId, boss, filter, loading }: RaidBossProps) {
+    const visibleBoss = filterBoss(boss, filter);
+    return (
+      <article
+        aria-label={`${boss.bossName} evidence`}
+        className={`dossier-boss dossier-boss--${visibleBoss.state}`}
+        role="group"
+      >
+        <BossEvidence boss={visibleBoss} loading={loading} raidId={raidId} />
+      </article>
+    );
+  },
+  (previous, next) =>
+    previous.boss === next.boss &&
+    previous.raidId === next.raidId &&
+    previous.loading === next.loading &&
+    (previous.filter === next.filter ||
+      visibleEvidenceKey(previous.boss, previous.filter) ===
+        visibleEvidenceKey(next.boss, next.filter))
+);
+
 function RaidArtwork({ raid }: { raid: Raid }) {
   return raid.imageUrl ? (
     <img
@@ -828,10 +890,11 @@ export function DossierRaidList({
       ) : (
         <div className="dossier-raid-list">
           {raids.map((raid) => {
-            const bosses = raid.bosses.map((boss) => filterBoss(boss, filter));
+            // Read before filtering: the filter never makes or unmakes a
+            // `no_logs` boss.
             const hasNoLogs =
-              bosses.length > 0 &&
-              bosses.every((boss) => boss.state === "no_logs");
+              raid.bosses.length > 0 &&
+              raid.bosses.every((boss) => boss.state === "no_logs");
             if (hasNoLogs) {
               return (
                 <section
@@ -863,19 +926,14 @@ export function DossierRaidList({
                 </h3>
                 {tierSearch(raid)}
                 <div className="dossier-boss-list">
-                  {[...bosses].reverse().map((boss) => (
-                    <article
-                      aria-label={`${boss.bossName} evidence`}
-                      className={`dossier-boss dossier-boss--${boss.state}`}
+                  {[...raid.bosses].reverse().map((boss) => (
+                    <RaidBoss
+                      boss={boss}
+                      filter={filter}
                       key={boss.bossId}
-                      role="group"
-                    >
-                      <BossEvidence
-                        boss={boss}
-                        loading={loading}
-                        raidId={raid.raidId}
-                      />
-                    </article>
+                      loading={loading}
+                      raidId={raid.raidId}
+                    />
                   ))}
                 </div>
               </section>
