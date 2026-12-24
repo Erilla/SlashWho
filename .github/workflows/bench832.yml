@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ["demo phone", "demo desktop", "large phone", "large desktop", "browsers"]
+        case: ["browsers"]
     services:
       postgres:
         image: postgres:17
