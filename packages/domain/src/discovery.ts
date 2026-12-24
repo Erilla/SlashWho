@@ -13,6 +13,7 @@ import {
   type DiscoveredCharacter,
   type DiscoverySource
 } from "./deduplicate";
+import { suppressedIds, type FindSuppressed } from "./suppression";
 
 export interface RaiderIoCharacter {
   readonly key: CharacterKey;
@@ -103,7 +104,7 @@ export type DiscoveryOutcome =
 
 export type DiscoverCharacterOptions = {
   requestCap: number;
-  isSuppressed(key: CharacterKey): Promise<boolean>;
+  findSuppressed: FindSuppressed;
   /**
    * Characters already observed in current stored snapshots as declaring this
    * root their main. They are authoritative relationship evidence just like a
@@ -307,21 +308,33 @@ export async function discoverCharacter(
     return operation();
   }
 
+  async function isSuppressed(key: CharacterKey): Promise<boolean> {
+    return (await suppressedIds(options.findSuppressed, [key])).size > 0;
+  }
+
   async function recordRelated(
     profile: RaiderIoProfile,
     source: "claimed" | "profile_guess"
   ): Promise<void> {
     if (profile.omittedMembers) omittedMembers = true;
+    throwIfAborted();
+    const related: RaiderIoCharacter[] = [];
     for (const character of profile.characters) {
-      throwIfAborted();
       if (character.omittedMembers) omittedMembers = true;
       if (character.isTournamentProfile === true) {
         tournamentCharacters.add(canonicalCharacterId(character.key));
         omittedMembers = true;
         continue;
       }
-      if (!(await options.isSuppressed(character.key))) {
-        throwIfAborted();
+      related.push(character);
+    }
+    const suppressed = await suppressedIds(
+      options.findSuppressed,
+      related.map((character) => character.key)
+    );
+    throwIfAborted();
+    for (const character of related) {
+      if (!suppressed.has(canonicalCharacterId(character.key))) {
         observations.push(discoveredCharacter(character, source));
       }
     }
@@ -331,7 +344,7 @@ export async function discoverCharacter(
     // Suppression can land between reservation and execution. Discovering a
     // suppressed root would otherwise publish a snapshot with no root row, which
     // no read can ever anchor and no retry can ever repair.
-    if (await options.isSuppressed(root)) {
+    if (await isSuppressed(root)) {
       return { kind: "failure", code: "character_not_found", retryable: false };
     }
 
@@ -339,10 +352,7 @@ export async function discoverCharacter(
       throwIfAborted();
       const pending = pendingCharacters.shift()!;
       const id = canonicalCharacterId(pending.key);
-      if (
-        visitedCharacters.has(id) ||
-        (await options.isSuppressed(pending.key))
-      ) {
+      if (visitedCharacters.has(id) || (await isSuppressed(pending.key))) {
         continue;
       }
       visitedCharacters.add(id);
@@ -415,9 +425,14 @@ export async function discoverCharacter(
       if (capped) break;
     }
 
-    for (const character of options.knownReverseDeclaredCharacters ?? []) {
-      throwIfAborted();
-      if (!(await options.isSuppressed(character.key))) {
+    const reverseDeclared = options.knownReverseDeclaredCharacters ?? [];
+    throwIfAborted();
+    const suppressed = await suppressedIds(
+      options.findSuppressed,
+      reverseDeclared.map((character) => character.key)
+    );
+    for (const character of reverseDeclared) {
+      if (!suppressed.has(canonicalCharacterId(character.key))) {
         observations.push({ ...character, source: "declared_main" });
         guildKnownCharacterIds.add(canonicalCharacterId(character.key));
       }

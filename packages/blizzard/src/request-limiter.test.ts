@@ -297,7 +297,7 @@ describe("a Blizzard client with request limits", () => {
       requestCap: 1_000,
       minimumCommon: 200,
       minimumIdenticalPercent: 20,
-      isSuppressed: async () => false,
+      findSuppressed: async () => [],
       // Offers more reads than the client allows, so the client is what holds
       // the line.
       readConcurrency: 16

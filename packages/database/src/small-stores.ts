@@ -304,6 +304,29 @@ export function createSmallStoreRepositories(
         return result.rowCount === 1;
       },
 
+      async listActive(keys, at = new Date()) {
+        if (keys.length === 0) return [];
+        const result = await pool.query<{
+          region: CharacterKey["region"];
+          realm: string;
+          name: string;
+        }>(
+          `SELECT region, realm_slug AS realm, normalized_name AS name
+           FROM suppressed_characters
+           WHERE (region, realm_slug, normalized_name) IN (
+               SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
+             )
+             AND (expires_at IS NULL OR expires_at > $4)`,
+          [
+            keys.map((key) => key.region),
+            keys.map((key) => key.realm),
+            keys.map((key) => key.name),
+            at
+          ]
+        );
+        return result.rows;
+      },
+
       async cleanupExpired(at = new Date()) {
         const result = await pool.query(
           `DELETE FROM suppressed_characters

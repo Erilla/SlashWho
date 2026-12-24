@@ -510,6 +510,9 @@ function createMemoryRepositories(): Repositories {
       async isActive() {
         return false;
       },
+      async listActive() {
+        return [];
+      },
       async cleanupExpired() {
         return 0;
       }
@@ -1010,6 +1013,13 @@ function continuation(harness: { runId: string; rootKey: CharacterKey }) {
     enqueuedAt: "2026-08-05T08:00:00.000Z",
     continuation: true as const
   };
+}
+
+/** Requests charged to the budget, over however many writes. */
+function chargedRequests(repositories: Repositories): number {
+  return vi
+    .mocked(repositories.fingerprintSweeps.recordRequest)
+    .mock.calls.reduce((total, [, count]) => total + count, 0);
 }
 
 function delivery(attempt = 1, maxAttempts = 5) {
@@ -1532,9 +1542,7 @@ describe("discovery job handler", () => {
         expect.objectContaining({ key: secondKey, source: "claimed" })
       ])
     });
-    expect(repositories.fingerprintSweeps.recordRequest).toHaveBeenCalledTimes(
-      5
-    );
+    expect(chargedRequests(repositories)).toBe(5);
     expect(publish).toHaveBeenCalledWith(
       expect.any(Object),
       expect.objectContaining({
@@ -1590,9 +1598,7 @@ describe("discovery job handler", () => {
       limitationCode: "fingerprint_sweep_capped",
       characterCount: 3
     });
-    expect(repositories.fingerprintSweeps.recordRequest).toHaveBeenCalledTimes(
-      2
-    );
+    expect(chargedRequests(repositories)).toBe(2);
     expect(publish).toHaveBeenCalledWith(
       expect.any(Object),
       expect.objectContaining({
@@ -1950,11 +1956,12 @@ describe("discovery job handler", () => {
         fingerprintQueueWaitMs: null,
         fingerprintReservedRequests: 0,
         fingerprintUsedRequests: 0,
+        fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0,
         dbMs: 0,
         dbCallMs: 0,
         // A redelivery resets the guild-read count an earlier attempt stored.
-        dbCalls: 10,
+        dbCalls: 9,
         dbMaxCallMs: 0,
         // Every call measures 0ms under this clock, so the first one to be
         // timed is the one that set the maximum.
@@ -2134,9 +2141,9 @@ describe("discovery job handler", () => {
     // The two database calls the domain functions make from inside the provider
     // phases dominate the clock, so counting either of them in a provider
     // bucket as well as in dbMs pushes the sum past durationMs.
-    repositories.suppressions.isActive = async () => {
+    repositories.suppressions.listActive = async () => {
       tick += 1_000;
-      return false;
+      return [];
     };
     repositories.fingerprintSweeps.recordRequest = async () => {
       tick += 1_000;
@@ -2290,6 +2297,7 @@ describe("discovery job handler", () => {
         fingerprintQueueWaitMs: null,
         fingerprintReservedRequests: 0,
         fingerprintUsedRequests: 0,
+        fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0,
         dbMs: 0,
         dbCallMs: 0,
@@ -3415,7 +3423,13 @@ describe("discovery job handler", () => {
 
       expect(read.attempts).toBe(2);
       // Profile, roster and root, ten candidates, and the failed one twice.
-      expect(charged).toHaveBeenCalledTimes(15);
+      expect(events).toContainEqual(
+        expect.objectContaining({ fingerprintUsedRequests: 15 })
+      );
+      // Three requests before the candidates, and one block for them.
+      expect(charged.mock.calls.map(([, count]) => count)).toEqual([
+        1, 1, 1, 20
+      ]);
       const published =
         await harness.repositories.snapshots.getCurrent(rootKey);
       expect(published).toMatchObject({
@@ -3544,7 +3558,7 @@ describe("discovery job handler", () => {
     };
 
     const ours = await logs((repositories) => {
-      repositories.suppressions.isActive = async () => {
+      repositories.suppressions.listActive = async () => {
         throw Object.assign(new Error("terminating connection"), {
           code: "57P01"
         });

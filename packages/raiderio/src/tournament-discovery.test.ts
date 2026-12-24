@@ -61,7 +61,7 @@ const tournament: CharacterKey = {
   realm: "eu-mythic-dungeons",
   name: "tournament"
 };
-const options = { requestCap: 12, isSuppressed: async () => false };
+const options = { requestCap: 12, findSuppressed: async () => [] };
 
 function gateway(
   retailBody: unknown = recorded.retail,

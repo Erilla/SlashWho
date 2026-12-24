@@ -92,7 +92,7 @@ function throwingGateway(kind: "transient" | "schema_drift"): RaiderIoGateway {
 
 const options = {
   requestCap: 12,
-  isSuppressed: async () => false
+  findSuppressed: async () => []
 };
 
 describe("discoverCharacter", () => {
@@ -604,7 +604,8 @@ describe("discoverCharacter", () => {
       }),
       {
         ...options,
-        isSuppressed: async (key) => keyId(key) === keyId(altKey),
+        findSuppressed: async (keys) =>
+          keys.filter((key) => keyId(key) === keyId(altKey)),
         knownReverseDeclaredCharacters: [
           {
             key: altKey,
@@ -683,7 +684,8 @@ describe("discoverCharacter", () => {
       }),
       {
         ...options,
-        isSuppressed: async (key) => keyId(key) === keyId(secondAltKey)
+        findSuppressed: async (keys) =>
+          keys.filter((key) => keyId(key) === keyId(secondAltKey))
       }
     );
 
@@ -909,7 +911,8 @@ describe("discoverCharacter", () => {
     await expect(
       discoverCharacter(altKey, gateway, {
         ...options,
-        isSuppressed: async (key) => keyId(key) === keyId(altKey)
+        findSuppressed: async (keys) =>
+          keys.filter((key) => keyId(key) === keyId(altKey))
       })
     ).resolves.toEqual({
       kind: "failure",
@@ -993,7 +996,7 @@ describe("discoverCharacter", () => {
       }),
       {
         ...options,
-        isSuppressed: async () => {
+        findSuppressed: async () => {
           throw databaseError;
         }
       }

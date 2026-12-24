@@ -77,7 +77,8 @@ const options = {
   requestCap: 3,
   minimumCommon: 200,
   minimumIdenticalPercent: 20,
-  isSuppressed: async (key: CharacterKey) => key.name === "a-suppressed"
+  findSuppressed: async (keys: readonly CharacterKey[]) =>
+    keys.filter((key) => key.name === "a-suppressed")
 };
 
 describe("discoverFingerprintMatches", () => {
@@ -204,7 +205,7 @@ describe("discoverFingerprintMatches", () => {
         requestCap: 3,
         minimumCommon: 1,
         minimumIdenticalPercent: 0,
-        isSuppressed: async () => false
+        findSuppressed: async () => []
       }
     );
 
@@ -329,7 +330,7 @@ describe("discoverFingerprintMatches", () => {
           [keyId(matchingKey)]: fingerprint(200)
         }
       ),
-      { ...options, requestCap: 4, isSuppressed: async () => false }
+      { ...options, requestCap: 4, findSuppressed: async () => [] }
     );
 
     expect(outcome).toEqual({
@@ -361,9 +362,9 @@ describe("discoverFingerprintMatches", () => {
       }),
       {
         ...options,
-        isSuppressed: async () => {
+        findSuppressed: async (keys) => {
           suppressionChecks += 1;
-          return suppressionChecks > 1;
+          return suppressionChecks > 1 ? keys : [];
         }
       }
     );
@@ -372,6 +373,162 @@ describe("discoverFingerprintMatches", () => {
       kind: "matched",
       requestsUsed: 3,
       characters: []
+    });
+  });
+
+  describe("suppressions that land during a sweep (#841)", () => {
+    const names = Array.from(
+      { length: 45 },
+      (_unused, index) => `c-${String(index).padStart(2, "0")}`
+    );
+    const keyOf = (name: string): CharacterKey => ({
+      region: "eu",
+      realm: "silvermoon",
+      name
+    });
+    const failing = names[30]!;
+
+    /** Every candidate matches; `during` runs as each candidate is read. */
+    function sweep(
+      during: (name: string) => void,
+      overrides: Partial<Parameters<typeof discoverFingerprintMatches>[2]> = {}
+    ) {
+      const suppressed = new Set<string>();
+      const checks: string[][] = [];
+      const reads: string[] = [];
+      const gateway = gatewayFor(
+        names.map((name) => candidate(keyOf(name))),
+        {}
+      );
+      gateway.getAchievementFingerprint = async (key) => {
+        if (key.name !== root.name) {
+          reads.push(key.name);
+          during(key.name);
+        }
+        await Promise.resolve();
+        return fingerprint(200);
+      };
+      const outcome = discoverFingerprintMatches(root, gateway, {
+        ...options,
+        requestCap: 1_000,
+        readConcurrency: 10,
+        retryDelayMs: () => 0,
+        findSuppressed: async (keys) => {
+          checks.push(keys.map((key) => key.name));
+          return keys.filter((key) => suppressed.has(key.name));
+        },
+        ...overrides
+      });
+      return { suppressed, checks, reads, outcome };
+    }
+
+    it("checks candidates twenty at a time, then every match once at the end", async () => {
+      const { checks, outcome } = sweep(() => {});
+      await expect(outcome).resolves.toMatchObject({ kind: "matched" });
+      expect(checks).toEqual([
+        names.slice(0, 20),
+        names.slice(20, 40),
+        names.slice(40),
+        names
+      ]);
+    });
+
+    it("never fetches one from a later batch, nor admits one already read", async () => {
+      // Break caught: one check for the whole cycle, taken before it began; or
+      // a match admitted on the check made before it was read.
+      const running = sweep((name) => {
+        if (name !== names[25]) return;
+        running.suppressed.add(names[3]!); // read and matched already
+        running.suppressed.add(names[42]!); // in a batch not yet checked
+      });
+      const outcome = await running.outcome;
+      expect(running.reads).toContain(names[3]);
+      expect(running.reads).not.toContain(names[42]);
+      expect(outcome).toMatchObject({ kind: "matched" });
+      expect(
+        outcome.kind === "matched" && outcome.characters.map((c) => c.key.name)
+      ).toEqual(
+        names.filter((name) => name !== names[3] && name !== names[42])
+      );
+    });
+
+    it("drops one from the matches a failed read left, and moves the cursor past it", async () => {
+      // Break caught: the final check covering only a sweep that completed.
+      const last = names[29]!;
+      const running = sweep((name) => {
+        if (name !== failing) return;
+        running.suppressed.add(last);
+        throw { kind: "schema_drift" };
+      });
+      const outcome = await running.outcome;
+      expect(outcome).toMatchObject({
+        kind: "capped",
+        resumeAfter: JSON.stringify(["eu", "silvermoon", last]),
+        readFailure: { failure: "schema_drift" }
+      });
+      expect(
+        outcome.kind === "capped" && outcome.characters.map((c) => c.key.name)
+      ).toEqual(names.slice(0, 29));
+    });
+
+    it("drops one from a sweep its budget ended", async () => {
+      const running = sweep(
+        (name) => {
+          if (name === names[9]) running.suppressed.add(names[2]!);
+        },
+        { requestCap: 12 }
+      );
+      const outcome = await running.outcome;
+      expect(outcome).toMatchObject({
+        kind: "capped",
+        resumeAfter: JSON.stringify(["eu", "silvermoon", names[9]])
+      });
+      expect(
+        outcome.kind === "capped" && outcome.characters.map((c) => c.key.name)
+      ).toEqual(names.slice(0, 10).filter((name) => name !== names[2]));
+    });
+
+    it.each(["matched", "capped by its budget", "ended by a failed read"])(
+      "returns no match when the final check fails on a sweep %s",
+      async (ending) => {
+        const databaseError = Object.assign(new Error("terminated"), {
+          code: "57P01"
+        });
+        const running = sweep(
+          (name) => {
+            if (ending === "ended by a failed read" && name === failing) {
+              throw { kind: "schema_drift" };
+            }
+          },
+          {
+            ...(ending === "capped by its budget" ? { requestCap: 30 } : {}),
+            findSuppressed: async (keys) => {
+              if (keys.length > 20) throw databaseError;
+              return [];
+            }
+          }
+        );
+        const outcome = await running.outcome;
+        expect(outcome).toMatchObject({
+          kind: "failure",
+          failure: "non_upstream",
+          cause: databaseError
+        });
+        expect(outcome).not.toHaveProperty("characters");
+      }
+    );
+
+    it("rejects with the abort reason when aborted during the final check", async () => {
+      const controller = new AbortController();
+      const reason = new DOMException("drain timeout", "AbortError");
+      const { outcome } = sweep(() => {}, {
+        signal: controller.signal,
+        findSuppressed: async (keys) => {
+          if (keys.length > 20) controller.abort(reason);
+          return [];
+        }
+      });
+      await expect(outcome).rejects.toBe(reason);
     });
   });
 
@@ -388,12 +545,9 @@ describe("discoverFingerprintMatches", () => {
       }),
       {
         ...options,
-        isSuppressed: async (key) => {
-          if (keyId(key) === keyId(matchingKey)) {
-            aborted.abort(abortReason);
-            return true;
-          }
-          return false;
+        findSuppressed: async (keys) => {
+          aborted.abort(abortReason);
+          return keys;
         },
         signal: aborted.signal
       }
@@ -695,8 +849,8 @@ describe("discoverFingerprintMatches", () => {
           "eu/silvermoon/Old Guild": historical
         }),
         historicalGuilds: [oldGuild],
-        isSuppressed: async (key: CharacterKey) =>
-          key.name.endsWith("5") || key.name.endsWith("8")
+        findSuppressed: async (keys: readonly CharacterKey[]) =>
+          keys.filter((key) => key.name.endsWith("5") || key.name.endsWith("8"))
       };
     }
 
@@ -728,7 +882,7 @@ describe("discoverFingerprintMatches", () => {
         {
           ...options,
           requestCap: 1_000,
-          isSuppressed: serialFixture.isSuppressed,
+          findSuppressed: serialFixture.findSuppressed,
           historicalGuilds: serialFixture.historicalGuilds
         }
       );
@@ -744,7 +898,7 @@ describe("discoverFingerprintMatches", () => {
           {
             ...options,
             requestCap: 1_000,
-            isSuppressed: fixture.isSuppressed,
+            findSuppressed: fixture.findSuppressed,
             historicalGuilds: fixture.historicalGuilds,
             readConcurrency
           }
@@ -781,7 +935,7 @@ describe("discoverFingerprintMatches", () => {
       const sweep = discoverFingerprintMatches(root, gateway, {
         ...options,
         requestCap: 1_000,
-        isSuppressed: async () => false,
+        findSuppressed: async () => [],
         readConcurrency: 4
       });
 
@@ -843,7 +997,7 @@ describe("discoverFingerprintMatches", () => {
       const sweepOptions = {
         ...options,
         requestCap: Number.MAX_SAFE_INTEGER,
-        isSuppressed: async () => false,
+        findSuppressed: async () => [],
         readConcurrency: 4
       };
 
@@ -898,7 +1052,7 @@ describe("discoverFingerprintMatches", () => {
       const outcome = await discoverFingerprintMatches(root, gateway, {
         ...options,
         requestCap: 1_000,
-        isSuppressed: async () => false,
+        findSuppressed: async () => [],
         readConcurrency: 4
       });
 
@@ -945,7 +1099,7 @@ describe("discoverFingerprintMatches", () => {
       const outcome = discoverFingerprintMatches(root, gateway, {
         ...options,
         requestCap: 1_000,
-        isSuppressed: async () => false,
+        findSuppressed: async () => [],
         readConcurrency: 8,
         retryDelayMs: () => 0,
         ...overrides

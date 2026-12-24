@@ -13,10 +13,18 @@ import {
   type CharacterKey
 } from "./character-key";
 import { canonicalCharacterId, type DiscoveredCharacter } from "./deduplicate";
+import { suppressedIds, type FindSuppressed } from "./suppression";
 
 const mandatoryMinimumCommon = 200;
 const mandatoryMinimumIdenticalPercent = 20;
 const budgetExhausted = Symbol("budget_exhausted");
+
+/**
+ * Candidates whose suppression is checked in one read, just before the first of
+ * them is swept (#841). Larger batches save reads but let a removal wait longer
+ * before the sweep stops fetching that character: at 20 it is about a second.
+ */
+const SUPPRESSION_BATCH = 20;
 
 export type FingerprintCandidate = Readonly<{
   key: CharacterKey;
@@ -45,9 +53,15 @@ export interface FingerprintGateway {
     guild: CharacterGuild,
     signal?: AbortSignal
   ): Promise<readonly FingerprintCandidate[]>;
+  /**
+   * `readsAhead` is the most candidate reads the sweep may still make, this one
+   * included, so a gateway that reserves budget in blocks reserves no more than
+   * the sweep can use. Absent for a read outside the candidate loop.
+   */
   getAchievementFingerprint(
     key: CharacterKey,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    readsAhead?: number
   ): Promise<ReadonlyMap<number, number>>;
 }
 
@@ -107,7 +121,7 @@ export type DiscoverFingerprintMatchesOptions = {
   requestCap: number;
   minimumCommon: number;
   minimumIdenticalPercent: number;
-  isSuppressed(key: CharacterKey): Promise<boolean>;
+  findSuppressed: FindSuppressed;
   signal?: AbortSignal;
   /**
    * Canonical id of the last candidate a previous cycle swept. Resumption is
@@ -342,7 +356,7 @@ export async function discoverFingerprintMatches(
     : 0;
   let requestsUsed = 0;
   let capped = false;
-  const matches: DiscoveredCharacter[] = [];
+  let matches: DiscoveredCharacter[] = [];
   let lastSweptId: string | undefined;
   let skippedHistoricalGuilds = 0;
   let readFailure: ReturnType<typeof failureCause> | undefined;
@@ -518,44 +532,50 @@ export async function discoverFingerprintMatches(
     // a serial sweep.
     const settled: (CandidateResult | undefined)[] = [];
     const inFlight = new Set<Promise<void>>();
-    const suppressionChecks = new Map<number, Promise<boolean>>();
-    const outstanding: Promise<unknown>[] = [];
     let stopped = false;
     let failure: { index: number; error: unknown } | undefined;
 
-    // The first suppression check is looked ahead across the next window of
-    // candidates, so the dispatcher rarely waits on it. It stays a separate
-    // check from the one immediately before admission.
-    function suppressedAt(index: number): Promise<boolean> {
-      const end = Math.min(eligible.length, index + concurrency);
-      for (let ahead = index; ahead < end; ahead += 1) {
-        if (suppressionChecks.has(ahead)) continue;
-        const check = options.isSuppressed(eligible[ahead]!.candidate.key);
-        // Handled here so a look-ahead the sweep never reaches cannot surface
-        // as an unhandled rejection; the awaited copy still rejects.
-        outstanding.push(check.catch(() => undefined));
-        suppressionChecks.set(ahead, check);
+    let suppressedBatch: ReadonlySet<string> = new Set();
+    let checkedBefore = 0;
+    let dispatched = 0;
+
+    // Checked a batch at a time before any of it is read. It stays a separate
+    // check from the one made of every match once the reads are done.
+    async function isSuppressedAt(index: number): Promise<boolean> {
+      if (index >= checkedBefore) {
+        const batch = eligible.slice(index, index + SUPPRESSION_BATCH);
+        suppressedBatch = await suppressedIds(
+          options.findSuppressed,
+          batch.map((item) => item.candidate.key)
+        );
+        checkedBefore = index + batch.length;
       }
-      const check = suppressionChecks.get(index)!;
-      suppressionChecks.delete(index);
-      return check;
+      return suppressedBatch.has(eligible[index]!.id);
     }
 
     function readCandidate(index: number): Promise<void> {
       const { candidate, id } = eligible[index]!;
+      dispatched = index + 1;
       // `read` runs synchronously up to the gateway call, so reads reach
       // the gateway, and so reserve budget, strictly in candidate order. A
       // budget that ends mid-window therefore ends at one candidate: every
       // earlier read has its request and every later one is refused.
       return read(
-        () => gateway.getAchievementFingerprint(candidate.key, options.signal),
+        () =>
+          gateway.getAchievementFingerprint(
+            candidate.key,
+            options.signal,
+            // A retry comes after later candidates were dispatched, so it adds
+            // only itself to the reads not yet made.
+            eligible.length - dispatched + 1
+          ),
         // Once throttled, or once an earlier candidate has failed for good, a
         // retry could not change what this sweep keeps.
         () =>
           failure === undefined ||
           (!isThrottled(failure.error) && index < failure.index)
       ).then(
-        async (candidateFingerprint) => {
+        (candidateFingerprint) => {
           if (candidateFingerprint === budgetExhausted) {
             settled[index] = { kind: "unread", id };
             stopped = true;
@@ -564,23 +584,13 @@ export async function discoverFingerprintMatches(
           if (!isFingerprint(candidateFingerprint)) {
             throw { kind: "schema_drift" };
           }
-          if (
-            !fingerprintMatches(
-              verifiedRootFingerprint,
-              candidateFingerprint,
-              options
-            )
-          ) {
-            settled[index] = { kind: "swept", id };
-            return;
-          }
-          const isSuppressedBeforeAdmission = await options.isSuppressed(
-            candidate.key
-          );
-          throwIfAborted();
-          settled[index] = isSuppressedBeforeAdmission
-            ? { kind: "swept", id }
-            : { kind: "swept", id, match: discoveredCharacter(candidate) };
+          settled[index] = fingerprintMatches(
+            verifiedRootFingerprint,
+            candidateFingerprint,
+            options
+          )
+            ? { kind: "swept", id, match: discoveredCharacter(candidate) }
+            : { kind: "swept", id };
         },
         (error: unknown) => {
           // A roster member with no readable achievement profile is ordinary,
@@ -613,7 +623,7 @@ export async function discoverFingerprintMatches(
         if (stopped) break;
         throwIfAborted();
 
-        const isSuppressed = await suppressedAt(index);
+        const isSuppressed = await isSuppressedAt(index);
         throwIfAborted();
         if (stopped) break;
         if (isSuppressed) {
@@ -645,7 +655,7 @@ export async function discoverFingerprintMatches(
     } finally {
       // Nothing returns while a read is still in flight: its budget write
       // would otherwise race the caller releasing the reservation.
-      await Promise.allSettled([...inFlight, ...outstanding]);
+      await Promise.allSettled([...inFlight]);
     }
 
     // The cursor stops at the first candidate whose read never completed, so
@@ -673,14 +683,28 @@ export async function discoverFingerprintMatches(
       capped = true;
       readFailure = failureCause(failure.error);
     }
+
+    // A removal can land while the sweep is reading, so every match is checked
+    // again here, after the last read and on every path that returns one. A
+    // check that fails, or an abort, fails the sweep rather than admitting an
+    // unchecked match. A match dropped here was still swept: the cursor has
+    // already moved past it.
+    const suppressedMatches = await suppressedIds(
+      options.findSuppressed,
+      matches.map((match) => match.key)
+    );
+    throwIfAborted();
+    matches = matches.filter(
+      (match) => !suppressedMatches.has(canonicalCharacterId(match.key))
+    );
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason;
     if (isCapReached(error)) {
       return {
+        // Only the roster and root reads throw this, before any candidate.
         kind: "capped",
-        characters: matches,
+        characters: [],
         requestsUsed,
-        ...(lastSweptId === undefined ? {} : { resumeAfter: lastSweptId }),
         ...(skippedHistoricalGuilds > 0 ? { skippedHistoricalGuilds } : {})
       };
     }

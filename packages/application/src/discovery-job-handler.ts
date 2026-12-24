@@ -285,7 +285,13 @@ type DiscoveryRunRecord = {
   queueWaitMs: number | null;
   fingerprintQueueWaitMs: number | null;
   fingerprintReservedRequests: number;
+  /** Requests handed to the Blizzard client to send. */
   fingerprintUsedRequests: number;
+  /**
+   * Requests charged to the hourly budget. Blocks are charged ahead of use, so
+   * this exceeds the used count by whatever the cycle left unused (#841).
+   */
+  fingerprintChargedRequests: number;
   fingerprintDurationMs: number;
   /**
    * What an unexpected error was, on the attempt that hit one: class plus a
@@ -735,6 +741,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         fingerprintQueueWaitMs: null,
         fingerprintReservedRequests: 0,
         fingerprintUsedRequests: 0,
+        fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0
       };
 
@@ -859,7 +866,8 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
               scopedRaiderIoGateway(options.gateway, scope),
               {
                 requestCap: options.requestCap,
-                isSuppressed: (key) => repositories.suppressions.isActive(key),
+                findSuppressed: (keys) =>
+                  repositories.suppressions.listActive(keys),
                 knownReverseDeclaredCharacters,
                 // Legacy job JSON can still contain a rootCharacter. Always
                 // read the root through the gateway; upstream identity stays
@@ -1009,12 +1017,16 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                   scopedBlizzardGateway(blizzardGateway, scope, monotonic),
                   {
                     requestCap: admission.requestCap,
-                    recordRequest: async () => {
+                    now,
+                    chargeRequests: async (count, countedAt) => {
                       await repositories.fingerprintSweeps.recordRequest(
                         admission.reservationId,
-                        1,
-                        now()
+                        count,
+                        countedAt
                       );
+                      record.fingerprintChargedRequests += count;
+                    },
+                    onRequest: () => {
                       record.fingerprintUsedRequests += 1;
                     },
                     onRateLimited: async () => {
@@ -1045,8 +1057,8 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                     minimumCommon: fingerprint.minimumCommon,
                     minimumIdenticalPercent:
                       fingerprint.minimumIdenticalPercent,
-                    isSuppressed: (key) =>
-                      repositories.suppressions.isActive(key),
+                    findSuppressed: (keys) =>
+                      repositories.suppressions.listActive(keys),
                     signal: context.signal,
                     historicalGuilds,
                     ...(fingerprint.readConcurrency === undefined
