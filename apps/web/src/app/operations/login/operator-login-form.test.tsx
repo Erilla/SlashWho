@@ -88,3 +88,20 @@ it("moves focus to the failure alert even when a frame paints before it renders"
   );
   expect(alert).toHaveFocus();
 });
+
+it("blames the address, not the password, when the origin is refused", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response(null, { status: 403 }))
+  );
+  const user = userEvent.setup();
+  render(<OperatorLoginForm />);
+  await user.type(screen.getByLabelText("Email address"), "ryan@example.test");
+  await user.type(screen.getByLabelText("Password"), "abcdef");
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    /^Sign-in is not available from this address\. Reload the page and try again\.$/
+  );
+  expect(alert).toHaveFocus();
+});

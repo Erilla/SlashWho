@@ -213,8 +213,14 @@ function principal(operator: Operator): OperatorPrincipal {
 
 function mutationHeadersAllowed(request: Request, origin: string): boolean {
   return (
+    request.headers.get("origin") === origin && mutationShapeAllowed(request)
+  );
+}
+
+/** Every header rule for a mutation except which origin sent it. */
+function mutationShapeAllowed(request: Request): boolean {
+  return (
     request.method === "POST" &&
-    request.headers.get("origin") === origin &&
     request.headers.get("sec-fetch-site") === "same-origin" &&
     request.headers
       .get("content-type")
@@ -222,6 +228,15 @@ function mutationHeadersAllowed(request: Request, origin: string): boolean {
       .trim()
       .toLowerCase() === "application/json"
   );
+}
+
+/**
+ * A browser on another address of the site (#1013): the mutation is refused,
+ * and its `Origin` is the only thing wrong with it.
+ */
+function wrongOriginOnly(request: Request, origin: string): boolean {
+  const sent = request.headers.get("origin");
+  return Boolean(sent) && sent !== origin && mutationShapeAllowed(request);
 }
 
 async function mutationBody(
@@ -531,10 +546,24 @@ export function createAccountAuth(options: {
   async function signIn(
     request: Request,
     scope?: MeasurementScope
-  ): Promise<{ principal: AccountPrincipal | null; cookie?: CookieDirective }> {
+  ): Promise<{
+    principal: AccountPrincipal | null;
+    cookie?: CookieDirective;
+    refusal?: "wrong_origin";
+  }> {
     const at = now();
     const accounts = measured(scope);
     if (request.headers.has("authorization")) return { principal: null };
+    // Decided before the body is read, so it says nothing about the account.
+    if (wrongOriginOnly(request, options.origin)) {
+      await accounts.appendEvent({
+        accountId: null,
+        action: "sign_in",
+        outcome: "failure",
+        at
+      });
+      return { principal: null, refusal: "wrong_origin" };
+    }
     const body = await mutationBody(request, options.origin);
     const email =
       typeof body?.email === "string" ? canonicalizeEmail(body.email) : null;

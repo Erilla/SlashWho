@@ -109,6 +109,12 @@ cookies retain `__Host-`, `Secure`, `HttpOnly`, `Path=/`, and `SameSite=Strict`.
 The session cookie renews a 30-minute idle deadline up to an eight-hour
 absolute deadline. Authentication responses must use `Cache-Control: no-store`.
 
+If the site also answers at `www.` plus the `OPERATOR_ORIGIN` host, a page visit
+there gets a 308 to the same path and query on `OPERATOR_ORIGIN`. `/api/*`,
+`/health`, `/ready` and static files still answer on `www`, but account actions
+from it are refused: only one origin is accepted. No other host is redirected,
+and an `OPERATOR_ORIGIN` that is itself a `www.` host redirects nothing.
+
 `OPERATOR_SESSION_HASH_SECRET` is a web-only Railway secret, separate from
 `BOT_API_KEY` and `RATE_LIMIT_HASH_SECRET`. Rotating it invalidates all browser
 sessions without changing operator credentials. `BOT_API_KEY` remains an

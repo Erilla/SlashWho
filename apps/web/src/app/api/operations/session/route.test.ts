@@ -41,10 +41,6 @@ it.each([
   [{ email: accountEmail, password: "wrong-password-at-least-20" }, {}],
   [
     { email: accountEmail, password: operatorCredential },
-    { origin: "https://evil.example" }
-  ],
-  [
-    { email: accountEmail, password: operatorCredential },
     { "sec-fetch-site": "cross-site" }
   ],
   [
@@ -65,6 +61,22 @@ it.each([
   [
     { email: accountEmail, password: operatorCredential },
     { "content-type": "text/plain" }
+  ],
+  // Something besides the address is wrong, so it is not singled out.
+  [
+    { email: accountEmail, password: operatorCredential },
+    { origin: "https://evil.example", "sec-fetch-site": "cross-site" }
+  ],
+  [
+    { email: accountEmail, password: operatorCredential },
+    { origin: "https://evil.example", "content-type": "text/plain" }
+  ],
+  [
+    { email: accountEmail, password: operatorCredential },
+    {
+      origin: "https://evil.example",
+      authorization: `Bearer ${automationKey}`
+    }
   ],
   [{ login: "legacy", credential: operatorCredential }, {}]
 ])("denies invalid sign-in without a cookie", async (body, headers) => {
@@ -110,3 +122,45 @@ it("does not apply a cookie directive from a rejected sign-in", async () => {
   expect(response.headers.get("set-cookie")).toBeNull();
   signIn.mockRestore();
 });
+
+it.each([
+  ["www", "https://www.slashwho.example"],
+  ["another site", "https://evil.example"]
+])(
+  "refuses sign-in from %s with 403, the same for any account or password",
+  async (_, origin) => {
+    const bodies = [
+      { email: accountEmail, password: operatorCredential },
+      { email: accountEmail, password: "wrong-password-at-least-20" },
+      { email: "unknown@example.test", password: operatorCredential },
+      "{"
+    ];
+    const answers: string[] = [];
+    for (const body of bodies) {
+      const request = operatorMutation(body, { origin });
+      const response = await POST(request);
+      expect(response.status).toBe(403);
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      // Decided before the email is read.
+      expect(request.bodyUsed).toBe(false);
+      answers.push(await response.text());
+    }
+    expect(new Set(answers)).toEqual(new Set(['{"error":"wrong_origin"}']));
+    expect(fixture.repository.admitLoginAttempt).not.toHaveBeenCalled();
+    expect(fixture.repository.findCredential).not.toHaveBeenCalled();
+    expect(fixture.repository.issueSession).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(fixture.repository.appendEvent)
+        .mock.calls.map(([event]) => event)
+    ).toEqual(
+      bodies.map(() => ({
+        accountId: null,
+        action: "sign_in",
+        outcome: "failure",
+        at: expect.any(Date)
+      }))
+    );
+  }
+);
