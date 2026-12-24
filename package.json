@@ -24,7 +24,7 @@
     "typecheck": "pnpm --filter @slashwho/web typegen && tsc -p tsconfig.tools.json && pnpm -r typecheck",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
-    "test:integration": "vitest run --project integration",
+    "test:integration": "bash tests/integration/benchmark-827.sh",
     "test:e2e": "playwright test"
   },
   "engines": {
