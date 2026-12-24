@@ -1,7 +1,7 @@
 "use client";
 
 import type { DossierCharacter } from "@slashwho/contracts";
-import { formatCharacterDisplayName } from "@slashwho/domain";
+import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 import { useEffect, useRef, useState } from "react";
 
 import { moveMenuFocus } from "../lib/menu-navigation";

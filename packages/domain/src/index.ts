@@ -29,7 +29,6 @@ export {
   lookupRaidCurrentContentWindow,
   lookupRaidEncounterByRaiderIoSlugs,
   lookupRaidForEvidence,
-  lookupRaiderIoBoss,
   raidContentWindowOpenedBetween,
   raidOffersMythicRankings,
   raidTierConclusion,
@@ -38,6 +37,7 @@ export {
   raiderIoRaidContentWindowEnd,
   supportedRaidCatalogue
 } from "./raid-catalogue";
+export { lookupRaiderIoBoss } from "./raiderio-boss";
 export type {
   RaidEvidenceIdentity,
   RaidTier,

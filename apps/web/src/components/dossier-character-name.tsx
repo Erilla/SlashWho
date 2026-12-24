@@ -1,7 +1,7 @@
 "use client";
 
 import type { CharacterKey, DossierCharacter } from "@slashwho/contracts";
-import { formatCharacterDisplayName } from "@slashwho/domain";
+import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 import Link from "next/link";
 import {
   createContext,

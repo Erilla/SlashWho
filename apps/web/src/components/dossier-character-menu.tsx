@@ -1,7 +1,8 @@
 "use client";
 
 import { safeApiErrorSchema, type DossierCharacter } from "@slashwho/contracts";
-import { canonicalCharacterId, type CharacterKey } from "@slashwho/domain";
+import type { CharacterKey } from "@slashwho/domain/character-key";
+import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import { useEffect, useRef, useState } from "react";
 
 import { dossierApiPath } from "../lib/dossier-api";

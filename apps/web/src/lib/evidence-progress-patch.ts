@@ -2,7 +2,7 @@ import type {
   ApplicantDossier,
   EvidenceRunProgressResponse
 } from "@slashwho/contracts";
-import { canonicalCharacterId } from "@slashwho/domain";
+import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 
 type Raid = ApplicantDossier["raids"][number];
 type TierSearch = NonNullable<Raid["tierSearch"]>;

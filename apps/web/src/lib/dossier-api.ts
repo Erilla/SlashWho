@@ -1,4 +1,4 @@
-import type { CharacterKey } from "@slashwho/domain";
+import type { CharacterKey } from "@slashwho/domain/character-key";
 
 import { credentialHeadersForRequest } from "./api-credentials";
 import { characterPathSegments } from "./dossier-path";

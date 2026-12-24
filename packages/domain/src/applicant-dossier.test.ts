@@ -10,7 +10,7 @@ import {
   type DossierTierBestParse,
   type DossierWipeEvidence
 } from "./applicant-dossier";
-import { lookupRaiderIoBoss } from "./raid-catalogue";
+import { lookupRaiderIoBoss } from "./raiderio-boss";
 
 const root: CharacterKey = { region: "eu", realm: "silvermoon", name: "ryii" };
 const altKey: CharacterKey = {

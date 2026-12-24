@@ -5,13 +5,13 @@ import {
   lookupJournalEncounter,
   lookupRaidBossByName,
   lookupRaidByName,
-  lookupRaiderIoBoss,
   lookupRaidEncounterByRaiderIoSlugs,
   lookupRaidEncounterForEvidence,
   currentContentEligibilityByRaidId,
   supportedRaidCatalogue,
   type RaidCatalogueEncounter
 } from "./raid-catalogue";
+import { lookupRaiderIoBoss } from "./raiderio-boss";
 import { lookupCuttingEdgeAchievement } from "./cutting-edge-catalogue";
 import { isNonRaidZone } from "./dungeon-catalogue";
 import { STORED_KILL_MATCH_MS } from "./kill-matching";

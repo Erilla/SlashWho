@@ -6,7 +6,7 @@ import {
   parseWarcraftLogsCharacterIdUrl,
   supportedRegions,
   type Region
-} from "@slashwho/domain";
+} from "@slashwho/domain/character-key";
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { credentialHeadersForRequest } from "../lib/api-credentials";

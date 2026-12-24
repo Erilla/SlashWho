@@ -1,4 +1,7 @@
-import { parseRaiderIoCharacterUrl, type CharacterKey } from "@slashwho/domain";
+import {
+  parseRaiderIoCharacterUrl,
+  type CharacterKey
+} from "@slashwho/domain/character-key";
 
 import { raiderIoCharacterUrl } from "./dossier-path";
 

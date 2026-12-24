@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  type ClientBundle,
+  clientBundleProblems,
+  dossierPages,
+  excludedModules,
+  pageScriptSize
+} from "./client-bundle.mts";
+
+const dossierPage = "/dossiers/[region]/[realm]/[name]/page";
+
+function marker(name: string): string {
+  const excluded = excludedModules.find((item) => item.name === name);
+  if (!excluded) throw new Error(`${name} is not an excluded module`);
+  return excluded.marker;
+}
+
+/** A build with a shared chunk, a dossier chunk and the given contents. */
+function bundle(
+  contents: Readonly<{ shared?: string; dossier?: string; unlisted?: string }>,
+  overrides: Partial<ClientBundle> = {}
+): ClientBundle {
+  return {
+    chunks: new Map([
+      ["shared.js", contents.shared ?? ""],
+      ["dossier.js", contents.dossier ?? ""],
+      ["unlisted.js", contents.unlisted ?? ""]
+    ]),
+    pages: new Map<string, readonly string[]>([
+      ["/page", ["shared.js"]],
+      ...dossierPages.map(
+        (page) => [page, ["shared.js", "dossier.js"]] as const
+      )
+    ]),
+    reference: excludedModules.map((item) => item.marker),
+    ...overrides
+  };
+}
+
+describe("clientBundleProblems", () => {
+  it("accepts a build with the raid data on the dossier pages alone", () => {
+    const raidData = excludedModules
+      .filter((item) => item.allowedPages.length > 0)
+      .map((item) => item.marker)
+      .join();
+    expect(clientBundleProblems(bundle({ dossier: raidData }))).toEqual([]);
+  });
+
+  it.each(["dungeon catalogue", "specialisation icon map", "Buffer polyfill"])(
+    "refuses the %s in any client chunk",
+    (name) => {
+      expect(clientBundleProblems(bundle({ dossier: marker(name) }))).toEqual([
+        `The ${name} is in client chunk dossier.js.`
+      ]);
+      // A chunk loaded on demand is on no page's list, and still downloaded.
+      expect(clientBundleProblems(bundle({ unlisted: marker(name) }))).toEqual([
+        `The ${name} is in client chunk unlisted.js.`
+      ]);
+    }
+  );
+
+  it.each([
+    "raid catalogue",
+    "raid content windows",
+    "Warcraft Logs zones",
+    "Cutting Edge catalogue"
+  ])("refuses the %s on a page that shows no raids", (name) => {
+    expect(clientBundleProblems(bundle({ shared: marker(name) }))).toEqual([
+      `The ${name}, in shared.js, is loaded by: /page.`
+    ]);
+  });
+
+  // Break caught: a renamed JSON key would make a marker match nothing, and
+  // the check would then pass on a bundle holding the whole catalogue.
+  it("fails when a marker no longer identifies its module", () => {
+    const problems = clientBundleProblems(bundle({}, { reference: [] }));
+    expect(problems).toHaveLength(excludedModules.length);
+    expect(problems[0]).toContain("cannot see that module");
+  });
+
+  it("fails when the build lists no scripts for a page it must check", () => {
+    expect(clientBundleProblems(bundle({}, { pages: new Map() }))).toEqual([
+      "The build lists no scripts for /page, so it cannot be checked.",
+      "The build lists no scripts for /demo/page, so it cannot be checked.",
+      `The build lists no scripts for ${dossierPage}, so it cannot be checked.`
+    ]);
+  });
+});
+
+it("measures each of a page's scripts compressed on its own", () => {
+  const size = pageScriptSize(
+    bundle({ shared: "a".repeat(1000), dossier: "b".repeat(1000) }),
+    dossierPage
+  );
+  expect(size).toMatchObject({ files: 2, raw: 2000 });
+  expect(size.gzip).toBeGreaterThan(0);
+  expect(size.gzip).toBeLessThan(200);
+});

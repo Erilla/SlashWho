@@ -1,7 +1,7 @@
 "use client";
 
 import type { ApplicantDossier } from "@slashwho/contracts";
-import { canonicalCharacterId } from "@slashwho/domain";
+import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import {
   useEffect,
   useImperativeHandle,
