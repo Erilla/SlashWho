@@ -2181,11 +2181,17 @@ export interface AccountAuthRepository {
     idleExpiresAt: Date;
     absoluteExpiresAt: Date | null;
   }): Promise<AccountSession | null>;
+  /**
+   * Checks a session against the database on every call, and returns null
+   * unless it is usable at `at`. The expiry returned is the one stored.
+   */
   useSession(input: {
     sessionId: string;
     secretDigest: string;
     at: Date;
     idleExpiresAt: Date;
+    /** Move the expiry only if the session was last used at or before this. */
+    renewIfUsedBefore: Date;
   }): Promise<{ account: Account; session: AccountSession } | null>;
   revokeSession(sessionId: string, at: Date): Promise<void>;
   changePassword(input: {

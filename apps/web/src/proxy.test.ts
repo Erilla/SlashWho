@@ -35,26 +35,26 @@ afterEach(() => vi.useRealTimers());
 
 it("renews the browser cookie during page-only navigation beyond its initial idle expiry", async () => {
   const cookie = await fixture.cookie();
-  vi.setSystemTime(new Date("2026-09-21T12:20:00.000Z"));
-  fixture.setTime(new Date("2026-09-21T12:20:00.000Z"));
+  vi.setSystemTime(new Date("2026-09-22T12:20:00.000Z"));
+  fixture.setTime(new Date("2026-09-22T12:20:00.000Z"));
   const first = await proxy(navigation({ cookie }));
   expect(first.headers.get("x-middleware-next")).toBe("1");
   expect(first.headers.get("cache-control")).toBe("no-store");
   expect(first.headers.get("set-cookie")).toContain(cookie);
   expect(first.headers.get("set-cookie")).toContain(
-    "Expires=Tue, 26 Oct 2027 12:20:00 GMT"
+    "Expires=Wed, 27 Oct 2027 12:20:00 GMT"
   );
   expect(first.headers.get("set-cookie")).toContain(
     "HttpOnly; Secure; SameSite=Strict"
   );
 
   // Past the 400-day deadline set at sign-in, inside the one renewed above.
-  vi.setSystemTime(new Date("2027-10-26T12:10:00.000Z"));
-  fixture.setTime(new Date("2027-10-26T12:10:00.000Z"));
+  vi.setSystemTime(new Date("2027-10-27T12:10:00.000Z"));
+  fixture.setTime(new Date("2027-10-27T12:10:00.000Z"));
   const second = await proxy(navigation({ cookie }));
   expect(second.headers.get("x-middleware-next")).toBe("1");
   expect(second.headers.get("set-cookie")).toContain(
-    "Expires=Wed, 29 Nov 2028 12:10:00 GMT"
+    "Expires=Thu, 30 Nov 2028 12:10:00 GMT"
   );
 });
 

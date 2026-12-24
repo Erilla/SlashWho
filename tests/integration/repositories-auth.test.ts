@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { createAccountCredentials } from "../../apps/web/src/server/account-credentials";
+import { createPostgresRepositories } from "../../packages/database/src";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   eventually,
@@ -69,7 +70,8 @@ describe("PostgreSQL repositories: accounts and operators", () => {
         sessionId: id,
         secretDigest: `${id}-secret`,
         at: new Date(at.getTime() + 60_000),
-        idleExpiresAt: new Date(at.getTime() + 31 * 60_000)
+        idleExpiresAt: new Date(at.getTime() + 31 * 60_000),
+        renewIfUsedBefore: at
       });
     expect((await use(first.id))?.account.passwordChangeRequired).toBe(true);
     await pool.query("UPDATE accounts SET role = 'user' WHERE id = $1", [
@@ -134,7 +136,8 @@ describe("PostgreSQL repositories: accounts and operators", () => {
         sessionId: session.id,
         secretDigest: "predicate-secret",
         at: atUse,
-        idleExpiresAt: new Date(atUse.getTime() + 30 * 60_000)
+        idleExpiresAt: new Date(atUse.getTime() + 30 * 60_000),
+        renewIfUsedBefore: atUse
       });
     const early = new Date(at.getTime() + 60_000);
     expect((await use(early))?.account.id).toBe(account.id);
@@ -193,7 +196,8 @@ describe("PostgreSQL repositories: accounts and operators", () => {
         sessionId: session.id,
         secretDigest: "persistent-secret",
         at: atUse,
-        idleExpiresAt: new Date(atUse.getTime() + 400 * day)
+        idleExpiresAt: new Date(atUse.getTime() + 400 * day),
+        renewIfUsedBefore: new Date(atUse.getTime() - day)
       });
     const later = new Date(at.getTime() + 399 * day);
     expect(await use(later)).toMatchObject({
@@ -243,9 +247,248 @@ describe("PostgreSQL repositories: accounts and operators", () => {
         sessionId: session.id,
         secretDigest: "lapsed-secret",
         at: atUse,
-        idleExpiresAt: new Date(atUse.getTime() + 400 * day)
+        idleExpiresAt: new Date(atUse.getTime() + 400 * day),
+        renewIfUsedBefore: new Date(atUse.getTime() - day)
       })
     ).toBeNull();
+  });
+
+  describe("session renewal", () => {
+    const at = new Date("2026-09-23T12:00:00Z");
+    const day = 24 * 60 * 60_000;
+    const after = (elapsed: number) => new Date(at.getTime() + elapsed);
+    // Used within the interval, so only read; and past it, so renewed.
+    const fresh = after(day - 1);
+    const due = after(day);
+
+    async function issued(absoluteExpiresAt: Date | null = null) {
+      const account = await repositories.accountAuth.provisionAdmin(
+        registration("renewal@example.com", at)
+      );
+      const session = await repositories.accountAuth.issueSession({
+        sessionId: crypto.randomUUID(),
+        secretDigest: "renewal-secret",
+        accountId: account.id,
+        credentialVersion: 1,
+        issuedAt: at,
+        lastUsedAt: at,
+        idleExpiresAt: after(400 * day),
+        absoluteExpiresAt
+      });
+      if (!session) throw new Error("expected session");
+      return session;
+    }
+    const useThrough = (
+      through: Pool,
+      sessionId: string,
+      atUse: Date,
+      secretDigest = "renewal-secret"
+    ) =>
+      createPostgresRepositories(through).accountAuth.useSession({
+        sessionId,
+        secretDigest,
+        at: atUse,
+        idleExpiresAt: new Date(atUse.getTime() + 400 * day),
+        renewIfUsedBefore: new Date(atUse.getTime() - day)
+      });
+    const use = (sessionId: string, atUse: Date, secretDigest?: string) =>
+      useThrough(pool, sessionId, atUse, secretDigest);
+    /** `xmin` moves on any write to the row, and `xmax` on any row lock. */
+    const stored = async (sessionId: string) =>
+      (
+        await pool.query<{
+          xmin: string;
+          xmax: string;
+          last_used_at: Date;
+          idle_expires_at: Date;
+          revoked_at: Date | null;
+        }>(
+          `SELECT xmin::text, xmax::text, last_used_at, idle_expires_at, revoked_at
+           FROM account_sessions WHERE id = $1`,
+          [sessionId]
+        )
+      ).rows[0]!;
+    /** The pool, with `before` run ahead of each of the use's statements. */
+    const intercepted = (before: (statement: number) => Promise<void>) => {
+      let statement = 0;
+      const query = async (text: string, values: unknown[]) => {
+        await before(++statement);
+        return pool.query(text, values);
+      };
+      return { through: { query } as unknown as Pool, count: () => statement };
+    };
+
+    it("only reads a session used within the interval", async () => {
+      const session = await issued();
+      const before = await stored(session.id);
+      const { through, count } = intercepted(async () => {});
+      for (const elapsed of [0, 60_000, day - 1])
+        expect(
+          await useThrough(through, session.id, after(elapsed))
+        ).toMatchObject({
+          session: { lastUsedAt: at, idleExpiresAt: after(400 * day) }
+        });
+      expect(count()).toBe(3);
+      expect(await stored(session.id)).toEqual(before);
+    });
+
+    it("writes once when the interval has passed, then only reads again", async () => {
+      const session = await issued();
+      expect(await use(session.id, due)).toMatchObject({
+        session: {
+          lastUsedAt: due,
+          idleExpiresAt: new Date(due.getTime() + 400 * day)
+        }
+      });
+      const renewed = await stored(session.id);
+      expect(renewed).toMatchObject({
+        last_used_at: due,
+        idle_expires_at: new Date(due.getTime() + 400 * day)
+      });
+      expect(
+        (await use(session.id, new Date(due.getTime() + 60_000)))?.session
+          .idleExpiresAt
+      ).toEqual(renewed.idle_expires_at);
+      expect(await stored(session.id)).toEqual(renewed);
+    });
+
+    it("never renews past the absolute expiry", async () => {
+      const session = await issued(after(3 * day));
+      expect((await use(session.id, due))?.session.idleExpiresAt).toEqual(
+        after(3 * day)
+      );
+    });
+
+    it.each([
+      ["revoked", "UPDATE account_sessions SET revoked_at = issued_at"],
+      ["idle-expired", "UPDATE account_sessions SET idle_expires_at = $1"],
+      [
+        "absolutely expired",
+        "UPDATE account_sessions SET absolute_expires_at = $1"
+      ],
+      ["inactive", "UPDATE accounts SET active = false"],
+      ["unverified", "UPDATE accounts SET verified_at = NULL"],
+      [
+        "outdated",
+        "UPDATE accounts SET credential_version = credential_version + 1"
+      ]
+    ])(
+      "refuses a session on the next request once it is %s",
+      async (_reason, sql) => {
+        for (const atUse of [fresh, due]) {
+          await resetRepositoryTables(pool);
+          const session = await issued();
+          expect(await use(session.id, atUse)).not.toBeNull();
+          await pool.query(
+            "UPDATE account_sessions SET last_used_at = issued_at"
+          );
+          await pool.query(sql, sql.includes("$1") ? [atUse] : []);
+          const before = await stored(session.id);
+          expect(await use(session.id, atUse)).toBeNull();
+          expect(await stored(session.id)).toEqual(before);
+        }
+      }
+    );
+
+    it("refuses a wrong secret whether or not the session is due", async () => {
+      const session = await issued();
+      expect(await use(session.id, fresh, "wrong-secret")).toBeNull();
+      expect(await use(session.id, due, "wrong-secret")).toBeNull();
+      expect((await stored(session.id)).last_used_at).toEqual(at);
+    });
+
+    it("accepts every concurrent use of a due session with a stored expiry", async () => {
+      const session = await issued();
+      const uses = await Promise.all(
+        Array.from({ length: 6 }, () => use(session.id, due))
+      );
+      const renewed = new Date(due.getTime() + 400 * day);
+      for (const used of uses)
+        expect([after(400 * day), renewed]).toContainEqual(
+          used?.session.idleExpiresAt
+        );
+      expect(uses.map((used) => used?.session.idleExpiresAt)).toContainEqual(
+        renewed
+      );
+      expect((await stored(session.id)).idle_expires_at).toEqual(renewed);
+    });
+
+    it("does not wait for another connection's lock on the session row", async () => {
+      const session = await issued();
+      const holder = await pool.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query(
+          "SELECT 1 FROM account_sessions WHERE id = $1 FOR UPDATE",
+          [session.id]
+        );
+        const { through, count } = intercepted(async () => {});
+        // The holder keeps its lock until both have answered, so a use that
+        // waited for it would time out here.
+        for (const atUse of [fresh, due])
+          expect(await useThrough(through, session.id, atUse)).toMatchObject({
+            session: { lastUsedAt: at, idleExpiresAt: after(400 * day) }
+          });
+        // One read; then the read, the skipped renewal and one repeat read.
+        expect(count()).toBe(4);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+      }
+    });
+
+    it("accepts a use before a revoke commits and refuses every one after", async () => {
+      for (const atUse of [fresh, due]) {
+        await resetRepositoryTables(pool);
+        const session = await issued();
+        const revoker = await pool.connect();
+        try {
+          await revoker.query("BEGIN");
+          await revoker.query(
+            "UPDATE account_sessions SET revoked_at = $2 WHERE id = $1",
+            [session.id, atUse]
+          );
+          expect(await use(session.id, atUse)).not.toBeNull();
+          await revoker.query("COMMIT");
+        } finally {
+          revoker.release();
+        }
+        expect(await use(session.id, atUse)).toBeNull();
+        expect(await stored(session.id)).toMatchObject({
+          revoked_at: atUse,
+          last_used_at: at,
+          idle_expires_at: after(400 * day)
+        });
+      }
+    });
+
+    it("refuses a use whose session is revoked between its read and its renewal", async () => {
+      const session = await issued();
+      const { through, count } = intercepted(async (statement) => {
+        if (statement === 2)
+          await repositories.accountAuth.revokeSession(session.id, due);
+      });
+      expect(await useThrough(through, session.id, due)).toBeNull();
+      expect(count()).toBe(3);
+      expect(await stored(session.id)).toMatchObject({
+        revoked_at: due,
+        last_used_at: at
+      });
+    });
+
+    it("fails the use when any of its statements fails", async () => {
+      const session = await issued();
+      const failure = new Error("connection_lost");
+      for (const failing of [1, 2]) {
+        const { through } = intercepted(async (statement) => {
+          if (statement === failing) throw failure;
+        });
+        await expect(useThrough(through, session.id, due)).rejects.toBe(
+          failure
+        );
+      }
+      expect((await stored(session.id)).last_used_at).toEqual(at);
+    });
   });
 
   it("consumes verification once only after matching the registration credential", async () => {

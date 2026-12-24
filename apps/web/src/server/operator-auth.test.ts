@@ -152,6 +152,45 @@ it("keeps an account signed in for as long as it keeps being used", async () => 
   }
 });
 
+it("keeps the cookie on the stored expiry until the session is a day old", async () => {
+  const fixture = await accountAuthFixture();
+  const cookie = await fixture.cookie();
+  const issued = vi.mocked(fixture.repository.issueSession).mock.calls[0]![0];
+  const useAt = async (elapsed: number) => {
+    const at = new Date(issued.issuedAt.getTime() + elapsed);
+    fixture.setTime(at);
+    const used = await fixture.auth.authenticate(
+      new Request(operatorOrigin, { headers: { cookie } })
+    );
+    expect(used.principal?.kind).toBe("account");
+    return { at, cookie: used.cookie };
+  };
+
+  for (const elapsed of [1_000, 60 * 60_000, day - 1_000])
+    expect((await useAt(elapsed)).cookie).toMatchObject({
+      expires: issued.idleExpiresAt,
+      maxAge: (400 * day - elapsed) / 1000
+    });
+
+  const renewed = await useAt(day);
+  expect(renewed.cookie).toMatchObject({
+    expires: new Date(renewed.at.getTime() + 400 * day),
+    maxAge: (400 * day) / 1000
+  });
+});
+
+it("fails the request when the session check fails, rather than signing in or out", async () => {
+  const fixture = await accountAuthFixture();
+  const cookie = await fixture.cookie();
+  const failure = new Error("database_unavailable");
+  vi.mocked(fixture.repository.useSession).mockRejectedValueOnce(failure);
+  await expect(
+    fixture.auth.authenticate(
+      new Request(operatorOrigin, { headers: { cookie } })
+    )
+  ).rejects.toBe(failure);
+});
+
 it("authenticates verified accounts and reads current role and required-change state", async () => {
   let account: AccountCredential = {
     id: operatorId,
