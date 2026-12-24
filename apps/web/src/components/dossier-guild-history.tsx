@@ -8,6 +8,7 @@ import {
 } from "@slashwho/domain";
 import {
   type KeyboardEvent,
+  memo,
   type MouseEvent,
   type ReactNode,
   useEffect,
@@ -287,7 +288,13 @@ type TimelineMenu = MenuContent &
     trigger: SVGGElement;
   }>;
 
-export function DossierGuildHistory({
+/**
+ * Memoised so that pressing an eye does not draw the timeline twice: the page
+ * renders at once with the filter unchanged, and only then with the new one
+ * (#833). A new filter always redraws it, since every bar and mark depends on
+ * who is visible.
+ */
+export const DossierGuildHistory = memo(function DossierGuildHistory({
   guildHistory,
   killedWith = NO_MARKS,
   characters,
@@ -920,4 +927,4 @@ export function DossierGuildHistory({
       )}
     </section>
   );
-}
+});

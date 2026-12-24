@@ -130,6 +130,79 @@ function earliestKill(kills: readonly Kill[]): Kill | undefined {
   )[0];
 }
 
+type BossEvidenceSubjects = Readonly<{
+  characters: readonly CharacterKey[];
+  parseNames: readonly string[];
+  /** Whether a filter changes the boss even when it hides nobody on it. */
+  alwaysFiltered: boolean;
+}>;
+
+// A dossier's bosses are never mutated, so who is on each is worked out once.
+const bossSubjects = new WeakMap<Boss, BossEvidenceSubjects>();
+
+function sameWipe(a: Wipe, b: Wipe): boolean {
+  return (
+    a.attemptedAt === b.attemptedAt &&
+    a.reportUrl === b.reportUrl &&
+    a.characters.map(characterId).join() ===
+      b.characters.map(characterId).join()
+  );
+}
+
+function subjectsOf(boss: Boss): BossEvidenceSubjects {
+  const known = bossSubjects.get(boss);
+  if (known) return known;
+  const kills =
+    boss.state === "kill" ? (boss.firstKills ?? [boss.firstKill]) : [];
+  const wipes =
+    boss.state === "kill"
+      ? (boss.wipes ?? [])
+      : boss.state === "wipe"
+        ? (boss.wipes ?? [boss.wipe])
+        : [];
+  const characters = new Map(
+    [...kills, ...wipes]
+      .flatMap((evidence) => evidence.characters)
+      .map((key) => [characterId(key), key])
+  );
+  const parses = [
+    ...kills.flatMap((kill) => kill.parses),
+    ...(boss.state === "kill" ? boss.bestParses : [])
+  ];
+  const subjects = {
+    characters: [...characters.values()],
+    parseNames: [...new Set(parses.map((parse) => parse.character))],
+    // `filterBoss` drops a kill that names nobody, and leads a wipe boss with
+    // its first listed wipe, which need not be the one the dossier leads with.
+    alwaysFiltered:
+      kills.some((kill) => kill.characters.length === 0) ||
+      (boss.state === "wipe" &&
+        wipes[0] !== undefined &&
+        !sameWipe(wipes[0], boss.wipe))
+  };
+  bossSubjects.set(boss, subjects);
+  return subjects;
+}
+
+/**
+ * Who a filter leaves visible on a boss. Two filters with the same key for a
+ * boss leave it looking the same, so it need not render again. Keys are only
+ * comparable for the same boss object.
+ */
+export function visibleEvidenceKey(
+  boss: Boss,
+  filter: EvidenceFilter | null
+): string {
+  const { characters, parseNames, alwaysFiltered } = subjectsOf(boss);
+  if (!filter && alwaysFiltered) return "unfiltered";
+  return [
+    ...characters.map((key) => !filter || filter.isCharacterVisible(key)),
+    ...parseNames.map((name) => !filter || filter.isParseVisible(name))
+  ]
+    .map((visible) => (visible ? "1" : "0"))
+    .join("");
+}
+
 /**
  * A boss as the viewer's filter leaves it. Kills and wipes keep only those a
  * visible character was present for, with hidden characters and their parses
