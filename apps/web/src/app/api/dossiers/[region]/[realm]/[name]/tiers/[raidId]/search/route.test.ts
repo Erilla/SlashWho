@@ -311,7 +311,7 @@ describe("dossier tier search route", () => {
         queue: {
           enqueueCharacterEvidence: async () => "job-1",
           promoteCharacterEvidence: async () => undefined
-        } as never,
+        },
         scope
       });
     try {
