@@ -281,6 +281,9 @@ console.table(counts);'
 
 It reads the current deployment only, and at most 5,000 lines.
 
+To follow one search from the press to its run and its completion, see
+[Following a search](../operations/following-a-search.md).
+
 A tier search refused for the points reserve is not a refused request: it waits
 and is tried again (#853). To list the evidence runs waiting for the hourly
 Warcraft Logs allowance, and until when, run this read-only query:

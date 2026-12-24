@@ -5,6 +5,7 @@ import {
   apiError,
   jsonNoStore,
   publicReadAuthorizationResponse,
+  recordDiscoveryRun,
   withHttpRequest
 } from "../../../../../server/http";
 
@@ -28,9 +29,13 @@ export async function GET(
     if (denied) return denied;
     const run = await searches.getRun(jobId);
     if (!run) return apiError("character_not_found");
-    return jsonNoStore(dossierResearchStatusSchema, {
+    // Built first: the schema proves the status is one of the closed set.
+    const response = jsonNoStore(dossierResearchStatusSchema, {
       status: run.status,
       error: run.error
     });
+    recordDiscoveryRun(scope, run.jobId);
+    scope.label("jobStatus", run.status);
+    return response;
   });
 }

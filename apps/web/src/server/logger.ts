@@ -146,6 +146,12 @@ const allowlist = new Set([
   "assembledWipes",
   "assembledFirstKills",
   "runJoined",
+  // Which discovery run a search started or joined and its polls saw (#885):
+  // our own stored run's id, never the one in the URL, what the press came to
+  // and the run's status. The last two are closed literals.
+  "runId",
+  "startResult",
+  "jobStatus",
   // upstream_throttle: a fixed literal from a closed provider set, and the
   // upstream's own Retry-After -- never user data. On a refused http_request
   // `retryAfterMs` is the wait the visitor was given (#859).

@@ -194,6 +194,10 @@ const expectedPerformanceFields = [
   "dbPoolWaitingPeak",
   "dbPoolTotalPeak",
   "wclLookupOutcome",
+  // Which discovery run a search started and its polls saw (#885).
+  "runId",
+  "startResult",
+  "jobStatus",
   // page_view (#860): the closed page literal and navigation timings.
   "pageType",
   "navTtfbMs",
@@ -337,6 +341,9 @@ it("keeps every allowlisted performance field, with its exact value, through ser
     "limiter",
     "tierSearchState",
     "raiderIoCharacterFailure",
+    "runId",
+    "startResult",
+    "jobStatus",
     "pageType"
   ]);
   const record: Record<string, unknown> = {
