@@ -36,6 +36,39 @@ export function isKnownDungeonZone(zoneName: string): boolean {
 }
 
 /**
+ * Warcraft Logs' own name for a dungeon's game zone, where the Journal's
+ * differs. Read from kills stored on `test` on 2026-12-24 (#847).
+ */
+const dungeonZoneAliases = new Set(
+  ["The Seat of the Triumvirate"].map(normalizedZoneName)
+);
+
+/**
+ * Dungeon bosses Warcraft Logs files under the outdoor zone the dungeon stands
+ * in. The zone alone proves nothing -- Manaforge Omega stands in K'aresh too --
+ * so only the pair is a dungeon, and a boss not listed here stays unplaced:
+ * collected, and holding the scan open. Spelled as stored on `test` on
+ * 2026-12-24, every one of them a boss of Tazavesh, the Veiled Market (#847).
+ */
+const outdoorZoneDungeonBosses = new Map<string, ReadonlySet<string>>([
+  [
+    normalizedZoneName("K'aresh"),
+    new Set(
+      [
+        "Zo'phex the Sentinel",
+        "The Grand Menagerie",
+        "Mailroom Mayhem",
+        "Myza's Oasis",
+        "So'azmi",
+        "Hylbrande",
+        "Timecap'n Hooktail",
+        "So'leah"
+      ].map(normalizedZoneName)
+    )
+  ]
+]);
+
+/**
  * Warcraft Logs' own non-raid zone labels.
  *
  * A fight that does not carry its own game zone falls back to the report's,
@@ -61,7 +94,21 @@ function isNonRaidWclZoneLabel(zoneName: string): boolean {
  * zone is. False for anything unrecognised, which is the conservative answer:
  * an unplaceable raid-shaped zone is still collected, still raises
  * `unmatched_encounter`, and still holds the scan open.
+ *
+ * Pass the boss wherever the evidence has one: a dungeon filed under an outdoor
+ * zone is recognised only by the two together.
  */
-export function isNonRaidZone(zoneName: string): boolean {
-  return isNonRaidWclZoneLabel(zoneName) || isKnownDungeonZone(zoneName);
+export function isNonRaidZone(
+  zoneName: string,
+  bossName?: string | null
+): boolean {
+  const zone = normalizedZoneName(zoneName);
+  return (
+    isNonRaidWclZoneLabel(zoneName) ||
+    isKnownDungeonZone(zoneName) ||
+    dungeonZoneAliases.has(zone) ||
+    (bossName != null &&
+      outdoorZoneDungeonBosses.get(zone)?.has(normalizedZoneName(bossName)) ===
+        true)
+  );
 }

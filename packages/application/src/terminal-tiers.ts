@@ -20,15 +20,16 @@ export type TerminalTierKill = Readonly<{
 }>;
 
 /**
- * A stored wipe, as the scan floor weighs it. No boss: a wipe never settles a
- * tier, it only holds the scan open, so the tier's conclusion is never asked
- * of it. It carries its zone name all the same, because a wipe in a Mythic
+ * A stored wipe, as the scan floor weighs it. A wipe never settles a tier, it
+ * only holds the scan open, so the tier's conclusion is never asked of it. It
+ * carries its zone and boss names all the same, because a wipe in a Mythic
  * dungeon is no more raid evidence than a kill in one.
  */
 export type TerminalTierWipe = Readonly<{
   raidId: string;
   raidName: string;
   attemptedAt: string;
+  bossName?: string;
 }>;
 
 export type TerminalTierInput = Readonly<{
@@ -121,7 +122,7 @@ export function terminalTiersFrom(
     // Not raid evidence, so there is no tier here to settle. A Mythic dungeon
     // boss carries a raid boss's difficulty, so the scan stored these, and
     // being unplaceable they could never conclude (#346).
-    if (isNonRaidZone(kill.raidName)) continue;
+    if (isNonRaidZone(kill.raidName, kill.bossName)) continue;
     const killedAt = Date.parse(kill.killedAt);
     // An undatable kill cannot be shown to have settled, so it holds its tier
     // open rather than being waved through.
@@ -235,11 +236,13 @@ export function killScanFloorFrom(
     ...kills.map((kill) => ({
       raidId: kill.raidId,
       raidName: kill.raidName,
+      bossName: kill.bossName,
       at: kill.killedAt
     })),
     ...wipes.map((wipe) => ({
       raidId: wipe.raidId,
       raidName: wipe.raidName,
+      bossName: wipe.bossName,
       at: wipe.attemptedAt
     }))
     // Stored rows in a zone that is known not to be a raid. They are not raid
@@ -250,7 +253,7 @@ export function killScanFloorFrom(
     // character whose publishes are partial -- which carry all stored evidence
     // forward -- stops paying for them on the next run rather than whenever a
     // run finally comes back complete.
-  ].filter((evidence) => !isNonRaidZone(evidence.raidName));
+  ].filter((evidence) => !isNonRaidZone(evidence.raidName, evidence.bossName));
   if (held.length === 0) return undefined;
   const outstanding = held.filter(
     (evidence) => !terminalKillRaids.has(evidence.raidId)
