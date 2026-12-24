@@ -33,6 +33,52 @@ import {
 } from "@slashwho/application";
 import { webLogger } from "./logger";
 
+/**
+ * The discovery run a request started, joined or read, for its
+ * `http_request` record alone (#885). Kept beside the scope because its
+ * fields are numbers and closed literals, and an id is neither.
+ */
+const discoveryRuns = new WeakMap<MeasurementScope, string>();
+
+/**
+ * Puts a discovery run's id on the request's record, under the name the
+ * worker's `discovery_run` uses. Pass the id of a run we stored, as read back
+ * from it, and never one the caller sent.
+ */
+export function recordDiscoveryRun(
+  scope: MeasurementScope,
+  storedRunId: string
+): void {
+  discoveryRuns.set(scope, storedRunId);
+}
+
+/** What a press of search came to, as `dossier_start` records it (#885). */
+export type StartResult = "job" | "joined" | "ready" | "refused" | "failed";
+
+/**
+ * Exhaustive over the service's results, so a new one does not compile until
+ * it is named here. `failed` is ours or a provider's fault, `refused` an
+ * answer about the request; `code` on the same record says which.
+ */
+export function startResultOf(result: CreateSearchResult): StartResult {
+  switch (result.kind) {
+    case "job":
+      return result.joinedExistingRun ? "joined" : "job";
+    case "character":
+    case "group_ready":
+      return "ready";
+    case "not_found":
+    case "rejected":
+    case "invalid":
+    case "unauthorized":
+    case "client_ip_unavailable":
+    case "rate_limited":
+      return "refused";
+    case "failed":
+      return "failed";
+  }
+}
+
 type RefusalOptions = {
   retryAfterSeconds?: number;
   /** Which caller allowance refused a 429. Logged, never sent. */
@@ -428,6 +474,7 @@ async function handleHttpRequest(
       serverTiming(scope.totals(), Math.max(0, Math.round(clock() - startedAt)))
     );
   }
+  const runId = discoveryRuns.get(scope);
   const line = {
     event: "http_request",
     correlationId,
@@ -435,6 +482,7 @@ async function handleHttpRequest(
     status: response.status,
     durationMs: Math.max(0, Math.round(clock() - startedAt)),
     ...scope.totals(),
+    ...(runId === undefined ? {} : { runId }),
     ...refusal,
     ...(count === undefined ? {} : { count }),
     // On the record only: Server-Timing carries durations alone.
