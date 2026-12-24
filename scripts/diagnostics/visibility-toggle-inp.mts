@@ -31,7 +31,10 @@ const profiles = {
 type ProfileName = keyof typeof profiles;
 
 type Timing = {
-  /** The slowest event of the interaction, which is what INP reports. */
+  /**
+   * The slowest event of the interaction, which is what INP reports. Event
+   * Timing leaves out anything under 16 ms, so 16 here means "at most 16".
+   */
   interactionMs: number;
   /** From the press to the evidence list showing the new filter. */
   evidenceMs: number;
@@ -39,26 +42,28 @@ type Timing = {
 };
 
 type Marks = {
-  events: { interactionId: number; start: number; duration: number }[];
+  /** How long each event of the interaction took to reach the screen. */
+  events: number[];
+  pressedAt: number | null;
   longTasks: number[];
   evidenceAt: number | null;
 };
 
 /** Runs in the page before its scripts. */
 function observe(): void {
-  const marks: Marks = { events: [], longTasks: [], evidenceAt: null };
+  const marks: Marks = {
+    events: [],
+    pressedAt: null,
+    longTasks: [],
+    evidenceAt: null
+  };
   (window as unknown as { __toggle: Marks }).__toggle = marks;
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       const { interactionId = 0 } = entry as unknown as {
         interactionId?: number;
       };
-      if (interactionId > 0)
-        marks.events.push({
-          interactionId,
-          start: entry.startTime,
-          duration: entry.duration
-        });
+      if (interactionId > 0) marks.events.push(entry.duration);
     }
   }).observe({
     type: "event",
@@ -67,6 +72,13 @@ function observe(): void {
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) marks.longTasks.push(entry.duration);
   }).observe({ type: "longtask" });
+  addEventListener(
+    "pointerdown",
+    (event) => {
+      marks.pressedAt = event.timeStamp;
+    },
+    { capture: true }
+  );
 }
 
 async function toggle(
@@ -85,6 +97,7 @@ async function toggle(
   await page.evaluate((filtered) => {
     const marks = (window as unknown as { __toggle: Marks }).__toggle;
     marks.events = [];
+    marks.pressedAt = null;
     marks.longTasks = [];
     marks.evidenceAt = null;
     // The line saying how many characters are shown commits with the evidence.
@@ -109,13 +122,11 @@ async function toggle(
   const marks = await page.evaluate(
     () => (window as unknown as { __toggle: Marks }).__toggle
   );
-  // Event Timing leaves out anything under its 16 ms threshold.
-  if (marks.events.length === 0 || marks.evidenceAt === null)
+  if (marks.pressedAt === null || marks.evidenceAt === null)
     throw new Error("toggle_not_measured");
-  const start = Math.min(...marks.events.map((event) => event.start));
   return {
-    interactionMs: Math.max(...marks.events.map((event) => event.duration)),
-    evidenceMs: Math.round(marks.evidenceAt - start),
+    interactionMs: Math.max(16, ...marks.events),
+    evidenceMs: Math.round(marks.evidenceAt - marks.pressedAt),
     longestTaskMs: Math.round(Math.max(0, ...marks.longTasks))
   };
 }
