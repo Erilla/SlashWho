@@ -789,13 +789,43 @@ a {
 }
 
 @media (min-width: 75rem) and (forced-colors: none) {
-  html[data-dossier-scrollbar] {
+  /* The colour is inherited, so without this every scroll would restyle the
+     whole page as it starts and again as it stops (#834). A new box that
+     scrolls inside the dossier has to be added to both lists below. */
+  body {
+    scrollbar-color: auto;
+  }
+
+  html[data-dossier-scrollbar],
+  html[data-dossier-scrollbar]
+    :is(
+      .dossier-character-list,
+      .dossier-cutting-edge-list,
+      .dossier-guild-timeline-scroll,
+      .dossier-evidence-list,
+      .dossier-roster,
+      .dossier-report-menu-list,
+      dialog
+    ) {
     scrollbar-color: transparent transparent;
   }
 
   html[data-dossier-scrollbar]:is(
       [data-dossier-scrolling],
       [data-dossier-scrollbar-hover]
+    ),
+  html[data-dossier-scrollbar]:is(
+      [data-dossier-scrolling],
+      [data-dossier-scrollbar-hover]
+    )
+    :is(
+      .dossier-character-list,
+      .dossier-cutting-edge-list,
+      .dossier-guild-timeline-scroll,
+      .dossier-evidence-list,
+      .dossier-roster,
+      .dossier-report-menu-list,
+      dialog
     ) {
     scrollbar-color: #6b6b75 transparent;
   }
