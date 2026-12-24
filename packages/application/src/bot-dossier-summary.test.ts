@@ -34,6 +34,7 @@ function evidence(
 function dossier(overrides: Partial<ApplicantDossier> = {}): ApplicantDossier {
   return {
     root,
+    publishedVersion: "g.test",
     research: { state: "complete", message: "Complete." },
     characters: [
       {

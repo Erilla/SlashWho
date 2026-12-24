@@ -573,6 +573,15 @@ function runtimeFakes(
       async getCompleted() {
         return null;
       },
+      async getDossierEvidence() {
+        return null;
+      },
+      async snapshotRunIds() {
+        return [];
+      },
+      async bossEvidence() {
+        return new Map();
+      },
       listResumable: listResumable,
       listActive,
       releaseAbandoned,
