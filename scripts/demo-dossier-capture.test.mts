@@ -1,72 +1,21 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type {
+  ApplicantDossier,
+  DossierBossEvidence
+} from "@slashwho/contracts";
 import { expect, it, vi } from "vitest";
 
 import { captureDemoDossier } from "./demo-dossier-capture.mts";
 
-it("redacts padded email uploaders while preserving public uploader labels", async () => {
-  // Break caught: a live report uploader can be an email address padded with
-  // whitespace; capturing it would publish a personal identity in `/demo`.
-  const fixturePath = resolve(
-    import.meta.dirname,
-    "../apps/web/src/app/demo/ryii-dossier.json"
-  );
-  const dossier = JSON.parse(await readFile(fixturePath, "utf8")) as {
-    raids: Array<{
-      bosses: Array<{
-        bossName: string;
-        firstKill: { reports?: Array<{ uploader: string | null }> };
-      }>;
-    }>;
-  };
-  const twinFangs = dossier.raids
-    .flatMap((raid) => raid.bosses)
-    .find((boss) => boss.bossName === "The Twin Fangs");
-  if (!twinFangs?.firstKill.reports) {
-    throw new Error("twin_fangs_reports_unavailable");
-  }
-  twinFangs.firstKill.reports[0]!.uploader = " olivercherif@yahoo.de ";
+const source = new URL(
+  "https://demo-source.invalid/api/dossiers/eu/silvermoon/ryii"
+);
+const outputs = { dossier: "dossier.json", evidence: "evidence.json" };
+const character = { region: "eu", realm: "silvermoon", name: "ryii" } as const;
 
-  let written = "";
-  await captureDemoDossier(
-    new URL("https://demo-source.invalid/api/dossiers/eu/silvermoon/ryii"),
-    "demo.json",
-    {
-      fetch: vi
-        .fn()
-        .mockResolvedValue(
-          new Response(JSON.stringify(dossier), { status: 200 })
-        ),
-      mkdir: vi.fn().mockResolvedValue(undefined),
-      writeFile: vi.fn(async (_path, data) => {
-        written = String(data);
-      }) as never
-    }
-  );
-
-  const captured = JSON.parse(written) as typeof dossier;
-  const reports = captured.raids
-    .flatMap((raid) => raid.bosses)
-    .find((boss) => boss.bossName === "The Twin Fangs")?.firstKill.reports;
-  expect(reports?.map((report) => report.uploader)).toEqual([
-    null,
-    "Lflilkitty",
-    "d4mnBoY"
-  ]);
-});
-
-it("writes the capture minified, with wiped pulls folded as the live page folds them", async () => {
-  // Break caught: the capture was written pretty-printed with every wiped pull
-  // the source returned, a thousand or more per progression boss, so the demo
-  // shipped megabytes of pulls to the browser that the page never shows.
-  const pull = (attemptedAt: string) => ({
-    attemptedAt,
-    reportUrl: "https://www.warcraftlogs.com/reports/AbCdEf123456#fight=1",
-    source: "personal_log",
-    uploader: "laotl",
-    guild: null,
-    characters: [{ region: "eu", realm: "silvermoon", name: "ryii" }]
-  });
+/** The committed capture with one wiped boss, at the version given. */
+async function dossierAt(publishedVersion: string): Promise<ApplicantDossier> {
   const fixture = JSON.parse(
     await readFile(
       resolve(
@@ -75,9 +24,15 @@ it("writes the capture minified, with wiped pulls folded as the live page folds 
       ),
       "utf8"
     )
-  ) as object;
-  const dossier = {
+  ) as ApplicantDossier;
+  const wipe = {
+    attemptedAt: "2026-08-30T21:00:00.000Z",
+    reportUrl: "https://www.warcraftlogs.com/reports/AbCdEf123456#fight=1",
+    characters: [character]
+  };
+  return {
     ...fixture,
+    publishedVersion,
     raids: [
       {
         raidId: "1",
@@ -86,42 +41,112 @@ it("writes the capture minified, with wiped pulls folded as the live page folds 
         cuttingEdge: null,
         bosses: [
           {
-            bossId: "1",
+            bossId: "2",
             bossName: "Demo Boss",
             bossOrder: 1,
             imageUrl: null,
             state: "wipe",
-            wipe: pull("2026-08-30T21:00:00.000Z"),
-            wipes: [
-              pull("2026-08-30T20:00:00.000Z"),
-              pull("2026-08-30T21:00:00.000Z")
-            ]
+            wipe,
+            latestWipes: [wipe]
+          },
+          {
+            bossId: "3",
+            bossName: "Unseen Boss",
+            bossOrder: 2,
+            imageUrl: null,
+            state: "no_logs"
           }
         ]
       }
     ]
   };
+}
 
-  let written = "";
-  await captureDemoDossier(
-    new URL("https://demo-source.invalid/api/dossiers/eu/silvermoon/ryii"),
-    "demo.json",
-    {
-      fetch: vi
-        .fn()
-        .mockResolvedValue(
-          new Response(JSON.stringify(dossier), { status: 200 })
-        ),
-      mkdir: vi.fn().mockResolvedValue(undefined),
-      writeFile: vi.fn(async (_path, data) => {
-        written = String(data);
-      }) as never
-    }
-  );
+function evidenceAt(
+  publishedVersion: string,
+  uploaders: readonly string[]
+): DossierBossEvidence {
+  return {
+    publishedVersion,
+    kills: [],
+    wipes: uploaders.map((uploader, index) => ({
+      attemptedAt: "2026-08-30T21:00:00.000Z",
+      reportUrl: `https://www.warcraftlogs.com/reports/AbCdEf12345${index}#fight=1`,
+      source: "personal_log",
+      uploader,
+      guild: null,
+      characters: [character]
+    }))
+  };
+}
 
-  expect(written.trimEnd()).not.toContain("\n");
-  const captured = JSON.parse(written) as typeof dossier;
-  expect(
-    captured.raids[0]!.bosses[0]!.wipes.map((wipe) => wipe.attemptedAt)
-  ).toEqual(["2026-08-30T21:00:00.000Z"]);
+const answer = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+async function capture(answers: readonly Response[]) {
+  const written: Record<string, string> = {};
+  const fetchSource = vi.fn<typeof fetch>();
+  for (const response of answers) fetchSource.mockResolvedValueOnce(response);
+  await captureDemoDossier(source, outputs, {
+    fetch: fetchSource,
+    mkdir: vi.fn().mockResolvedValue(undefined),
+    writeFile: vi.fn(async (path, data) => {
+      written[String(path)] = String(data);
+    }) as never
+  });
+  return {
+    written,
+    asked: fetchSource.mock.calls.map(([url]) => String(url))
+  };
+}
+
+it("redacts padded email uploaders while preserving public uploader labels", async () => {
+  // Break caught: a live report uploader can be an email address padded with
+  // whitespace; capturing it would publish a personal identity in `/demo`.
+  const { written } = await capture([
+    answer(await dossierAt("v1")),
+    answer(evidenceAt("v1", [" someone@example.test ", "Lflilkitty"]))
+  ]);
+
+  const evidence = JSON.parse(written["evidence.json"]!) as Record<
+    string,
+    Record<string, DossierBossEvidence>
+  >;
+  expect(evidence["1"]!["2"]!.wipes.map((wipe) => wipe.uploader)).toEqual([
+    null,
+    "Lflilkitty"
+  ]);
+});
+
+it("captures the evidence of each boss that has any, minified", async () => {
+  const { written, asked } = await capture([
+    answer(await dossierAt("v1")),
+    answer(evidenceAt("v1", ["laotl"]))
+  ]);
+
+  expect(asked).toEqual([
+    source.href,
+    `${source.href}/raids/1/bosses/2?version=v1`
+  ]);
+  for (const output of Object.values(outputs))
+    expect(written[output]!.trimEnd()).not.toContain("\n");
+});
+
+it("starts again when evidence is published during the capture", async () => {
+  // Break caught: a capture whose panels belong to another version than its
+  // dossier, which the page refuses to show.
+  const stale = answer({ error: { code: "dossier_version_stale" } }, 409);
+  const { written } = await capture([
+    answer(await dossierAt("v1")),
+    stale,
+    answer(await dossierAt("v2")),
+    answer(evidenceAt("v2", ["laotl"]))
+  ]);
+
+  expect(JSON.parse(written["dossier.json"]!)).toMatchObject({
+    publishedVersion: "v2"
+  });
+  expect(JSON.parse(written["evidence.json"]!)).toMatchObject({
+    1: { 2: { publishedVersion: "v2" } }
+  });
 });

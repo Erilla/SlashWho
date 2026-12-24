@@ -7,8 +7,8 @@ import type {
 type Raid = ApplicantDossier["raids"][number];
 type Boss = Raid["bosses"][number];
 type KillBoss = Extract<Boss, { state: "kill" }>;
-type Kill = KillBoss["firstKill"];
-type Wipe = Extract<Boss, { state: "wipe" }>["wipe"];
+type Kill = KillBoss["firstKills"][number];
+type Wipe = KillBoss["latestWipes"][number];
 type Parses = KillBoss["bestParses"];
 
 /**
@@ -95,7 +95,11 @@ function filterParses(parses: Parses, filter: EvidenceFilter): Parses {
   return parses.filter((parse) => filter.isParseVisible(parse.character));
 }
 
-function filterKills(kills: readonly Kill[], filter: EvidenceFilter): Kill[] {
+/** Whatever else is carried beside a kill or wipe goes with it. */
+export function filterKills<Shown extends Kill>(
+  kills: readonly Shown[],
+  filter: EvidenceFilter
+): Shown[] {
   return kills.flatMap((kill) => {
     const characters = kill.characters.filter(filter.isCharacterVisible);
     return characters.length === 0
@@ -105,7 +109,10 @@ function filterKills(kills: readonly Kill[], filter: EvidenceFilter): Kill[] {
 }
 
 /** Keeps the wipes' order, so the first is the one the dossier leads with. */
-function filterWipes(wipes: readonly Wipe[], filter: EvidenceFilter): Wipe[] {
+export function filterWipes<Shown extends Pick<Wipe, "characters">>(
+  wipes: readonly Shown[],
+  filter: EvidenceFilter
+): Shown[] {
   return wipes.flatMap((wipe) => {
     const characters = wipe.characters.filter(filter.isCharacterVisible);
     return characters.length === 0 ? [] : [{ ...wipe, characters }];
@@ -120,14 +127,6 @@ function hiddenBoss(boss: Boss): HiddenBoss {
     imageUrl: boss.imageUrl,
     state: "hidden"
   };
-}
-
-function earliestKill(kills: readonly Kill[]): Kill | undefined {
-  return [...kills].sort(
-    (a, b) =>
-      a.killedAt.localeCompare(b.killedAt) ||
-      (a.reportUrl ?? "").localeCompare(b.reportUrl ?? "")
-  )[0];
 }
 
 type BossEvidenceSubjects = Readonly<{
@@ -152,14 +151,10 @@ function sameWipe(a: Wipe, b: Wipe): boolean {
 function subjectsOf(boss: Boss): BossEvidenceSubjects {
   const known = bossSubjects.get(boss);
   if (known) return known;
-  const kills =
-    boss.state === "kill" ? (boss.firstKills ?? [boss.firstKill]) : [];
+  const kills = boss.state === "kill" ? boss.firstKills : [];
+  // Every character on any of the boss's wiped nights is on one of these.
   const wipes =
-    boss.state === "kill"
-      ? (boss.wipes ?? [])
-      : boss.state === "wipe"
-        ? (boss.wipes ?? [boss.wipe])
-        : [];
+    boss.state === "kill" || boss.state === "wipe" ? boss.latestWipes : [];
   const characters = new Map(
     [...kills, ...wipes]
       .flatMap((evidence) => evidence.characters)
@@ -217,16 +212,14 @@ export function filterBoss(
   if (!filter) return boss;
   switch (boss.state) {
     case "kill": {
-      const kills = filterKills(boss.firstKills ?? [boss.firstKill], filter);
-      const wipes = filterWipes(boss.wipes ?? [], filter);
-      const firstKill = earliestKill(kills);
-      if (firstKill) {
+      const kills = filterKills(boss.firstKills, filter);
+      const wipes = filterWipes(boss.latestWipes, filter);
+      if (kills.length > 0) {
         return {
           ...boss,
-          firstKill,
-          ...(boss.firstKills ? { firstKills: kills } : {}),
+          firstKills: kills,
           bestParses: filterParses(boss.bestParses, filter),
-          ...(boss.wipes ? { wipes } : {})
+          latestWipes: wipes
         };
       }
       const [wipe] = wipes;
@@ -238,14 +231,14 @@ export function filterBoss(
         imageUrl: boss.imageUrl,
         state: "wipe",
         wipe,
-        wipes
+        latestWipes: wipes
       };
     }
     case "wipe": {
-      const wipes = filterWipes(boss.wipes ?? [boss.wipe], filter);
+      const wipes = filterWipes(boss.latestWipes, filter);
       const [wipe] = wipes;
       if (!wipe) return hiddenBoss(boss);
-      return { ...boss, wipe, wipes };
+      return { ...boss, wipe, latestWipes: wipes };
     }
     case "no_logs":
     case "incomplete":

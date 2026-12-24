@@ -42,15 +42,7 @@ function raidEvidence(raid: Raid): RaidEvidence {
 
   for (const boss of raid.bosses) {
     if (boss.state === "kill") {
-      const kills = [boss.firstKill, ...(boss.firstKills ?? [])];
-      if (
-        kills.some(
-          (kill) =>
-            kill.reportUrl !== null ||
-            (kill.reportUrls?.length ?? 0) > 0 ||
-            (kill.reports?.length ?? 0) > 0
-        )
-      ) {
+      if (boss.firstKills.some((kill) => kill.reportUrl !== null)) {
         return { state: "kill-log", label: raidEvidenceLabels["kill-log"] };
       }
       hasVerifiedKill = true;
