@@ -110,6 +110,8 @@ export function useCharacterVisibility(
     [characters]
   );
 
+  const showAll = useCallback(() => update(new Set()), [update]);
+
   return useMemo(
     () => ({
       hidden,
@@ -123,8 +125,8 @@ export function useCharacterVisibility(
       },
       showOnly: (key) => update(new Set(others(key))),
       hideOnly: (key) => update(new Set([characterId(key)])),
-      showAll: () => update(new Set())
+      showAll
     }),
-    [anyHidden, hidden, others, update]
+    [anyHidden, hidden, others, showAll, update]
   );
 }
