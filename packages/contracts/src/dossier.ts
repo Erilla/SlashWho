@@ -233,13 +233,18 @@ export const dossierFirstKillSchema = z
     killedAt: z.iso.datetime(),
     guild: dossierGuildSchema.nullable(),
     historicWorldRank: z.number().int().positive().nullable(),
+    /**
+     * The kill's preferred report, and so also whether it has any: null only
+     * when it has none. The whole list is in the boss's evidence detail.
+     */
     reportUrl: z.url().nullable(),
-    reportUrls: z.array(z.url()).optional(),
-    reports: z.array(dossierReportSchema).optional(),
     characters: z.array(characterKeySchema),
     parses: z.array(applicantDossierCharacterParsesSchema),
-    /** Absent when no Raider.IO first kill was matched to this kill. */
-    roster: dossierKillRosterSchema.optional()
+    /**
+     * Set when a Raider.IO first kill was matched to this kill, so its detail
+     * holds a roster or the reason there is none to show.
+     */
+    hasRoster: z.literal(true).optional()
   })
   .strict();
 
@@ -261,28 +266,72 @@ const dossierWipeSchema = z
   })
   .strict();
 
+/** A wiped night as a closed boss card shows it: when, and who was there. */
+export const dossierLatestWipeSchema = dossierWipeSchema.pick({
+  attemptedAt: true,
+  reportUrl: true,
+  characters: true
+});
+
 export const dossierBossSchema = z.discriminatedUnion("state", [
   z
     .object({
       ...dossierBossMetadata,
       state: z.literal("kill"),
-      firstKill: dossierFirstKillSchema,
-      firstKills: z.array(dossierFirstKillSchema).min(1).optional(),
+      /** Latest first, so the boss's first kill is the last of them (#826). */
+      firstKills: z.array(dossierFirstKillSchema).min(1),
       bestParses: z.array(applicantDossierCharacterParsesSchema),
-      wipes: z.array(dossierWipeSchema).optional()
+      /**
+       * For each character with a wipe on the boss, the newest wiped night
+       * they were in, newest first. Whichever characters a viewer keeps, the
+       * newest night any of them was in is here (#827).
+       */
+      latestWipes: z.array(dossierLatestWipeSchema)
     })
     .strict(),
   z
     .object({
       ...dossierBossMetadata,
       state: z.literal("wipe"),
-      wipe: dossierWipeSchema,
-      wipes: z.array(dossierWipeSchema).min(1).optional()
+      wipe: dossierLatestWipeSchema,
+      latestWipes: z.array(dossierLatestWipeSchema).min(1)
     })
     .strict(),
   z.object({ ...dossierBossMetadata, state: z.literal("no_logs") }).strict(),
   z.object({ ...dossierBossMetadata, state: z.literal("incomplete") }).strict()
 ]);
+
+/**
+ * Names the published evidence a dossier read was assembled from. Opaque to
+ * the client, which sends it back to ask for a boss's detail.
+ */
+export const dossierPublishedVersionSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9._-]{1,64}$/);
+
+/**
+ * What a boss's evidence panel shows that the dossier read leaves out (#827):
+ * every kill's reports and roster, and its wiped nights. `kills` follows the
+ * dossier's `firstKills`, one for one, and each repeats that kill's time and
+ * report so the client can check they are the same kill.
+ */
+export const dossierBossEvidenceSchema = z
+  .object({
+    publishedVersion: dossierPublishedVersionSchema,
+    kills: z.array(
+      z
+        .object({
+          killedAt: z.iso.datetime(),
+          reportUrl: z.url().nullable(),
+          reports: z.array(dossierReportSchema),
+          /** Absent when no Raider.IO first kill was matched to this kill. */
+          roster: dossierKillRosterSchema.optional()
+        })
+        .strict()
+    ),
+    wipes: z.array(dossierWipeSchema)
+  })
+  .strict();
 
 /**
  * Where one dossier character's search of a tier stands. `completed`,
@@ -537,6 +586,7 @@ export const dossierKilledWithMarkSchema = z
 export const applicantDossierSchema = z
   .object({
     root: characterKeySchema,
+    publishedVersion: dossierPublishedVersionSchema,
     groupStale: z.boolean().optional(),
     /**
      * Characters "Not the same person" cut from this page, made on this page,
@@ -624,6 +674,8 @@ export type DossierSourceLabel = z.infer<typeof dossierSourceLabelSchema>;
 export type DossierEvidenceState = z.infer<typeof dossierEvidenceStateSchema>;
 export type DossierCharacter = z.infer<typeof dossierCharacterSchema>;
 export type DossierCuttingEdge = z.infer<typeof dossierCuttingEdgeSchema>;
+export type DossierBossEvidence = z.infer<typeof dossierBossEvidenceSchema>;
+export type DossierWipe = z.infer<typeof dossierWipeSchema>;
 export type DossierKillRoster = z.infer<typeof dossierKillRosterSchema>;
 export type DossierLimitation = z.infer<typeof dossierLimitationSchema>;
 export type DossierLimitationCode = z.infer<typeof dossierLimitationCodeSchema>;

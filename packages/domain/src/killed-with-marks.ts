@@ -30,7 +30,8 @@ export type KilledWithRaiderIoKill = Readonly<{
           /** Without a roster to judge, the kill gets no link. */
           roster?:
             | Readonly<{ state: "available"; members: readonly unknown[] }>
-            | Readonly<{ state: "private" }>;
+            | Readonly<{ state: "private" }>
+            | Readonly<{ state: "not_loaded"; shown: boolean }>;
         }>;
       }>
     | Readonly<{ state: "not_read" }>
@@ -132,8 +133,11 @@ function logLink(kill: KilledWithRaiderIoKill, at: number): LogLink | null {
   if (
     id === undefined ||
     presenceChecked !== true ||
-    encounter.roster?.state !== "available" ||
-    !isRosterShown(true, encounter.roster.members)
+    !encounter.roster ||
+    encounter.roster.state === "private" ||
+    !(encounter.roster.state === "not_loaded"
+      ? encounter.roster.shown
+      : isRosterShown(true, encounter.roster.members))
   )
     return null;
   const url = raiderIoLoggedEncounterUrl(kill.raidSlug, id);
