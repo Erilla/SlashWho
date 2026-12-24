@@ -486,7 +486,7 @@ function runtimeFakes(
     fingerprintRequests: vi.fn(async () => 5),
     evidence: vi.fn(async (cutoffs: { settled: Date; active: Date }) => {
       void cutoffs;
-      return 6;
+      return { settled: 6, active: 1 };
     }),
     evidencePrune: vi.fn<SupersededEvidencePrune>(async () => ({
       runs: 3,
@@ -3081,7 +3081,8 @@ describe("worker runtime", () => {
     expect(cleanups.map(({ record }) => record)).toEqual([
       {
         event: "evidence_cache_cleanup",
-        removedEvidenceRuns: 6,
+        settledRunKeysCleared: 6,
+        activeRunKeysCleared: 1,
         removedCollectionStages: expect.any(Number),
         removedRunCosts: 7,
         // cleanupExpired's counts and the searches recovered (#873).
@@ -3095,7 +3096,8 @@ describe("worker runtime", () => {
       // What had been removed before the failure is still reported.
       expect.objectContaining({
         event: "evidence_cache_cleanup",
-        removedEvidenceRuns: 6,
+        settledRunKeysCleared: 6,
+        activeRunKeysCleared: 1,
         removedRunCosts: undefined,
         durationMs: 25,
         errorName: "RangeError",

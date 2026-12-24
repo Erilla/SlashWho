@@ -3517,15 +3517,110 @@ describe("PostgreSQL repositories: character evidence", () => {
       [reservation.run.id, new Date(Date.now() - 8 * 60 * 60_000)]
     );
 
-    const removed = await repositories.evidence.clearStaleCredentials({
+    const cleared = await repositories.evidence.clearStaleCredentials({
       settled: new Date(Date.now() - 60 * 60_000),
       active: new Date(Date.now() - 6 * 60 * 60_000)
     });
 
-    expect(removed).toBe(1);
+    expect(cleared).toEqual({ settled: 0, active: 1 });
     const found = await repositories.evidence.find(reservation.run.id);
     expect(found?.wclClientIdEncrypted).toBeNull();
     expect(found?.wclClientSecretEncrypted).toBeNull();
+  });
+
+  it("counts settled and still-active runs apart, and keeps the active run's marker (#856)", async () => {
+    // Break caught: one count for both hid the active runs, which go on to
+    // spend the service's allowance, and nothing on them said so.
+    const reserve = (name: string) =>
+      repositories.evidence.reserve({
+        origin: "dossier_read",
+        key: { region: "eu", realm: "silvermoon", name },
+        freshnessCutoff: new Date(0),
+        at: new Date(),
+        credentials: {
+          wclClientIdEncrypted: "encrypted-id",
+          wclClientSecretEncrypted: "encrypted-secret"
+        }
+      });
+    const statuses = ["queued", "retrying", "failed", "complete", "partial"];
+    const ids: string[] = [];
+    for (const [index, status] of statuses.entries()) {
+      const { run } = await reserve(`clearedcount${"abcde"[index]}`);
+      ids.push(run.id);
+      await pool.query(
+        `UPDATE character_evidence_runs
+            SET status = $2, created_at = now() - interval '8 hours',
+                completed_at = $3,
+                limitation_code = $4
+          WHERE id = $1`,
+        [
+          run.id,
+          status,
+          index < 2 ? null : new Date(),
+          status === "partial" ? "request_cap" : null
+        ]
+      );
+    }
+
+    await expect(
+      repositories.evidence.clearStaleCredentials({
+        settled: new Date(Date.now() - 60 * 60_000),
+        active: new Date(Date.now() - 6 * 60 * 60_000)
+      })
+    ).resolves.toEqual({ settled: 3, active: 2 });
+
+    const claimed = await repositories.evidence.claim(ids[0]!, 1);
+    expect(claimed).toMatchObject({
+      reservedWithVisitorKey: true,
+      wclClientIdEncrypted: null,
+      wclClientSecretEncrypted: null
+    });
+  });
+
+  it("marks only a run reserved with a visitor's or an account's key (#856)", async () => {
+    const reserve = (
+      name: string,
+      credentials?: Parameters<
+        typeof repositories.evidence.reserve
+      >[0]["credentials"]
+    ) =>
+      repositories.evidence.reserve({
+        origin: "dossier_read",
+        key: { region: "eu", realm: "silvermoon", name },
+        freshnessCutoff: new Date(0),
+        at: new Date(),
+        credentials
+      });
+    const account = await pool.query<{ id: string }>(
+      `INSERT INTO accounts (canonical_email, email, password_hash, password_salt, scrypt_version, scrypt_cost, verified_at)
+       VALUES ('evidence-marker@example.com', 'evidence-marker@example.com', 'hash', 'salt', 1, 16384, now()) RETURNING id`
+    );
+    const saved = await reserve("markeraccount", {
+      accountId: account.rows[0]!.id,
+      credentialVersion: 1
+    });
+    const service = await reserve("markerservice");
+    expect(saved.run.reservedWithVisitorKey).toBe(true);
+    expect(service.run.reservedWithVisitorKey).toBeUndefined();
+    // Deleting the account clears the reference and leaves the marker.
+    await pool.query("DELETE FROM accounts WHERE id = $1", [
+      account.rows[0]!.id
+    ]);
+    expect(await repositories.evidence.claim(saved.run.id, 1)).toMatchObject({
+      reservedWithVisitorKey: true,
+      accountCredentialOwnerId: null
+    });
+    const stored = await pool.query(
+      `SELECT normalized_name, reserved_with_visitor_key
+         FROM character_evidence_runs WHERE id = ANY($1::uuid[])
+        ORDER BY normalized_name`,
+      [[saved.run.id, service.run.id]]
+    );
+    // A known "no" is stored as one; null is only a run from before the column.
+    expect(stored.rows).toEqual([
+      { normalized_name: "markeraccount", reserved_with_visitor_key: true },
+      { normalized_name: "markerservice", reserved_with_visitor_key: false }
+    ]);
   });
 
   it("keeps credentials on a run that is still waiting to retry", async () => {
@@ -3557,12 +3652,12 @@ describe("PostgreSQL repositories: character evidence", () => {
       [reservation.run.id, new Date(Date.now() - 2 * 60 * 60_000)]
     );
 
-    const removed = await repositories.evidence.clearStaleCredentials({
+    const cleared = await repositories.evidence.clearStaleCredentials({
       settled: new Date(Date.now() - 60 * 60_000),
       active: new Date(Date.now() - 6 * 60 * 60_000)
     });
 
-    expect(removed).toBe(0);
+    expect(cleared).toEqual({ settled: 0, active: 0 });
     const found = await repositories.evidence.find(reservation.run.id);
     expect(found?.wclClientIdEncrypted).toBe("encrypted-id");
     expect(found?.wclClientSecretEncrypted).toBe("encrypted-secret");
@@ -3656,12 +3751,12 @@ describe("PostgreSQL repositories: character evidence", () => {
       }
     });
 
-    const removed = await repositories.evidence.clearStaleCredentials({
+    const cleared = await repositories.evidence.clearStaleCredentials({
       settled: new Date(Date.now() - 60 * 60_000),
       active: new Date(Date.now() - 6 * 60 * 60_000)
     });
 
-    expect(removed).toBe(0);
+    expect(cleared).toEqual({ settled: 0, active: 0 });
     const found = await repositories.evidence.find(reservation.run.id);
     expect(found?.wclClientIdEncrypted).toBe("encrypted-id");
     expect(found?.wclClientSecretEncrypted).toBe("encrypted-secret");

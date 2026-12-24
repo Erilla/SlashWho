@@ -188,7 +188,11 @@ const allowlist = new Set([
   "failed",
   "deleted",
   // Maintenance cleanup counts, including cleanupExpired's four (#873).
-  "removedEvidenceRuns",
+  // The first two count runs whose encrypted key was cleared, never deleted
+  // runs; an active one can fall back to the service's allowance (#856).
+  // Not named for credentials: the redaction below would hide the counts.
+  "settledRunKeysCleared",
+  "activeRunKeysCleared",
   "removedRateLimits",
   "removedNegativeCache",
   "removedSuppressions",

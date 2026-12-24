@@ -2279,8 +2279,47 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the fourteen queries the document describes", () => {
-        expect(queries).toHaveLength(14);
+      it("finds exactly the fifteen queries the document describes", () => {
+        expect(queries).toHaveLength(15);
+      });
+
+      it("tells a fallback to the service allowance from a visitor's own spend (#856)", async () => {
+        const keyed = async (key: CharacterKey) => {
+          const { run } = await repositories.evidence.reserve({
+            origin: "dossier_read",
+            key,
+            freshnessCutoff: new Date(0),
+            at: new Date(),
+            credentials: {
+              wclClientIdEncrypted: "encrypted-id",
+              wclClientSecretEncrypted: "encrypted-secret"
+            }
+          });
+          return run.id;
+        };
+        const normal = await keyed(rootKey);
+        const stripped = await keyed(altKey);
+        await repositories.evidence.openRunCost(
+          opening(stripped, { credentials: "service_fallback" })
+        );
+        await repositories.evidence.recordRunCost(
+          cost(normal, { credentials: "visitor", pointsSpent: 40 })
+        );
+        await repositories.evidence.recordRunCost(
+          cost(stripped, { credentials: "service_fallback", pointsSpent: 12.5 })
+        );
+
+        const result = await pool.query(queries[14] as string);
+        expect(result.rows).toEqual([
+          {
+            reserved_with_visitor_key: true,
+            attempts: "2",
+            on_their_key: "1",
+            fell_back: "1",
+            marked_own: "0",
+            service_points_spent: "12.50"
+          }
+        ]);
       });
 
       it("lists what holds each character's scan floor (#847)", async () => {

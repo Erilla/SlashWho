@@ -460,6 +460,27 @@ it("reserves no service points for runs paid for with a visitor's or an account'
     drain('character:["eu","example","reserveone"]')
   ).resolves.toMatchObject({ pointsBlocked: false, stopReason: "daily_limit" });
 
+  // A run that fell back spent the service's points, so its cost sizes the
+  // reserve; a visitor's never does (#856).
+  const paidBy = (credentials: string, attempt: number, points: number) =>
+    pool.query(
+      `INSERT INTO character_evidence_run_costs
+         (run_id, attempt, outcome, credentials, points_spent,
+          request_cap_used, parse_request_cap_used)
+       SELECT id, $1, 'complete', $2, $3, 300, 24
+         FROM character_evidence_runs WHERE normalized_name = 'visitorkey'`,
+      [attempt, credentials, points]
+    );
+  await paidBy("visitor", 1, 9_000);
+  await expect(
+    drain('character:["eu","example","reservevisitor"]')
+  ).resolves.toMatchObject({ pointsBlocked: false, stopReason: "daily_limit" });
+  await paidBy("service_fallback", 2, 3_000);
+  await expect(
+    drain('character:["eu","example","reservefallback"]')
+  ).resolves.toMatchObject({ pointsBlocked: true, stopReason: "points" });
+  await pool.query("DELETE FROM character_evidence_run_costs");
+
   // A run on the service's own key still holds its share back.
   await repositories.evidence.reserve({
     origin: "refresh",
