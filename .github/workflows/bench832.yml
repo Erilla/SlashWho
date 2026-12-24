@@ -1,0 +1,16 @@
+name: bench832
+on:
+  push:
+    branches: [perf/832-contain-raid-sections]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/setup-workspace
+      - run: corepack pnpm playwright install --with-deps chromium firefox webkit
+      - run: node bench832/probe.mjs
