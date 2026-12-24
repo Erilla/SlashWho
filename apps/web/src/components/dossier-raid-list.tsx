@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode
 } from "react";
 import { createPortal } from "react-dom";
@@ -1044,6 +1045,71 @@ function RaidArtwork({ raid }: { raid: Raid }) {
   ) : null;
 }
 
+/**
+ * What a raid holds, from which `.dossier-raid` in globals.css estimates its
+ * height before the browser first draws it (#832). Counted as the dossier sent
+ * it: the viewer's filter is not worth applying to every boss for an estimate.
+ */
+function raidContents(raid: Raid): CSSProperties {
+  let kills = 0;
+  let parseRows = 0;
+  for (const boss of raid.bosses) {
+    if (boss.state !== "kill") continue;
+    kills += 1;
+    // An empty list still takes a line to say so.
+    parseRows +=
+      Math.max(1, killsInOrder(boss.firstKills)[0]!.parses.length) +
+      Math.max(1, boss.bestParses.length);
+  }
+  return {
+    "--raid-kills": kills,
+    "--raid-parse-rows": parseRows,
+    "--raid-other-bosses": raid.bosses.length - kills
+  } as CSSProperties;
+}
+
+/** How long a busy page may put off drawing the next raid, in milliseconds. */
+const DRAW_DEADLINE_MS = 200;
+
+/**
+ * Draws the raids the first frame left out, one a frame while the browser is
+ * idle. `content-visibility: auto` would draw each only as it neared the
+ * viewport, but until then browsers keep its headings and links from screen
+ * readers. The mark is set on the element rather than rendered, so drawing a
+ * raid renders nothing.
+ */
+function useDrawRaids(raids: readonly Raid[]) {
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let frame = 0;
+    let idle = 0;
+    const later: (draw: () => void) => number =
+      typeof requestIdleCallback === "function"
+        ? (draw) => requestIdleCallback(draw, { timeout: DRAW_DEADLINE_MS })
+        : (draw) => window.setTimeout(draw, 0);
+    const drawNext = () => {
+      const raid = list.current?.querySelector<HTMLElement>(
+        ":scope > .dossier-raid:not([data-drawn])"
+      );
+      if (!raid) return;
+      raid.dataset.drawn = "";
+      schedule();
+    };
+    const schedule = () => {
+      frame = requestAnimationFrame(() => {
+        idle = later(drawNext);
+      });
+    };
+    schedule();
+    return () => {
+      cancelAnimationFrame(frame);
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
+      else clearTimeout(idle);
+    };
+  }, [raids]);
+  return list;
+}
+
 export const DossierRaidList = memo(function DossierRaidList({
   raids,
   evidence,
@@ -1054,6 +1120,7 @@ export const DossierRaidList = memo(function DossierRaidList({
   filter = null,
   onShowAllCharacters
 }: DossierRaidListProps) {
+  const list = useDrawRaids(raids);
   const tierSearch = (raid: Raid) =>
     onSearchTier ? (
       <DossierTierSearchControl
@@ -1107,7 +1174,7 @@ export const DossierRaidList = memo(function DossierRaidList({
               : "No public historic Mythic evidence was found."}
         </p>
       ) : (
-        <div className="dossier-raid-list">
+        <div className="dossier-raid-list" ref={list}>
           {raids.map((raid) => {
             // Read before filtering: the filter never makes or unmakes a
             // `no_logs` boss.
@@ -1138,6 +1205,7 @@ export const DossierRaidList = memo(function DossierRaidList({
                 className="dossier-raid"
                 id={dossierRaidTargetId(raid.raidId)}
                 key={raid.raidId}
+                style={raidContents(raid)}
               >
                 <h3 className="dossier-raid-heading">
                   <RaidArtwork raid={raid} />

@@ -70,7 +70,9 @@ function ParseMetric({
           <img
             alt={`${spec.name} specialization`}
             className="dossier-parse-spec-icon"
+            decoding="async"
             height={20}
+            loading="lazy"
             src={spec.iconUrl}
             width={20}
           />

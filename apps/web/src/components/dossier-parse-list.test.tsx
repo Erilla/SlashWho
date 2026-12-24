@@ -55,6 +55,14 @@ it("presents every character name and metric with source links and accessible un
     "src",
     "https://wow.zamimg.com/images/wow/icons/medium/spell_fire_firebolt.jpg"
   );
+  expect(screen.getByAltText("Fire specialization")).toHaveAttribute(
+    "loading",
+    "lazy"
+  );
+  expect(screen.getByAltText("Fire specialization")).toHaveAttribute(
+    "decoding",
+    "async"
+  );
   expect(screen.getAllByText("-")).toHaveLength(2);
   expect(screen.getByText("Healing")).toBeVisible();
   expect(screen.getByText("Boss Dam")).toBeVisible();

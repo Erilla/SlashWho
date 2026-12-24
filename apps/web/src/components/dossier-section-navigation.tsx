@@ -8,8 +8,57 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 // them is current.
 const MYTHIC_EVIDENCE_ID = "historic-mythic-evidence-heading";
 
+/** Space left between the header and a section jumped to, in pixels. */
+const SECTION_GAP = 12;
+
 export function dossierRaidTargetId(raidId: string) {
   return `dossier-raid-${raidId}`;
+}
+
+/** Frames a jump is held for once its target has stopped moving. */
+const SETTLED_FRAMES = 3;
+const MAX_ALIGN_FRAMES = 30;
+
+/**
+ * Scrolls a section to just under the header and holds it there while the
+ * raids around it are drawn for the first time (#832). Each replaces its
+ * estimated height as it is, which can move the section after the jump.
+ * Returns a function that lets go; the visitor's own input does too.
+ */
+function scrollToSection(target: HTMLElement): () => void {
+  const align = () => {
+    const headerBottom =
+      document.querySelector(".site-header")?.getBoundingClientRect().bottom ??
+      0;
+    const distance =
+      target.getBoundingClientRect().top - headerBottom - SECTION_GAP;
+    const before = window.scrollY;
+    if (Math.abs(distance) < 1) return false;
+    window.scrollTo({ top: before + distance, behavior: "instant" });
+    // Unmoved at the end of the page, where a short section cannot reach.
+    return window.scrollY !== before;
+  };
+
+  let frame = 0;
+  let frames = 0;
+  let settled = 0;
+  const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    for (const input of inputs) window.removeEventListener(input, stop);
+  };
+  const hold = () => {
+    settled = align() ? 0 : settled + 1;
+    frames += 1;
+    if (settled >= SETTLED_FRAMES || frames >= MAX_ALIGN_FRAMES) stop();
+    else frame = requestAnimationFrame(hold);
+  };
+
+  align();
+  for (const input of inputs)
+    window.addEventListener(input, stop, { passive: true });
+  frame = requestAnimationFrame(hold);
+  return stop;
 }
 
 type Section = Readonly<{
@@ -121,31 +170,33 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
   );
   const sectionIds = sections.map((section) => section.id).join("|");
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const releaseScrollRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
 
   const navigateTo = (id: string, updateHistory = true) => {
     const target = document.getElementById(id);
     if (!target) return;
-    const headerBottom =
-      document.querySelector(".site-header")?.getBoundingClientRect().bottom ??
-      0;
     if (updateHistory) window.history.pushState(null, "", `#${id}`);
-    window.scrollTo({
-      top:
-        window.scrollY + target.getBoundingClientRect().top - headerBottom - 12,
-      behavior: "instant"
-    });
+    releaseScrollRef.current?.();
+    releaseScrollRef.current = scrollToSection(target);
     setActiveId(id);
   };
 
   const backToTop = () => {
+    releaseScrollRef.current?.();
     const { pathname, search } = window.location;
     window.history.pushState(null, "", `${pathname}${search}`);
     window.scrollTo({ top: 0, behavior: "instant" });
     setActiveId(sections[0]?.id);
   };
 
-  useEffect(() => () => dragCleanupRef.current?.(), []);
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      releaseScrollRef.current?.();
+    },
+    []
+  );
 
   useEffect(() => {
     const root = document.documentElement;

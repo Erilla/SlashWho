@@ -1,4 +1,4 @@
-import { expect, test } from "playwright/test";
+import { expect, test, type Page } from "playwright/test";
 
 test("centers a compact desktop timeline on a tall viewport", async ({
   page
@@ -433,4 +433,150 @@ test("hides back to top on a narrow viewport", async ({ page }) => {
       .getByRole("navigation", { name: "Dossier sections" })
       .getByRole("button", { name: "Back to top" })
   ).toBeHidden();
+});
+
+/**
+ * Leaves every raid as the first frame has it, off-screen ones undrawn and at
+ * an estimated height, which otherwise lasts only until the page falls idle.
+ */
+async function keepRaidsUndrawn(page: Page) {
+  await page.addInitScript(() => {
+    window.requestIdleCallback = () => 0;
+  });
+}
+
+/** How far a section's top sits below the header; a jump leaves 12px. */
+function gapBelowHeader(page: Page, id: string) {
+  return page
+    .locator(`[id="${id}"]`)
+    .evaluate(
+      (target) =>
+        target.getBoundingClientRect().top -
+        document.querySelector(".site-header")!.getBoundingClientRect().bottom
+    );
+}
+
+for (const [device, viewport] of [
+  ["phone", { width: 390, height: 844 }],
+  ["desktop", { width: 1366, height: 900 }]
+] as const) {
+  test(`jumps to raids that have not been drawn on a ${device}`, async ({
+    page
+  }) => {
+    await page.setViewportSize(viewport);
+    await keepRaidsUndrawn(page);
+    await page.goto("/demo");
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-dossier-scrollbar",
+      "",
+      { timeout: 15_000 }
+    );
+    const links = page
+      .getByRole("navigation", { name: "Dossier sections" })
+      .getByRole("link", { name: /^Raid:/ });
+    const last = (await links.count()) - 1;
+
+    for (const index of [last, 0, Math.floor(last / 2)]) {
+      const link = links.nth(index);
+      const id = (await link.getAttribute("href"))!.slice(1);
+      await link.click();
+      await expect.poll(() => gapBelowHeader(page, id)).toBeLessThan(14);
+      expect(await gapBelowHeader(page, id)).toBeGreaterThan(10);
+      await expect(link).toHaveAttribute("aria-current", "location");
+    }
+
+    const id = (await links.nth(last).getAttribute("href"))!.slice(1);
+    await page.goto("about:blank");
+    await page.goto(`/demo#${id}`);
+    await expect.poll(() => gapBelowHeader(page, id)).toBeLessThan(14);
+    expect(await gapBelowHeader(page, id)).toBeGreaterThan(10);
+    await expect(links.nth(last)).toHaveAttribute("aria-current", "location");
+  });
+}
+
+test("finds, prints and scrolls past raids that have not been drawn", async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await keepRaidsUndrawn(page);
+  await page.goto("/demo");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-dossier-scrollbar",
+    "",
+    { timeout: 15_000 }
+  );
+  const lastRaid = page.locator(".dossier-raid").last();
+  await expect(lastRaid).toHaveCSS("content-visibility", "auto");
+
+  // Raids above are drawn for the first time as they come into view from
+  // below, and must not move what is being read.
+  const jumps = await page.evaluate(async () => {
+    const twoFrames = () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      );
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await twoFrames();
+    const moved: number[] = [];
+    for (let step = 0; step < 40; step += 1) {
+      const heading = [...document.querySelectorAll("h3, h4")].find(
+        (element) => {
+          const { top } = element.getBoundingClientRect();
+          return (
+            element.checkVisibility({ contentVisibilityAuto: true }) &&
+            top > 300 &&
+            top < 800
+          );
+        }
+      );
+      const scrolledFrom = window.scrollY;
+      const before = heading?.getBoundingClientRect().top;
+      window.scrollBy(0, -250);
+      const scrolled = window.scrollY - scrolledFrom;
+      await twoFrames();
+      if (!heading || before === undefined) continue;
+      const drift = heading.getBoundingClientRect().top - before + scrolled;
+      if (Math.abs(drift) > 1) moved.push(drift);
+    }
+    return moved;
+  });
+  expect(jumps).toEqual([]);
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const bossName = await lastRaid.locator("h4").last().textContent();
+  expect(
+    await page.evaluate(
+      (text) =>
+        (window as unknown as { find(text: string): boolean }).find(text),
+      bossName!
+    )
+  ).toBe(true);
+  await expect(lastRaid.locator("h4").last()).toBeInViewport();
+
+  await page.emulateMedia({ media: "print" });
+  await expect(lastRaid).toHaveCSS("content-visibility", "visible");
+});
+
+test("gives screen readers every raid heading once the page is idle", async ({
+  page
+}) => {
+  await page.goto("/demo");
+  await expect(page.locator(".dossier-raid:not([data-drawn])")).toHaveCount(0, {
+    timeout: 15_000
+  });
+  // The browser's own tree: Playwright's role queries read the document, and
+  // would find headings a screen reader is not given.
+  const session = await page.context().newCDPSession(page);
+  const { nodes } = await session.send("Accessibility.getFullAXTree");
+  const exposed = nodes.filter(
+    ({ ignored, role }) => !ignored && role?.value === "heading"
+  ).length;
+  expect(exposed).toBe(
+    await page
+      .locator("h1, h2, h3, h4, h5, h6")
+      .evaluateAll(
+        (headings) =>
+          headings.filter((heading) => heading.checkVisibility()).length
+      )
+  );
 });

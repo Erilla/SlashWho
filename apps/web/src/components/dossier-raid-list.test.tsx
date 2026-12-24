@@ -2009,3 +2009,60 @@ it("keeps bare character links in a raid the snapshot cannot place", () => {
     "https://www.warcraftlogs.com/character/eu/silvermoon/ryii"
   );
 });
+
+const parse = (character: string) => ({
+  character,
+  spec: null,
+  damage: { state: "unavailable" as const },
+  healing: { state: "unavailable" as const },
+  bossDamage: { state: "unavailable" as const }
+});
+
+const mixedRaid: AssembledRaid = {
+  raidId: "1320",
+  raidName: "The Venomous Abyss",
+  imageUrl: null,
+  cuttingEdge: null,
+  bosses: [
+    { ...boss, bestParses: [parse("Ryii"), parse("Ryalts")] },
+    { ...boss, bossId: "2603", bossName: "Second", bossOrder: 9 },
+    {
+      bossId: "2604",
+      bossName: "Third",
+      bossOrder: 10,
+      imageUrl: null,
+      state: "incomplete"
+    }
+  ]
+};
+
+it("says what each raid holds so its height can be estimated", () => {
+  const { container } = renderWithDossierCharacters(
+    <AssembledRaidList raids={[mixedRaid]} />
+  );
+  const { style } = container.querySelector<HTMLElement>(".dossier-raid")!;
+  expect(style.getPropertyValue("--raid-kills")).toBe("2");
+  // Two best parses and three lists of none, which each say so on a line.
+  expect(style.getPropertyValue("--raid-parse-rows")).toBe("5");
+  expect(style.getPropertyValue("--raid-other-bosses")).toBe("1");
+});
+
+it("marks every raid drawn after the first frame, and any raid added later", async () => {
+  // Break caught: a raid left undrawn is missing from the accessibility tree.
+  const raidsNamed = (...ids: string[]) =>
+    ids.map((raidId) => ({ ...mixedRaid, raidId }));
+  const ui = (raids: AssembledRaid[]) => (
+    <DossierCharacterProvider characters={knownCharacters}>
+      <AssembledRaidList raids={raids} />
+    </DossierCharacterProvider>
+  );
+  const { container, rerender } = render(ui(raidsNamed("1", "2", "3")));
+  const undrawn = () =>
+    container.querySelectorAll(".dossier-raid:not([data-drawn])").length;
+  expect(undrawn()).toBe(3);
+  await vi.waitFor(() => expect(undrawn()).toBe(0));
+
+  rerender(ui(raidsNamed("0", "1", "2", "3")));
+  expect(undrawn()).toBe(1);
+  await vi.waitFor(() => expect(undrawn()).toBe(0));
+});
