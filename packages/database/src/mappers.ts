@@ -216,6 +216,7 @@ export interface EvidenceRunRow {
   wcl_client_secret_encrypted: string | null;
   account_credential_owner_id?: string | null;
   account_credential_version?: number | null;
+  reserved_with_visitor_key?: boolean | null;
   class_name: string | null;
   mode?: EvidenceRunMode;
   origin?: EvidenceRunOrigin;
@@ -397,7 +398,8 @@ const evidenceRunColumnNames = [
   "wcl_client_id_encrypted",
   "wcl_client_secret_encrypted",
   "account_credential_owner_id",
-  "account_credential_version"
+  "account_credential_version",
+  "reserved_with_visitor_key"
 ] as const;
 
 // Every column `mapEvidenceRun` reads, in one place. `pool.query<Row>` is an
@@ -442,6 +444,7 @@ export function mapEvidenceRun(row: EvidenceRunRow): CharacterEvidenceRun {
     wclClientSecretEncrypted: row.wcl_client_secret_encrypted,
     accountCredentialOwnerId: row.account_credential_owner_id ?? null,
     accountCredentialVersion: row.account_credential_version ?? null,
+    ...(row.reserved_with_visitor_key ? { reservedWithVisitorKey: true } : {}),
     className: row.class_name,
     mode: row.mode ?? "full",
     origin: row.origin ?? "unknown",

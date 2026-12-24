@@ -645,7 +645,7 @@ function createMemoryRepositories(): Repositories {
         return 0;
       },
       async clearStaleCredentials() {
-        return 0;
+        return { settled: 0, active: 0 };
       },
       async listForMonitor() {
         return [];

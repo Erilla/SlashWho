@@ -618,7 +618,8 @@ describe("worker logger", () => {
       },
       {
         event: "evidence_cache_cleanup",
-        removedEvidenceRuns: 0,
+        settledRunKeysCleared: 7,
+        activeRunKeysCleared: 0,
         removedCollectionStages: 0,
         removedRunCosts: 0,
         // cleanupExpired's counts and the searches recovered (#873).

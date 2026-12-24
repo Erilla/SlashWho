@@ -427,9 +427,13 @@ tier-best and Raider.IO first-kill rows once a newer publication holds a full co
 [the evidence prune](operations/evidence-prune.md)); no read changes. It clears encrypted credentials a run left
 behind (an hour after it settled, six hours while it is still active), drops
 settled collection stages and deletes run-cost rows older than 28 days.
-Cleanup logs `evidence_cache_cleanup` with counts only: `removedEvidenceRuns`
-(runs whose credentials were cleared), `removedCollectionStages` and
-`removedRunCosts`. Web cache events log `dossier_cache` with source and hit/miss/shared/failure/capacity only,
+Cleanup logs `evidence_cache_cleanup` with counts only:
+`settledRunKeysCleared` and `activeRunKeysCleared` (settled and
+still-active runs whose encrypted credentials were cleared; no run is deleted),
+`removedCollectionStages` and `removedRunCosts`. An active run claimed after its
+credentials were cleared still collects, on the service's allowance, and its cost row says
+`service_fallback` (see [whose allowance a run
+spent](operations/evidence-run-cost.md#whose-allowance-a-run-spent)). Web cache events log `dossier_cache` with source and hit/miss/shared/failure/capacity only,
 never character names, URLs, payloads or credentials. WCL run status and
 completed timestamps remain queryable in the evidence tables.
 

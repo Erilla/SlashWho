@@ -1510,7 +1510,9 @@ function createApplicantSheetTick(
 async function cacheCleanup(context: WorkerContext): Promise<void> {
   const { repositories, queue, clock, logger } = context;
   const startedAt = clock();
-  let removedEvidenceRuns: number | undefined;
+  let clearedCredentials:
+    | Awaited<ReturnType<Repositories["evidence"]["clearStaleCredentials"]>>
+    | undefined;
   let removedCollectionStages: number | undefined;
   let removedRunCosts: number | undefined;
   let expired: Awaited<ReturnType<typeof cleanupExpired>> | undefined;
@@ -1523,7 +1525,9 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
   const record = (failure?: { error: unknown }) => {
     const line = {
       event: "evidence_cache_cleanup",
-      removedEvidenceRuns,
+      // Runs whose encrypted key was cleared, not runs deleted (#856).
+      settledRunKeysCleared: clearedCredentials?.settled,
+      activeRunKeysCleared: clearedCredentials?.active,
       removedCollectionStages,
       removedRunCosts,
       removedRateLimits: expired?.rateLimits,
@@ -1539,7 +1543,7 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
   };
   try {
     expired = await cleanupExpired(repositories);
-    removedEvidenceRuns = await repositories.evidence.clearStaleCredentials({
+    clearedCredentials = await repositories.evidence.clearStaleCredentials({
       settled: new Date(Date.now() - STALE_EVIDENCE_CREDENTIAL_RETENTION_MS),
       active: new Date(
         Date.now() - STALE_ACTIVE_EVIDENCE_CREDENTIAL_RETENTION_MS

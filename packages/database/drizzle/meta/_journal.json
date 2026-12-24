@@ -610,6 +610,13 @@
       "when": 1793307600000,
       "tag": "0087_evidence_run_cost_reasons",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1793394000000,
+      "tag": "0088_evidence_run_service_fallback",
+      "breakpoints": true
     }
   ]
 }

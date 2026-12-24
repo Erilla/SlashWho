@@ -8,6 +8,7 @@ import type {
   EmptyAttendanceSearch,
   EvidenceRaiderIoLimitationCode,
   EvidenceRunCost,
+  EvidenceRunCostCredentials,
   EvidenceRunCostOpening,
   EvidenceRunOrigin,
   EvidenceRunPhase,
@@ -217,6 +218,8 @@ export type ApplicantEvidenceRun = Readonly<{
   wclClientSecretEncrypted: string | null;
   accountCredentialOwnerId?: string | null;
   accountCredentialVersion?: number | null;
+  /** Reserved with a visitor's or an account's key, which may be gone by now. */
+  reservedWithVisitorKey?: boolean;
   className?: string | null;
   /**
    * What the run was reserved to do. A `tier_search` run is a targeted
@@ -845,7 +848,7 @@ type AttemptState = {
    * Whose allowance this attempt spent. Read by the cost row as well as by the
    * budget, so it outlives the phase that decides it.
    */
-  credentials: "own" | "visitor";
+  credentials: EvidenceRunCostCredentials;
   /** How to find out what the attempt spent, once there is a gateway to ask. */
   sampleSpend?: () => Promise<void>;
 };
@@ -996,6 +999,9 @@ export function createApplicantEvidenceJobHandler(
    * is decrypted, so an attempt whose credentials fail to decrypt is still
    * costed as a visitor's. The scan share differs by this and not by how big
    * the allowance turns out to be.
+   *
+   * A run reserved with a key that is no longer here still collects, on the
+   * service's allowance, and is recorded as having fallen back (#856).
    */
   async function gatewayFor(
     state: AttemptState,
@@ -1038,6 +1044,13 @@ export function createApplicantEvidenceJobHandler(
         )
       });
     }
+    // The key's own remains are read as well as the marker, for a run reserved
+    // before the marker existed. A version outlives its deleted account.
+    const reservedWithKey =
+      run.reservedWithVisitorKey === true ||
+      Boolean(run.wclClientIdEncrypted) ||
+      (run.accountCredentialVersion ?? null) !== null;
+    if (reservedWithKey) state.credentials = "service_fallback";
     return options.warcraftLogs;
   }
 
@@ -1184,7 +1197,9 @@ export function createApplicantEvidenceJobHandler(
       : openingBudget
         ? evidenceRunBudget({
             limitPerHour: openingBudget.limitPerHour,
-            credentials: state.credentials,
+            // A fallback spends the service's allowance, so it is budgeted
+            // as the service's own run.
+            credentials: state.credentials === "visitor" ? "visitor" : "own",
             requestCap: options.requestCap,
             parseRequestCap: options.parseRequestCap,
             pointsReserve: options.pointsReserve
