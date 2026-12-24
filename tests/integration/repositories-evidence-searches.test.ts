@@ -5,6 +5,10 @@ import type {
   EvidenceRunCost,
   EvidenceRunCostOpening
 } from "../../packages/database/src";
+import {
+  EVIDENCE_LIMITATION_QUERIES,
+  EVIDENCE_RAIDERIO_LIMITATION_CODES
+} from "../../packages/database/src/repositories";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   rootKey,
@@ -466,6 +470,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           mode: "tier_search",
           limitationCode: null,
           parseLimitationCode: null,
+          raiderIoLimitationCode: null,
+          limitationQuery: null,
           pointsSpent: 100 + index,
           pointsLimitPerHour: 18_000,
           pointsRemainingBefore: 17_000,
@@ -1508,6 +1514,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         credentials: "own",
         limitationCode: null,
         parseLimitationCode: null,
+        raiderIoLimitationCode: null,
+        limitationQuery: null,
         pointsSpent: 760.25,
         pointsLimitPerHour: 18_000,
         pointsRemainingBefore: 17_000,
@@ -1584,6 +1592,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         points_remaining_after: null,
         raiderio_historic_outcome: null,
         tier_search_outcome: null,
+        raiderio_limitation_code: null,
+        limitation_query: null,
         raiderio_historic_requests: null,
         duration_ms: null,
         warcraft_logs_ms: null,
@@ -2133,6 +2143,86 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       ).rejects.toThrow();
     });
 
+    describe("why an attempt fell short (#891)", () => {
+      it("stores every Raider.IO code and query class, and null for neither", async () => {
+        // Break caught: a value the types allow and the CHECK does not would
+        // lose the attempt's whole cost row, since that write is best effort.
+        const runId = await reserveRun(rootKey, new Date());
+        const reasons = [
+          ...EVIDENCE_RAIDERIO_LIMITATION_CODES.map((code) => ({
+            raiderIoLimitationCode: code,
+            limitationQuery: null
+          })),
+          ...EVIDENCE_LIMITATION_QUERIES.map((query) => ({
+            raiderIoLimitationCode: null,
+            limitationQuery: query
+          })),
+          { raiderIoLimitationCode: null, limitationQuery: null }
+        ];
+        for (const [index, reason] of reasons.entries())
+          await repositories.evidence.recordRunCost(
+            cost(runId, { attempt: index + 1, ...reason })
+          );
+
+        const stored = await pool.query(
+          `SELECT raiderio_limitation_code AS "raiderIoLimitationCode",
+                  limitation_query AS "limitationQuery"
+             FROM character_evidence_run_costs ORDER BY attempt`
+        );
+        expect(stored.rows).toEqual(reasons);
+      });
+
+      it.each([
+        [
+          "raiderIoLimitationCode",
+          "character_evidence_run_costs_raiderio_limitation_check"
+        ],
+        [
+          "limitationQuery",
+          "character_evidence_run_costs_limitation_query_check"
+        ]
+      ])("refuses a %s outside its closed set", async (field, constraint) => {
+        const runId = await reserveRun(rootKey, new Date());
+        await expect(
+          repositories.evidence.recordRunCost({
+            ...cost(runId),
+            [field]: "https://raider.io/api/v1/characters/profile"
+          })
+        ).rejects.toThrow(constraint);
+        expect(await rows()).toEqual([]);
+      });
+
+      it("replaces the opening row's unknowns, and a re-entered attempt's reasons", async () => {
+        const runId = await reserveRun(rootKey, new Date());
+        await repositories.evidence.openRunCost(opening(runId));
+        await repositories.evidence.recordRunCost(
+          cost(runId, {
+            outcome: "partial",
+            raiderIoLimitationCode: "request_cap",
+            limitationQuery: "fight_parses"
+          })
+        );
+        expect(await rows()).toEqual([
+          expect.objectContaining({
+            outcome: "partial",
+            raiderio_limitation_code: "request_cap",
+            limitation_query: "fight_parses"
+          })
+        ]);
+
+        await repositories.evidence.recordRunCost(
+          cost(runId, { outcome: "complete" })
+        );
+        expect(await rows()).toEqual([
+          expect.objectContaining({
+            outcome: "complete",
+            raiderio_limitation_code: null,
+            limitation_query: null
+          })
+        ]);
+      });
+    });
+
     it("goes when the run it measures goes", async () => {
       const runId = await reserveRun(rootKey, new Date());
       await repositories.evidence.recordRunCost(cost(runId));
@@ -2189,8 +2279,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the twelve queries the document describes", () => {
-        expect(queries).toHaveLength(12);
+      it("finds exactly the thirteen queries the document describes", () => {
+        expect(queries).toHaveLength(13);
       });
 
       it("compares fight-parse wall time before and after the overlap (#850)", async () => {
@@ -2272,6 +2362,83 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
             throttled_pct: "100.0"
           }
         ]);
+      });
+
+      it("says why each partial run was partial, old rows included (#891)", async () => {
+        const settled = async (
+          published: Partial<
+            Parameters<typeof repositories.evidence.publish>[1]
+          >,
+          recorded: Partial<EvidenceRunCost>
+        ) => {
+          const runId = await reserveRun(rootKey, new Date());
+          await repositories.evidence.claim(runId, 1);
+          await repositories.evidence.publish(runId, {
+            state: "partial",
+            limitationCode: null,
+            parseLimitationCode: null,
+            kills: [],
+            wipes: [],
+            tierBests: [],
+            completedAt: new Date(),
+            ...published
+          });
+          await repositories.evidence.recordRunCost(
+            cost(runId, { outcome: "partial", ...recorded })
+          );
+        };
+        const firstKills = {
+          kills: [],
+          askedRaidSlugs: [],
+          limitationCode: "request_cap" as const
+        };
+        await settled(
+          { raiderIoFirstKills: firstKills },
+          { raiderIoLimitationCode: "request_cap" }
+        );
+        // Recorded before the column existed: the reason is only on the run.
+        await settled({ raiderIoFirstKills: firstKills }, {});
+        await settled(
+          { limitationCode: "schema_drift" },
+          {
+            outcome: "republished",
+            limitationCode: "schema_drift",
+            limitationQuery: "history_scan"
+          }
+        );
+        await settled({ scanSkipped: true }, {});
+        await settled({ state: "complete" }, { outcome: "complete" });
+        await settled({ state: "complete" }, { outcome: "republished" });
+
+        const result = await pool.query(queries[12] as string);
+
+        const none = {
+          limitation_code: null,
+          limitation_query: null,
+          parse_limitation_code: null,
+          raiderio_limitation_code: null,
+          scan_skipped: false,
+          attempts: "1",
+          raiderio_only_on_run: "0",
+          newest: expect.any(Date)
+        };
+        expect(result.rows).toHaveLength(3);
+        expect(result.rows).toEqual(
+          expect.arrayContaining([
+            {
+              ...none,
+              raiderio_limitation_code: "request_cap",
+              attempts: "2",
+              raiderio_only_on_run: "1"
+            },
+            {
+              ...none,
+              limitation_code: "schema_drift",
+              limitation_query: "history_scan"
+            },
+            { ...none, scan_skipped: true }
+          ])
+        );
       });
 
       it("breaks down rankings failures by class, leaving out uncounted rows (#892)", async () => {

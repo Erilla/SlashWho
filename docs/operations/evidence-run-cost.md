@@ -48,7 +48,8 @@ write its cost. The opening row is what remains:
 
 Both hold what was known at the start: the caps, the credentials class, the
 origin, the opening allowance reading, and the queue and slot waits. The spend,
-the closing reading, every request count and the other timings are null.
+the closing reading, every request count, every limitation code and the other
+timings are null.
 **They are unknown, never zero.** Their `recorded_at` is when the row was
 opened; a finished row's is when the attempt ended.
 
@@ -83,6 +84,9 @@ Attempts cancelled before #890 left no row and are not backfilled.
 - `limitation_code` and `parse_limitation_code` say _why_ a run fell short.
   `outcome` alone tells you a run was limited but not by what, and the cost of
   a run that hit parse drift is not the cost of a clean one.
+- `raiderio_limitation_code` and `limitation_query` say why where those two do
+  not (#891). **Null on an older row means not recorded, not that nothing fell
+  short.** See [Why a run was partial](#why-a-run-was-partial).
 
 ## Settling the reserve
 
@@ -1205,6 +1209,79 @@ the cancelled attempt's own is part of what it spent.
 
 Never add this figure to `points_spent`, or settle a cap from it. The applicant
 watcher's reserve and the percentiles above read measured spend only.
+
+## Why a run was partial
+
+Four things make a run partial, and a run can have several at once:
+
+- `limitation_code`: the Warcraft Logs history scan fell short.
+- `parse_limitation_code`: its parses did.
+- `raiderio_limitation_code` (#891): the reads of Raider.IO's logged encounters
+  did. One of `not_found`, `private`, `rate_limited`, `request_cap`,
+  `unavailable` or `schema_drift`. A run can be partial for this alone.
+- The history scan was skipped, as on a retry that only reads parses. That is
+  by design and has no code; the run holds it as `kill_scan_skipped`.
+
+`limitation_query` (#891) is the class of Warcraft Logs request the attempt last
+met a `schema_drift` in, such as `history_scan` or `fight_parses`. The
+`evidence_job` log line carries the same values as `raiderIoLimitationCode` and
+`limitationQuery`, from the same record. An attempt that republishes an earlier
+one's collection repeats that collection's reasons.
+
+```sql
+SELECT cost.limitation_code,
+       cost.limitation_query,
+       cost.parse_limitation_code,
+       coalesce(cost.raiderio_limitation_code, run.raiderio_limitation_code)
+         AS raiderio_limitation_code,
+       cost.mode = 'full' AND run.kill_scan_skipped AS scan_skipped,
+       count(*) AS attempts,
+       count(*) FILTER (
+         WHERE cost.raiderio_limitation_code IS NULL
+           AND run.raiderio_limitation_code IS NOT NULL
+       ) AS raiderio_only_on_run,
+       max(cost.recorded_at) AS newest
+FROM character_evidence_run_costs cost
+JOIN character_evidence_runs run ON run.id = cost.run_id
+WHERE cost.recorded_at >= now() - interval '7 days'
+  AND cost.outcome IN ('partial', 'republished')
+  AND run.status = 'partial'
+GROUP BY 1, 2, 3, 4, 5
+ORDER BY attempts DESC, newest DESC;
+```
+
+A row with every code null and `scan_skipped` false is a partial run nothing
+explains, and is a bug.
+
+### Rows from before #891
+
+Both columns are null on them, and nothing was backfilled:
+
+- **Partial and complete attempts can still be read.** The run keeps its own
+  `raiderio_limitation_code`, which the query falls back to.
+  `raiderio_only_on_run` counts those attempts: all are from before #891, or
+  from the old worker as #891 was deployed, so `newest` on such a group should
+  not move past that deployment. A complete run had no shortfall by definition.
+- **Any other outcome, and `limitation_query` on every outcome, is unknown.**
+  Only the row's `recorded_at` against the deployment of #891 tells that null
+  from a real one.
+
+On a row from after #891, a null `raiderio_limitation_code` means that phase did
+not fall short, or that the attempt never reached it: a tier search, a
+`limitation`, a refusal or an early failure. A null on a `running` or
+`cancelled` row is always unknown. The log line of a cancelled attempt may still
+name a query its row does not.
+
+A null `limitation_query` beside a drift is possible:
+
+- `parse_schema_drift` names its query only when the answer as a whole could not
+  be read, not when a ranking inside it could not, and never on a former
+  name's parses.
+- A drift in the character lookup or the allowance reading belongs to none of
+  the classes.
+
+And a query can be named with no `schema_drift` code beside it, when another
+limitation was the one the run was judged by.
 
 ## Swallowed best-effort failures (#872)
 

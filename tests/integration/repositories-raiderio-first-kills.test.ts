@@ -647,6 +647,8 @@ describe("PostgreSQL repositories: Raider.IO first kills", () => {
       credentials: "own",
       limitationCode: null,
       parseLimitationCode: null,
+      raiderIoLimitationCode: null,
+      limitationQuery: null,
       pointsSpent: 10,
       pointsLimitPerHour: 18_000,
       pointsRemainingBefore: 17_000,

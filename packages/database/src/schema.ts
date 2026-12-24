@@ -1385,6 +1385,14 @@ export const characterEvidenceRunCosts = pgTable(
     limitationCode: text("limitation_code"),
     parseLimitationCode: text("parse_limitation_code"),
     /**
+     * Why the Raider.IO logged-encounter phase fell short, which alone can
+     * make a run partial, and the Warcraft Logs query behind a schema drift
+     * (#891). Null on a row recorded before the columns, where it means not
+     * recorded, never that nothing fell short.
+     */
+    raiderIoLimitationCode: text("raiderio_limitation_code"),
+    limitationQuery: text("limitation_query"),
+    /**
      * The three spend readings. Null is `unavailable` -- the allowance could
      * not be read -- and never zero, which is a legitimate reading of a run
      * that spent nothing.
@@ -1567,6 +1575,14 @@ export const characterEvidenceRunCosts = pgTable(
     check(
       "character_evidence_run_costs_credentials_check",
       sql`${table.credentials} in ('own', 'visitor')`
+    ),
+    check(
+      "character_evidence_run_costs_raiderio_limitation_check",
+      sql`${table.raiderIoLimitationCode} IN ('not_found', 'private', 'rate_limited', 'request_cap', 'unavailable', 'schema_drift')`
+    ),
+    check(
+      "character_evidence_run_costs_limitation_query_check",
+      sql`${table.limitationQuery} IN ('history_scan', 'history_actors', 'character_guilds', 'guild_attendance', 'guild_reports', 'report_hydration', 'zone_rankings', 'fight_parses', 'ranking_identities')`
     ),
     check(
       "character_evidence_run_costs_requests_check",

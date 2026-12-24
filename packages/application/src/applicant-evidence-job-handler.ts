@@ -6,6 +6,7 @@ import type {
   CharacterTierBestParseInput,
   DiscoveryWorkContext,
   EmptyAttendanceSearch,
+  EvidenceRaiderIoLimitationCode,
   EvidenceRunCost,
   EvidenceRunCostOpening,
   EvidenceRunOrigin,
@@ -760,6 +761,11 @@ type EvidenceJobRecord = {
   outcome: EvidenceJobOutcome;
   limitationCode: string | null;
   parseLimitationCode: string | null;
+  /**
+   * Why the Raider.IO logged-encounter phase fell short, which alone can make
+   * a run partial (#891). Null when it did not, or never ran.
+   */
+  raiderIoLimitationCode: EvidenceRaiderIoLimitationCode | null;
   killCount: number;
   raiderIoHistoricOutcome: string | null;
   verifiedKillsSearched: number | null;
@@ -894,6 +900,7 @@ export function createApplicantEvidenceJobHandler(
       outcome: "unknown",
       limitationCode: null,
       parseLimitationCode: null,
+      raiderIoLimitationCode: null,
       killCount: 0,
       raiderIoHistoricOutcome: null,
       verifiedKillsSearched: null,
@@ -955,6 +962,9 @@ export function createApplicantEvidenceJobHandler(
     record.outcome = "republished";
     record.limitationCode = staged.limitationCode;
     record.parseLimitationCode = staged.parseLimitationCode;
+    record.raiderIoLimitationCode =
+      staged.raiderIoFirstKills?.limitationCode ?? null;
+    record.limitationQuery = staged.limitationQuery ?? null;
     record.killCount = staged.kills.length;
     await evidence.publish(run.id, fromStagedCollection(staged));
     // Marked here too, and for the same reason the collect path marks: a
@@ -1373,6 +1383,8 @@ export function createApplicantEvidenceJobHandler(
           credentials: state.credentials,
           limitationCode: record.limitationCode,
           parseLimitationCode: record.parseLimitationCode,
+          raiderIoLimitationCode: record.raiderIoLimitationCode,
+          limitationQuery: record.limitationQuery,
           // Carried across as they are, nulls included: a null is an
           // allowance that could not be read, and a zero is a run that spent
           // nothing. Collapsing the two would report a cost no run ever had.
@@ -1581,7 +1593,12 @@ export function createApplicantEvidenceJobHandler(
         ) => {
           await evidence.stageCollection(
             run.id,
-            toStagedCollection(publication, troubledRaidIds, settledTierZones)
+            toStagedCollection(
+              publication,
+              troubledRaidIds,
+              settledTierZones,
+              record.limitationQuery
+            )
           );
           await evidence.publish(run.id, publication);
         };
@@ -2732,6 +2749,8 @@ export function createApplicantEvidenceJobHandler(
         record.outcome = incomplete ? "partial" : "complete";
         record.limitationCode = response.limitation?.code ?? null;
         record.parseLimitationCode = drivingParse?.code ?? null;
+        record.raiderIoLimitationCode =
+          raiderIoFirstKills?.limitationCode ?? null;
         record.killCount = publishedKills.length;
         record.attendanceRecoveredKills =
           response.attendanceRecoveredKills ?? null;

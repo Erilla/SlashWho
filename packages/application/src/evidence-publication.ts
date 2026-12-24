@@ -95,7 +95,8 @@ export type EvidencePublication = Readonly<{
 export function toStagedCollection(
   publication: EvidencePublication,
   troubledRaidIds: StagedEvidenceCollection["troubledRaidIds"],
-  settledTierZones: readonly string[] = []
+  settledTierZones: readonly string[] = [],
+  limitationQuery: StagedEvidenceCollection["limitationQuery"] | null = null
 ): StagedEvidenceCollection {
   return {
     state: publication.state,
@@ -134,7 +135,8 @@ export function toStagedCollection(
     parsedFightUrls: publication.parsedFightUrls,
     completedAt: publication.completedAt.toISOString(),
     ...(troubledRaidIds ? { troubledRaidIds } : {}),
-    ...(settledTierZones.length > 0 ? { settledTierZones } : {})
+    ...(settledTierZones.length > 0 ? { settledTierZones } : {}),
+    ...(limitationQuery ? { limitationQuery } : {})
   };
 }
 
