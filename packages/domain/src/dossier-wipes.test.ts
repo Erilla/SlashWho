@@ -1,6 +1,6 @@
-import type { ApplicantDossier } from "@slashwho/contracts";
 import { describe, expect, it } from "vitest";
 
+import type { ApplicantDossier } from "./applicant-dossier";
 import { compactDossierWipes } from "./dossier-wipes";
 
 type Raid = ApplicantDossier["raids"][number];
@@ -112,6 +112,8 @@ describe("compactDossierWipes", () => {
       historicWorldRank: null,
       reportUrl: `https://www.warcraftlogs.com/reports/${report}`,
       characters: [ryii],
+      reportUrls: [],
+      reports: [],
       parses: []
     });
     const compacted = compactDossierWipes(

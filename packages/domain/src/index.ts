@@ -11,6 +11,7 @@ export {
 } from "./character-key";
 export type { CharacterGuild, CharacterKey, Region } from "./character-key";
 export { formatCharacterDisplayName } from "./display-name";
+export { compactDossierWipes, reportKey, sortWipes } from "./dossier-wipes";
 export { isRosterShown } from "./logged-encounter";
 export { matchesRaiderIoKill, STORED_KILL_MATCH_MS } from "./kill-matching";
 export {

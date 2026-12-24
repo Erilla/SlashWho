@@ -294,7 +294,11 @@ export type ApplicantDossierRaid = Readonly<{
   cuttingEdge: true | null;
   bosses: readonly ApplicantDossierBoss[];
 }>;
-type AggregatedDossierBoss = Extract<ApplicantDossierBoss, { state: "kill" }> &
+/** Each branch that emits a boss picks its own wipes, so none are held here. */
+type AggregatedDossierBoss = Omit<
+  Extract<ApplicantDossierBoss, { state: "kill" }>,
+  "wipes"
+> &
   Readonly<{ isFinalBoss: boolean }>;
 type CatalogueMatchedKill = DossierKillEvidence &
   RaidCatalogueEncounter &
@@ -1025,21 +1029,12 @@ export function buildApplicantDossier(
       })
       .sort((a, b) => compareEventsLatestFirst(a.selected, b.selected));
     const selected = firstKills[0]!.selected;
-    const killReportUrls = new Set(
-      kills.flatMap((kill) =>
-        kill.reportUrl === null ? [] : [reportIdentity(kill.reportUrl)]
-      )
-    );
     const raid = raids.get(selected.raidId) ?? {
       raidName: selected.raidName,
       imageUrl: lookupRaidByName(selected.raidName)?.imageUrl ?? null,
       bosses: [],
       tierOrdinal: lookupRaidByName(selected.raidName)?.tierOrdinal ?? null
     };
-    const wipeKey = `${selected.raidId}\0${selected.bossId}`;
-    const wipesForBoss = (wipesByBoss.get(wipeKey) ?? []).filter(
-      (wipe) => !killReportUrls.has(reportIdentity(wipe.reportUrl))
-    );
     raid.bosses.push({
       state: "kill",
       bossId: selected.bossId,
@@ -1056,8 +1051,7 @@ export function buildApplicantDossier(
         characters,
         tierBestsByBoss.get([selected.raidId, selected.bossId].join("\0")) ?? []
       ),
-      isFinalBoss: selected.isFinalBoss,
-      wipes: aggregateWipes(wipesForBoss)
+      isFinalBoss: selected.isFinalBoss
     });
     raids.set(selected.raidId, raid);
   }

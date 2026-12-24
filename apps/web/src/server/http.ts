@@ -18,7 +18,8 @@ import {
   publicErrorHttpStatus,
   publicErrorMessages,
   safeApiErrorSchema,
-  type PublicErrorCode
+  type PublicErrorCode,
+  type ValidatedApplicantDossier
 } from "@slashwho/contracts";
 import { isDatabasePoolExhausted } from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
@@ -178,6 +179,30 @@ export function jsonNoStore<T>(
   return Response.json(schema.parse(value), { ...init, headers });
 }
 
+/** What `http_request` records of a body, for a route that already knows. */
+type BodyFacts = Readonly<{ count: number; bytes: number }>;
+const bodyFacts = new WeakMap<Response, BodyFacts>();
+
+/**
+ * A dossier's response, never cached. The type proves it passed its contract,
+ * so it is not validated again, and its character count and size are noted
+ * here, so the body is not read back and parsed for them (#828).
+ */
+export function dossierResponse(dossier: ValidatedApplicantDossier): Response {
+  const body = JSON.stringify(dossier);
+  const response = new Response(body, {
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "application/json"
+    }
+  });
+  bodyFacts.set(response, {
+    count: dossier.characters.length,
+    bytes: Buffer.byteLength(body, "utf8")
+  });
+  return response;
+}
+
 /** A content hash used as an ETag, quoted as the header requires. */
 export function etagOf(value: unknown): string {
   return `"${createHash("sha256").update(JSON.stringify(value)).digest("hex")}"`;
@@ -264,12 +289,16 @@ function publicResponseCount(body: string): number | undefined {
  * left out for a body that is not JSON, which is passed on unread. Every
  * wrapped route answers in JSON or with no body, so in practice every record
  * carries it.
+ *
+ * A response that came with its own facts is passed on unread.
  */
 async function countedResponse(response: Response): Promise<{
   response: Response;
   count: number | undefined;
   bytes: number | undefined;
 }> {
+  const known = bodyFacts.get(response);
+  if (known !== undefined) return { response, ...known };
   if (response.body === null) {
     return { response, count: undefined, bytes: 0 };
   }

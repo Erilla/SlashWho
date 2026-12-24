@@ -1,7 +1,6 @@
 import { applicantDossierSchema } from "@slashwho/contracts";
+import { compactDossierWipes } from "@slashwho/domain";
 import { dirname } from "node:path";
-
-import { compactDossierWipes } from "../apps/web/src/lib/dossier-wipes.ts";
 
 const emailAddress = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
 
@@ -43,7 +42,7 @@ export async function captureDemoDossier(
     throw new Error("demo_dossier_response_unexpected");
   }
 
-  // Fold wiped pulls as the live dossier route does, and write it minified:
+  // Fold wiped pulls as the live dossier read does, and write it minified:
   // `/demo` serialises the whole capture into every page load.
   const dossier = compactDossierWipes(parsed.data);
   await dependencies.mkdir(dirname(output), { recursive: true });

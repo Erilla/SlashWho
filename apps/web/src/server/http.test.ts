@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   dossierStartResponseSchema,
+  parseApplicantDossier,
   publicErrorCodeSchema,
   publicErrorHttpStatus,
   publicErrorMessages
@@ -19,6 +20,7 @@ import {
 
 import {
   apiError,
+  dossierResponse,
   etagOf,
   ifNoneMatch,
   jsonNoStore,
@@ -670,6 +672,57 @@ describe("withHttpRequest", () => {
     expect(records[0]?.responseBytes).toBeGreaterThan(text.length);
     expect(Number.isInteger(records[0]?.responseBytes)).toBe(true);
     expect(response.headers.get("server-timing")).not.toMatch(/bytes/i);
+  });
+
+  it("records a dossier's count and size as reading its body back would (#828)", async () => {
+    // The two must agree, or `count` and `responseBytes` change meaning for
+    // the dossier alone. Multi-byte names, so a string length would fall short.
+    const key = (name: string) =>
+      ({ region: "eu", realm: "silvermoon", name }) as const;
+    const dossier = parseApplicantDossier({
+      root: key("ærí"),
+      research: { state: "complete", message: "名前" },
+      characters: ["ærí", "ÿ"].map((name) => ({
+        key: key(name),
+        displayName: name,
+        className: null,
+        raiderIoUrl: "https://raider.io/characters/eu/silvermoon/x",
+        source: "submitted"
+      })),
+      raids: [],
+      cuttingEdges: [],
+      limitations: []
+    });
+    const records: Record<string, unknown>[] = [];
+    const logger = {
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
+    };
+    const sent = await withHttpRequest(
+      "dossier",
+      async () => dossierResponse(dossier),
+      logger
+    );
+    const readBack = await withHttpRequest(
+      "dossier",
+      async () => Response.json(dossier),
+      logger
+    );
+
+    expect(records[0]).toMatchObject({ count: 2 });
+    expect(records[0]?.count).toBe(records[1]?.count);
+    expect(records[0]?.responseBytes).toBe(records[1]?.responseBytes);
+    const body = await sent.text();
+    expect(body).toBe(await readBack.text());
+    expect(records[0]?.responseBytes).toBe(Buffer.byteLength(body, "utf8"));
+    expect(sent.headers.get("content-type")).toBe(
+      readBack.headers.get("content-type")
+    );
+    expect(sent.headers.get("cache-control")).toBe("no-store");
+
+    // A type test: a copy with a field added is no longer a validated one.
+    // @ts-expect-error -- the spread drops the mark
+    dossierResponse({ ...dossier, groupStale: true });
   });
 
   it("records an empty response as zero bytes", async () => {

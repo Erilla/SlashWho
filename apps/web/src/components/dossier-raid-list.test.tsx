@@ -13,7 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ApplicantDossier, CharacterKey } from "@slashwho/contracts";
 import type { ReactElement } from "react";
 
-import { compactDossierWipes } from "../lib/dossier-wipes";
+import { compactDossierWipes } from "@slashwho/domain";
 import { DossierCharacterProvider } from "./dossier-character-name";
 import { DossierRaidList } from "./dossier-raid-list";
 

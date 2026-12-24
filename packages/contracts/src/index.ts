@@ -16,6 +16,7 @@ export type {
 } from "./character";
 export {
   applicantDossierSchema,
+  parseApplicantDossier,
   evidenceRunProgressMaxIds,
   evidenceRunProgressResponseSchema,
   characterKeySchema,
@@ -48,6 +49,7 @@ export {
 } from "./dossier";
 export type {
   ApplicantDossier,
+  ValidatedApplicantDossier,
   CharacterKey,
   CollectionPhase,
   EvidenceRunProgressResponse,
