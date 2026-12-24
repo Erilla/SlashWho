@@ -1,4 +1,3 @@
-import { isNonRaidZone } from "./dungeon-catalogue";
 import catalogue from "./raid-catalogue.generated.json";
 import currentContentWindowSnapshot from "./raid-current-content-windows.generated.json";
 import {
@@ -37,7 +36,7 @@ export type RaidCurrentContentWindow = Readonly<{
   source: RaidContentWindowSource;
 }>;
 
-const raiderIoRaidSlugs = new Map<string, string>([
+export const raiderIoRaidSlugs = new Map<string, string>([
   ["768", "the-emerald-nightmare"],
   ["786", "the-nighthold"],
   ["861", "trial-of-valor"],
@@ -402,7 +401,7 @@ const warcraftLogsBossAliases = new Map<string, readonly string[]>([
   ["2644", ["One-Armed Bandit"]]
 ]);
 
-const combinedMidnightZone = normalizedName("VS / DR / MQD");
+export const combinedMidnightZone = normalizedName("VS / DR / MQD");
 
 /**
  * Journal encounters that are a faction's copy of an earlier one, keyed to the
@@ -701,7 +700,7 @@ export function raidContentWindowOpenedBetween(since: Date, at: Date): boolean {
   });
 }
 
-const raiderIoBossSlug = boundedMemo((bossName: string): string =>
+export const raiderIoBossSlug = boundedMemo((bossName: string): string =>
   bossName
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -875,54 +874,10 @@ export function currentContentEligibilityByRaidId(
         (window.endsAt === null || at < Date.parse(window.endsAt));
 }
 
-/**
- * The Raider.IO raid and boss slugs a Warcraft Logs kill is ranked under.
- *
- * Placed exactly as the dossier places the kill, so the rank is asked about
- * the boss, and the raid, the kill is shown under. Warcraft Logs files kills
- * under zones no raid is named for (`Isle of Quel'Danas`, `Ny'alotha`,
- * `Zuldazar`) and under a sibling raid's name, so the slug is the placed
- * raid's, never the label's (#848).
- */
-export function lookupRaiderIoBoss(
-  raidName: string,
-  bossName: string
-): Readonly<{ raidSlug: string; bossSlug: string }> | null {
-  return raiderIoBossByNames(JSON.stringify([raidName, bossName]));
-}
-
-const raiderIoBossByNames = boundedMemo(
-  (key: string): Readonly<{ raidSlug: string; bossSlug: string }> | null => {
-    const [raidName, bossName] = JSON.parse(key) as [string, string];
-    // The dossier never shows a dungeon-zone kill, whatever its boss is called.
-    if (isNonRaidZone(raidName, bossName)) return null;
-    const encounter = lookupRaidEncounterForEvidence({
-      raidName,
-      bossName,
-      journalBossId: null
-    });
-    // A zone naming no raid needs a placed boss. Inside a named raid, a boss
-    // the catalogue cannot place falls back to that raid and the name as given.
-    const raidSlug = encounter
-      ? raiderIoRaidSlugs.get(encounter.raidId)
-      : lookupRaidByName(raidName)?.raiderIoRaidSlug;
-    if (!raidSlug) return null;
-    // WCL stores the opening Midnight raids as a combined zone. Resolve only
-    // bosses belonging to that tier, never one borrowed from another raid.
-    if (
-      normalizedName(raidName) === combinedMidnightZone &&
-      raidSlug !== "tier-mn-1"
-    )
-      return null;
-    const bossSlug = encounter
-      ? encounterRaiderIoBossSlug(encounter)
-      : raiderIoBossSlug(bossName);
-    return bossSlug ? Object.freeze({ raidSlug, bossSlug }) : null;
-  }
-);
-
 // Raider.IO slugs the Journal name, not Warcraft Logs' spelling of it.
-function encounterRaiderIoBossSlug(encounter: RaidCatalogueEncounter): string {
+export function encounterRaiderIoBossSlug(
+  encounter: RaidCatalogueEncounter
+): string {
   return encounter.raiderIoBossSlug ?? raiderIoBossSlug(encounter.bossName);
 }
 

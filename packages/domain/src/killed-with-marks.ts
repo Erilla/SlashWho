@@ -4,9 +4,9 @@ import { guildIdentity } from "./guild-history";
 import { isRosterShown } from "./logged-encounter";
 import {
   lookupRaidEncounterByRaiderIoSlugs,
-  lookupRaiderIoBoss,
   type RaidCatalogueEncounter
 } from "./raid-catalogue";
+import { lookupRaiderIoBoss } from "./raiderio-boss";
 
 /** A Raider.IO Mythic first kill, as far as guild history reads it (#921). */
 export type KilledWithRaiderIoKill = Readonly<{

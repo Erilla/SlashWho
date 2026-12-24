@@ -1,7 +1,7 @@
 "use client";
 
 import { dossierStartResponseSchema } from "@slashwho/contracts";
-import { parseApplicantCharacterUrl } from "@slashwho/domain";
+import { parseApplicantCharacterUrl } from "@slashwho/domain/character-key";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 

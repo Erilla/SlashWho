@@ -1,4 +1,4 @@
-import { type CharacterKey, warcraftLogsRaidFilter } from "@slashwho/domain";
+import type { CharacterKey } from "@slashwho/domain/character-key";
 
 /**
  * Anything addressed as region, realm and name: a character key, a guild, or
@@ -35,40 +35,9 @@ export type RaidLinkContext = Readonly<{
 
 export type RaidDifficulty = "mythic" | "heroic" | "normal" | "lfr";
 
-// The values the Warcraft Logs character page's own difficulty selector
-// writes, read on 2026-11-28.
-const warcraftLogsDifficulty: Readonly<Record<RaidDifficulty, number>> = {
-  mythic: 5,
-  heroic: 4,
-  normal: 3,
-  lfr: 1
-};
-
-/**
- * A character's Warcraft Logs profile, which is also a valid research URL.
- *
- * Given a raid context it opens filtered to that raid's zone, the boss's
- * encounter and the difficulty. A raid or boss the generated zone snapshot
- * cannot place gets the bare profile: a half-filled filter would open some
- * other view and pass for this one. See
- * docs/research/2026-11-28-issue-925-provider-link-filters.md.
- */
-export function warcraftLogsCharacterUrl(
-  key: RealmScopedName,
-  context?: RaidLinkContext
-): string {
-  const profile = `https://www.warcraftlogs.com/character/${characterPathSegments(key)}`;
-  if (!context) return profile;
-  const filter = warcraftLogsRaidFilter(context.raidId, context.bossId);
-  if (!filter) return profile;
-  const query = new URLSearchParams({ zone: String(filter.zoneId) });
-  if (filter.encounterId !== null) {
-    query.set("boss", String(filter.encounterId));
-  }
-  if (context.difficulty) {
-    query.set("difficulty", String(warcraftLogsDifficulty[context.difficulty]));
-  }
-  return `${profile}?${query.toString()}`;
+/** A character's Warcraft Logs profile, which is also a valid research URL. */
+export function warcraftLogsCharacterUrl(key: RealmScopedName): string {
+  return `https://www.warcraftlogs.com/character/${characterPathSegments(key)}`;
 }
 
 /**

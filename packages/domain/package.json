@@ -1,7 +1,17 @@
 {
   "name": "@slashwho/domain",
   "private": true,
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./character-key": "./src/character-key.ts",
+    "./cutting-edge-catalogue": "./src/cutting-edge-catalogue.ts",
+    "./deduplicate": "./src/deduplicate.ts",
+    "./display-name": "./src/display-name.ts",
+    "./dossier-wipes": "./src/dossier-wipes.ts",
+    "./guild-history": "./src/guild-history.ts",
+    "./raid-catalogue": "./src/raid-catalogue.ts",
+    "./warcraftlogs-raid-filters": "./src/warcraftlogs-raid-filters.ts"
+  },
   "scripts": {
     "build": "tsc --noEmit",
     "test": "vitest run --root ../.. --project unit packages/domain/src",

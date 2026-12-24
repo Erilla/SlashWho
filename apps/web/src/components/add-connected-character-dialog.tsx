@@ -2,10 +2,10 @@
 
 import { dossierStartResponseSchema } from "@slashwho/contracts";
 import {
-  canonicalCharacterId,
   parseApplicantCharacterUrl,
   type CharacterKey
-} from "@slashwho/domain";
+} from "@slashwho/domain/character-key";
+import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { dossierApiPath } from "../lib/dossier-api";

@@ -1,11 +1,11 @@
 import type { ApplicantDossier } from "@slashwho/contracts";
+import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
+import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 import {
-  canonicalCharacterId,
-  formatCharacterDisplayName,
   guildIdentity,
-  guildTimelineSpans,
-  raidTiers
-} from "@slashwho/domain";
+  guildTimelineSpans
+} from "@slashwho/domain/guild-history";
+import { raidTiers } from "@slashwho/domain/raid-catalogue";
 import {
   type KeyboardEvent,
   memo,

@@ -1,4 +1,4 @@
-import { lookupRaiderIoBoss } from "./raid-catalogue";
+import { lookupRaiderIoBoss } from "./raiderio-boss";
 
 /**
  * How far a Warcraft Logs kill may sit from Raider.IO's first-defeated time
