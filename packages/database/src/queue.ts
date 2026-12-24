@@ -175,7 +175,15 @@ export type CreateDiscoveryQueueOptions = {
   onError?: DatabaseErrorHandler | undefined;
   /** Told about each pg-boss `warning`, by closed type only (#868). */
   onWarning?: ((warningType: QueueWarningType) => void) | undefined;
+  /**
+   * How often the discovery and admission workers look for work. For tests
+   * only: a long interval shows which jobs were woken for, not polled for.
+   */
+  sweepPollSeconds?: number | undefined;
 };
+
+/** How often the discovery and admission workers look for work. */
+const SWEEP_QUEUE_POLL_SECONDS = 0.5;
 
 /**
  * How often to look for a job only a schedule sends (#843). Nobody waits on
@@ -360,6 +368,33 @@ export function createDiscoveryQueue(
   let groupRejoinNoticesRegistered = false;
   let characterEvidenceRegistered = false;
   let acceptingFingerprintAdmissions = false;
+  const sweepPollSeconds = options.sweepPollSeconds ?? SWEEP_QUEUE_POLL_SECONDS;
+  let discoveryWorkerId: string | undefined;
+  let admissionWorkerId: string | undefined;
+
+  /**
+   * Has this process's own worker look for the job just stored now, not at its
+   * next poll (#840). A sweep chain passes through both queues between every
+   * two cycles, so each hop saved is saved on every cycle. A busy worker looks
+   * again as soon as it is free.
+   *
+   * Only a hint: it carries no state, and a process without that worker, or a
+   * wake that fails, leaves the job to the poll. So does a second job stored
+   * before the worker looks: one wake covers one look, which takes one job.
+   *
+   * One order the poll used to hide: admission jobs are unique per run, so a
+   * cycle that ended while the admission job that dispatched it was still
+   * active would have its own refused. Its waiting admission survives, and the
+   * five-minute recovery queues it again.
+   */
+  function wake(workerId: string | undefined): void {
+    if (workerId === undefined) return;
+    try {
+      boss.notifyWorker(workerId);
+    } catch {
+      // The job is stored; the poll finds it.
+    }
+  }
 
   async function settleInFlight(timeoutMs: number): Promise<void> {
     const executions = [...inFlight];
@@ -480,6 +515,7 @@ export function createDiscoveryQueue(
       const id = await boss.send(discoverCharacterQueueName, data, {
         singletonKey
       });
+      if (id) wake(discoveryWorkerId);
       return (
         id ??
         (await existingSingletonJobId(
@@ -501,6 +537,7 @@ export function createDiscoveryQueue(
           singletonKey: runId
         }
       );
+      if (id) wake(admissionWorkerId);
       return (
         id ??
         (await existingSingletonJobId(fingerprintAdmissionQueueName, runId)) ??
@@ -540,13 +577,13 @@ export function createDiscoveryQueue(
 
     async work(handler) {
       if (!ready) throw new Error("discovery_queue_not_ready");
-      await boss.work<
+      discoveryWorkerId = await boss.work<
         DiscoverCharacterJob,
         void,
         { pollingIntervalSeconds: number; includeMetadata: true }
       >(
         discoverCharacterQueueName,
-        { pollingIntervalSeconds: 0.5, includeMetadata: true },
+        { pollingIntervalSeconds: sweepPollSeconds, includeMetadata: true },
         async ([job]) => {
           if (!job) return;
           const execution = (async () => {
@@ -610,13 +647,13 @@ export function createDiscoveryQueue(
     async workFingerprintAdmissions(handler) {
       if (!ready) throw new Error("discovery_queue_not_ready");
       if (fingerprintAdmissionsRegistered) return;
-      await boss.work<
+      admissionWorkerId = await boss.work<
         FingerprintAdmissionJob,
         void,
         { pollingIntervalSeconds: number; includeMetadata: true }
       >(
         fingerprintAdmissionQueueName,
-        { pollingIntervalSeconds: 0.5, includeMetadata: true },
+        { pollingIntervalSeconds: sweepPollSeconds, includeMetadata: true },
         async ([job]) => {
           if (!job || !acceptingFingerprintAdmissions) return;
           const execution = (async () => {
