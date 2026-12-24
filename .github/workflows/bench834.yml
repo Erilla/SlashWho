@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ["large desktop", "demo desktop"]
+        case: ["demo phone", "demo desktop", "large phone", "large desktop", "engines"]
     services:
       postgres:
         image: postgres:17
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { fetch-depth: 0 }
       - uses: ./.github/actions/setup-workspace
-      - run: corepack pnpm playwright install --with-deps --only-shell chromium
+      - run: corepack pnpm playwright install --with-deps ${{ matrix.case == 'engines' && 'firefox webkit' || '--only-shell chromium' }}
       - run: |
           git worktree add ../before origin/main
           (cd ../before && corepack pnpm install --frozen-lockfile --prefer-offline)
@@ -45,4 +45,20 @@ jobs:
           (cd ../before && OPERATOR_ORIGIN=http://127.0.0.1:4001 corepack pnpm --filter @slashwho/web exec next start --hostname 127.0.0.1 --port 4001 > /tmp/s1.log 2>&1) &
           (OPERATOR_ORIGIN=http://127.0.0.1:4002 corepack pnpm --filter @slashwho/web exec next start --hostname 127.0.0.1 --port 4002 > /tmp/s2.log 2>&1) &
           for p in 4001 4002; do for i in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:$p/demo && break; sleep 1; done; done
-          node bench834/bench.mjs $MODE ${{ matrix.case }} || { tail -30 /tmp/s1.log /tmp/s2.log; exit 1; }
+          node ${{ matrix.case == 'engines' && 'bench834/engines.mjs' || format('bench834/bench.mjs compare {0}', matrix.case) }} || { tail -30 /tmp/s1.log /tmp/s2.log; exit 1; }
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        css: [fixed, main]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0 }
+      - uses: ./.github/actions/setup-workspace
+      - run: corepack pnpm playwright install --with-deps --only-shell chromium
+      - if: matrix.css == 'main'
+        run: git checkout origin/main -- apps/web/src/app/globals.css
+      - run: corepack pnpm exec playwright test tests/e2e/dossier-navigation.spec.ts --reporter=list
