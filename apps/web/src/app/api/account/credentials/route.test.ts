@@ -53,7 +53,12 @@ it("deletes only the current provider version", async () => {
       "DELETE"
     );
   expect((await DELETE(request())).status).toBe(200);
-  expect(state.remove).toHaveBeenCalledWith("alice", "warcraftlogs", 1);
+  expect(state.remove).toHaveBeenCalledWith(
+    "alice",
+    "warcraftlogs",
+    1,
+    expect.anything()
+  );
   state.remove.mockResolvedValue(false);
   expect((await DELETE(request())).status).toBe(409);
 });
@@ -89,7 +94,7 @@ it("returns only account credential metadata", async () => {
   );
   expect(result.status).toBe(200);
   expect(JSON.stringify(await result.json())).not.toContain("clientSecret");
-  expect(state.summary).toHaveBeenCalledWith("alice");
+  expect(state.summary).toHaveBeenCalledWith("alice", expect.anything());
 });
 
 it("requires explicit replacement and matching version", async () => {
@@ -109,7 +114,8 @@ it("requires explicit replacement and matching version", async () => {
     "alice",
     "warcraftlogs",
     body.values,
-    1
+    1,
+    expect.anything()
   );
 });
 

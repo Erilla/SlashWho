@@ -41,6 +41,10 @@ const baseFields = new Set([
   "migrationsMs",
   "queueStartMs",
   "uptimeMs",
+  // fingerprint_sweep_scheduled (#862): pinned, and written through this
+  // logger, by request-scope-logging.test.ts.
+  "due",
+  "enqueued",
   // process_stats (#877): pinned to PROCESS_STATS_FIELDS, and written
   // through this logger, by process-stats.test.ts.
   "intervalMs",

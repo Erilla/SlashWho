@@ -9,9 +9,9 @@ export async function proxy(request: NextRequest): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD")
     return NextResponse.next();
 
-  return withHttpRequest("admin_page_session", async () => {
+  return withHttpRequest("admin_page_session", async (scope) => {
     const { accountAuth } = await getContainer();
-    const authentication = await accountAuth.authenticate(request);
+    const authentication = await accountAuth.authenticate(request, scope);
     const response = authorizes(authentication.principal, "admin")
       ? NextResponse.next()
       : NextResponse.redirect(

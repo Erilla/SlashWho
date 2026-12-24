@@ -341,6 +341,63 @@ for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
 console.table(rows);'
 ```
 
+### Database time per request
+
+`dbCalls` and `dbMs` on an `http_request` count the repository calls its route
+made. Since #862 that includes the research-status poll, the collection
+monitor's lists, operator sign-in, the admin page session check
+(`admin_page_session`) and the account credential routes. What is left after
+`dbMs` and `respondMs` is the route's own work, such as the password check in a
+sign-in. Calls that overlap are each counted whole, as the monitor's two lists
+are, so `unattributed` can fall below zero.
+
+One row per route. Give a deployment id, as in
+`railway logs <deployment-id> -e test ...`, to read an earlier deployment and
+compare the two:
+
+```bash
+railway logs -e test -s web --json -n 5000 --since 24h --filter "@event:http_request" | node -e '
+const routes = {};
+for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
+  let r; try { r = JSON.parse(line); } catch { continue; }
+  if (r.event !== "http_request") continue;
+  (routes[r.endpoint] ??= []).push(r);
+}
+const at = (values, p) => values.sort((a, b) => a - b)[
+  Math.min(values.length - 1, Math.floor(values.length * p))];
+const ms = (r, field) => Number(r[field] ?? 0);
+console.table(Object.fromEntries(["dossier_research_status",
+  "collection_monitor", "admin_page_session", "operator_session_login",
+  "account_credentials_get", "account_credentials_put",
+  "account_credentials_delete"].filter((name) => routes[name]).map((name) => {
+  const rows = routes[name];
+  const left = rows.map((r) =>
+    ms(r, "durationMs") - ms(r, "dbMs") - ms(r, "respondMs"));
+  return [name, { records: rows.length,
+    withDbCalls: rows.filter((r) => r.dbCalls !== undefined).length,
+    dbCallsP50: at(rows.map((r) => ms(r, "dbCalls")), 0.5),
+    dbMsP50: at(rows.map((r) => ms(r, "dbMs")), 0.5),
+    durationP50: at(rows.map((r) => ms(r, "durationMs")), 0.5),
+    unattributedP50: at(left, 0.5), unattributedP90: at(left, 0.9) }];
+})));'
+```
+
+A full dossier read also checks, in the background, whether the character's
+connected-character sweep is due. Those calls are in no request's `dbCalls` or
+`dbMs`; any wait for a database client while the request is still open does count
+in its `dbPoolWait*` fields. Each check writes one `fingerprint_sweep_scheduled`
+instead (#862), read with `--filter "@event:fingerprint_sweep_scheduled"`:
+
+| Field             | Meaning                                                                                                                                |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `due`             | The read's own data said a sweep was due                                                                                               |
+| `enqueued`        | This check queued one. Due but not queued: something else got there first, or the check failed                                         |
+| `dbCalls`, `dbMs` | Its repository calls. 0 is measured: nothing was due, so none was made. Sending the job to the queue is not counted, as on any request |
+
+It carries nothing else, on purpose: no character, `correlationId` or `runId`,
+so it cannot be joined to a visitor's request. A check that failed writes it too,
+beside the `fingerprint_sweep_schedule_failed` that names the cause.
+
 To follow one search from the press to its run and its completion, see
 [Following a search](../operations/following-a-search.md).
 

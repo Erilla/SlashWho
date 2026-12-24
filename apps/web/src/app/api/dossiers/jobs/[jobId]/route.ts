@@ -27,7 +27,7 @@ export async function GET(
       await searches.authorizePublicRead(request.headers, scope)
     );
     if (denied) return denied;
-    const run = await searches.getRun(jobId);
+    const run = await searches.getRun(jobId, scope);
     if (!run) return apiError("character_not_found");
     // Built first: the schema proves the status is one of the closed set.
     const response = jsonNoStore(dossierResearchStatusSchema, {

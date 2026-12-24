@@ -476,6 +476,11 @@ export function createAccountAuth(options: {
       ),
       at
     );
+  /** Charges a call's queries to the request's `db*` totals when scoped. */
+  const measured = (scope: MeasurementScope | undefined) =>
+    scope
+      ? measuredRepositories({ accountAuth: repository }, scope).accountAuth
+      : repository;
   async function useCookie(
     request: Request,
     at: Date,
@@ -516,13 +521,7 @@ export function createAccountAuth(options: {
       }
     }
     const at = now();
-    const { cookie, used } = await useCookie(
-      request,
-      at,
-      scope
-        ? measuredRepositories({ accountAuth: repository }, scope).accountAuth
-        : repository
-    );
+    const { cookie, used } = await useCookie(request, at, measured(scope));
     if (!used) return cookie.present ? denied() : { principal: null };
     return {
       principal: project(used.account),
@@ -530,9 +529,11 @@ export function createAccountAuth(options: {
     };
   }
   async function signIn(
-    request: Request
+    request: Request,
+    scope?: MeasurementScope
   ): Promise<{ principal: AccountPrincipal | null; cookie?: CookieDirective }> {
     const at = now();
+    const accounts = measured(scope);
     if (request.headers.has("authorization")) return { principal: null };
     const body = await mutationBody(request, options.origin);
     const email =
@@ -544,7 +545,7 @@ export function createAccountAuth(options: {
       password.length < 6 ||
       password.length > 1024
     ) {
-      await repository.appendEvent({
+      await accounts.appendEvent({
         accountId: null,
         action: "sign_in",
         outcome: "failure",
@@ -561,14 +562,14 @@ export function createAccountAuth(options: {
           : "account-login-global\0"
       )
       .digest("hex");
-    const admitted = await repository.admitLoginAttempt({
+    const admitted = await accounts.admitLoginAttempt({
       subjectHash,
       limit: trustedIp ? 5 : 20,
       expiresAt: new Date(at.getTime() + loginWindowMs),
       at
     });
     if (admitted.kind === "throttled") {
-      await repository.appendEvent({
+      await accounts.appendEvent({
         accountId: null,
         action: "sign_in",
         outcome: "failure",
@@ -576,9 +577,9 @@ export function createAccountAuth(options: {
       });
       return { principal: null };
     }
-    const account = await repository.findCredential(email);
+    const account = await accounts.findCredential(email);
     if (!(await verifyCredential(password, account)) || !account?.verifiedAt) {
-      await repository.appendEvent({
+      await accounts.appendEvent({
         accountId: account?.id ?? null,
         action: "sign_in",
         outcome: "failure",
@@ -586,7 +587,7 @@ export function createAccountAuth(options: {
       });
       return { principal: null };
     }
-    return issueAccountSession(request, account, at);
+    return issueAccountSession(request, account, at, accounts);
   }
   async function signInVerifiedAccount(
     request: Request,
@@ -605,12 +606,13 @@ export function createAccountAuth(options: {
   async function issueAccountSession(
     request: Request,
     account: Account,
-    at: Date
+    at: Date,
+    accounts: typeof repository = repository
   ): Promise<{ principal: AccountPrincipal | null; cookie?: CookieDirective }> {
-    const prior = await useCookie(request, at);
+    const prior = await useCookie(request, at, accounts);
     if (prior.used) {
-      await repository.revokeSession(prior.used.session.id, at);
-      await repository.appendEvent({
+      await accounts.revokeSession(prior.used.session.id, at);
+      await accounts.appendEvent({
         accountId: prior.used.account.id,
         action: "session_revoke",
         outcome: "success",
@@ -623,7 +625,7 @@ export function createAccountAuth(options: {
     const hex = id.toString("hex");
     const sessionId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     const secret = Buffer.from(random(32)).toString("base64url");
-    const session = await repository.issueSession({
+    const session = await accounts.issueSession({
       sessionId,
       secretDigest: digest(secret),
       accountId: account.id,
@@ -634,7 +636,7 @@ export function createAccountAuth(options: {
       absoluteExpiresAt: null
     });
     if (!session) {
-      await repository.appendEvent({
+      await accounts.appendEvent({
         accountId: account.id,
         action: "sign_in",
         outcome: "failure",
@@ -642,7 +644,7 @@ export function createAccountAuth(options: {
       });
       return { principal: null };
     }
-    await repository.appendEvent({
+    await accounts.appendEvent({
       accountId: account.id,
       action: "sign_in",
       outcome: "success",

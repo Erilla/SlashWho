@@ -57,9 +57,18 @@ export function createAccountCredentials(
   const key = Buffer.from(
     hkdfSync("sha256", masterKey, "", "account-provider-credentials-v1", 32)
   );
+  /** `scope` charges each method's query to the request's `db*` totals. */
+  const measured = (scope: MeasurementScope | undefined) =>
+    scope
+      ? measuredRepositories({ accountCredentials: repository }, scope)
+          .accountCredentials
+      : repository;
   return {
-    async summary(accountId: string): Promise<ProviderPresence[]> {
-      const rows = await repository.list(accountId);
+    async summary(
+      accountId: string,
+      scope?: MeasurementScope
+    ): Promise<ProviderPresence[]> {
+      const rows = await measured(scope).list(accountId);
       return providers.map((provider) => {
         const row = rows.find((item) => item.provider === provider);
         return {
@@ -75,7 +84,8 @@ export function createAccountCredentials(
       accountId: string,
       provider: AccountCredentialProvider,
       values: ProviderCredentials,
-      expectedVersion = 0
+      expectedVersion = 0,
+      scope?: MeasurementScope
     ): Promise<"saved" | "conflict"> {
       if (
         !validValues(provider, values) ||
@@ -83,7 +93,7 @@ export function createAccountCredentials(
         expectedVersion < 0
       )
         throw new Error("invalid_account_credentials");
-      return repository.replace({
+      return measured(scope).replace({
         accountId,
         provider,
         encryptedPayload: encryptCredential(JSON.stringify(values), key),
@@ -94,26 +104,22 @@ export function createAccountCredentials(
     async remove(
       accountId: string,
       provider: AccountCredentialProvider,
-      expectedVersion?: number
+      expectedVersion?: number,
+      scope?: MeasurementScope
     ): Promise<boolean> {
-      return repository.remove(
+      return measured(scope).remove(
         accountId,
         provider,
         new Date(),
         expectedVersion
       );
     },
-    /** `scope` charges the lookup to the request's `db*` totals. */
     async resolve(
       accountId: string,
       provider: AccountCredentialProvider,
       scope?: MeasurementScope
     ): Promise<{ values: ProviderCredentials; version: number } | null> {
-      const credentials = scope
-        ? measuredRepositories({ accountCredentials: repository }, scope)
-            .accountCredentials
-        : repository;
-      const row = await credentials.get(accountId, provider);
+      const row = await measured(scope).get(accountId, provider);
       if (!row?.encryptedPayload) return null;
       return {
         values: JSON.parse(

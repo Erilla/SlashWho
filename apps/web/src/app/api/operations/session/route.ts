@@ -2,9 +2,9 @@ import { getContainer } from "../../../../server/container";
 import { apiError, withHttpRequest } from "../../../../server/http";
 
 export async function POST(request: Request): Promise<Response> {
-  return withHttpRequest("operator_session_login", async () => {
+  return withHttpRequest("operator_session_login", async (scope) => {
     const { accountAuth } = await getContainer();
-    const result = await accountAuth.signIn(request);
+    const result = await accountAuth.signIn(request, scope);
     if (!result.principal) return apiError("unauthorized");
     return new Response(null, {
       status: 204,
