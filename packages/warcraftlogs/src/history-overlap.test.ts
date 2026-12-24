@@ -310,6 +310,20 @@ describe("history pages overlap the actor follow-up (#849)", () => {
       });
     });
 
+    it("and finishes when the cap's last request is the last page", async () => {
+      // Break caught: page 1 is decoded with the cap already spent on page 2's
+      // listing. Reading that as a capped scan would leave a finished history
+      // partial, and settle nothing.
+      const run = scan({
+        pages: 2,
+        answers: slowActors,
+        options: { requestCap: 2 }
+      });
+
+      expect(await nights(run)).toEqual(["night1", "night2"]);
+      expect(await run.result).not.toHaveProperty("limitation");
+    });
+
     it("on a page with no actors to wait for", async () => {
       const run = scan({ pages: 3, withoutMythic: [1, 2, 3] });
 
