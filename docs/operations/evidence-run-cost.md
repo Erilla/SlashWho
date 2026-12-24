@@ -459,6 +459,30 @@ round. A higher `throttled_pct` would mean four at once is too many. Scan depth
 moves `mean_points` more than parses do, so compare it only between similar
 samples.
 
+### History pages overlap
+
+Since #849 the next page's `RecentReports` is asked for while the current
+page's `ReportActors` loads, where a scan used to wait for one and then the
+other. Two requests are in flight at most, and pages are decoded in order.
+
+- **A finished scan reads the same pages.** The scan floor, the end of the
+  history, the five-page ceiling and the request cap are all known from a
+  page's listing, before the next is asked for. A page with no actors to load
+  asks for nothing early.
+- **At most one page a scan is asked for and thrown away**, about 10 points.
+  That happens only when the page before it cannot be read or decoded. The
+  request is cancelled if it has not answered, and why it failed, if it did, is
+  not reported as the run's. It still counts in `history_scan_requests` and against the cap, and the resume cursor
+  stays on the last page decoded. Five pages are well inside what
+  `EVIDENCE_POINTS_RESERVE` holds back, so the overlap reads no allowance of
+  its own.
+- **The gain is the shorter wait of each pair**, usually the actors', for every
+  page but the last. It is bounded by the ceiling: at most four waits a scan.
+
+`warcraftLogsHistoryScanMs` and `warcraftLogsHistoryActorsMs` in the
+`evidence_job` log line now add up requests that overlap, so use wall time. The
+query is under [History page wall time](#history-page-wall-time).
+
 ### The opening read
 
 A run's opening allowance and its `ResolveCharacter` travel in one document
@@ -1426,3 +1450,61 @@ WHERE cost.recorded_at >= now() - interval '28 days'
 GROUP BY run.reserved_with_visitor_key
 ORDER BY run.reserved_with_visitor_key;
 ```
+
+## History page wall time
+
+What the overlap of history pages (#849) is worth. The history phase opens when
+its first answer arrives and closes when the first tier-best, fight-parse or
+identity answer does, before and after alike. Only runs that read at least two
+pages and recovered nothing are compared, since recovery shares the phase.
+
+```sql
+-- Set the timestamp to when #849 was deployed.
+WITH runs AS (
+  SELECT run.completed_at >= timestamptz '2026-12-25 00:00+00' AS after_849,
+         cost.history_scan_requests AS pages,
+         cost.history_actor_requests AS actor_requests,
+         cost.points_spent,
+         extract(epoch FROM phase.completed_at - phase.started_at) AS history_s,
+         extract(epoch FROM run.completed_at - run.started_at) AS run_s,
+         coalesce(run.limitation_code = 'rate_limited', false) AS throttled
+  FROM character_evidence_runs run
+  JOIN character_evidence_run_costs cost ON cost.run_id = run.id
+  JOIN character_evidence_run_phases phase
+    ON phase.run_id = run.id
+   AND phase.phase_id = 'warcraft_logs_history'
+  WHERE run.completed_at >= now() - interval '14 days'
+    AND run.status IN ('complete', 'partial')
+    AND phase.completed_at IS NOT NULL
+    AND cost.history_scan_requests >= 2
+    AND cost.history_actor_requests > 0
+    AND cost.guild_attendance_requests = 0
+    AND cost.guild_report_requests = 0
+    AND cost.report_hydration_requests = 0
+    -- A retried run's phase spans every attempt.
+    AND NOT EXISTS (
+      SELECT 1 FROM character_evidence_run_costs other
+      WHERE other.run_id = run.id AND other.attempt <> cost.attempt
+    )
+)
+SELECT after_849,
+       pages,
+       count(*) AS runs,
+       round(avg(actor_requests)::numeric, 1) AS mean_actor_requests,
+       round((sum(history_s) / sum(pages))::numeric, 2) AS history_s_a_page,
+       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY history_s)::numeric, 1)
+         AS history_p50_s,
+       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY run_s)::numeric, 1)
+         AS run_p50_s,
+       round(percentile_cont(0.95) WITHIN GROUP (ORDER BY run_s)::numeric, 1)
+         AS run_p95_s,
+       round(avg(points_spent)::numeric, 1) AS mean_points,
+       round(100.0 * count(*) FILTER (WHERE throttled) / count(*), 1)
+         AS throttled_pct
+FROM runs
+GROUP BY after_849, pages
+ORDER BY pages, after_849;
+```
+
+Compare rows with the same `pages`. `mean_points` should not move and
+`throttled_pct` should not rise.

@@ -2279,8 +2279,8 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the fifteen queries the document describes", () => {
-        expect(queries).toHaveLength(15);
+      it("finds exactly the sixteen queries the document describes", () => {
+        expect(queries).toHaveLength(16);
       });
 
       it("tells a fallback to the service allowance from a visitor's own spend (#856)", async () => {
@@ -2474,6 +2474,82 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
             points_measured: "0",
             mean_points: null,
             throttled_pct: "100.0"
+          }
+        ]);
+      });
+
+      it("compares history page wall time before and after the overlap (#849)", async () => {
+        const hoursAgo = (hours: number) =>
+          new Date(Date.now() - hours * 60 * 60_000);
+        const seed = async (
+          key: typeof rootKey | typeof altKey,
+          completedAt: Date,
+          historySeconds: number,
+          reportHydration = 0
+        ) => {
+          const runId = await reserveRun(key, new Date());
+          await repositories.evidence.recordRunCost(
+            cost(runId, {
+              pointsSpent: 80,
+              requests: {
+                ...cost(runId).requests,
+                historyScan: 5,
+                historyActors: 4,
+                guildAttendance: 0,
+                guildReports: 0,
+                reportHydration
+              }
+            })
+          );
+          const startedAt = new Date(
+            completedAt.getTime() - historySeconds * 1_000
+          );
+          await pool.query(
+            `INSERT INTO character_evidence_run_phases
+               (run_id, phase_id, ordinal, state, started_at, completed_at)
+             VALUES ($1, 'warcraft_logs_history', 0, 'completed', $2, $3)`,
+            [runId, startedAt, completedAt]
+          );
+          await pool.query(
+            `UPDATE character_evidence_runs
+                SET status = 'complete', started_at = $2, completed_at = $3
+              WHERE id = $1`,
+            [runId, new Date(startedAt.getTime() - 10_000), completedAt]
+          );
+        };
+        await seed(rootKey, hoursAgo(48), 20);
+        await seed(altKey, hoursAgo(2), 15);
+        // Recovery shares the phase, so a run that did any is left out.
+        await seed(rootKey, hoursAgo(1), 900, 3);
+
+        // The document's deploy time is the reader's to set.
+        const query = (queries[15] as string).replace(
+          /timestamptz '[^']+'/,
+          "now() - interval '1 day'"
+        );
+        const row = {
+          pages: 5,
+          runs: "1",
+          mean_actor_requests: "4.0",
+          mean_points: "80.0",
+          throttled_pct: "0.0"
+        };
+        expect((await pool.query(query)).rows).toEqual([
+          {
+            ...row,
+            after_849: false,
+            history_s_a_page: "4.00",
+            history_p50_s: "20.0",
+            run_p50_s: "30.0",
+            run_p95_s: "30.0"
+          },
+          {
+            ...row,
+            after_849: true,
+            history_s_a_page: "3.00",
+            history_p50_s: "15.0",
+            run_p50_s: "25.0",
+            run_p95_s: "25.0"
           }
         ]);
       });
