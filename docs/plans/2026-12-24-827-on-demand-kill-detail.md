@@ -1,6 +1,6 @@
 # Load kill rosters, reports and wipes on demand (#827)
 
-Plan only. Nothing below is built yet. Base: `35b0cad2`.
+Approved on #1003. Base: `35b0cad2`.
 
 A dossier read keeps what the page shows before a panel is opened, plus what the
 character filter needs. Opening a boss's evidence panel fetches the rest for that
@@ -13,18 +13,18 @@ ryun also has rosters, so its saving should be larger; that is not measured.
 
 ## 1. What leaves the dossier read
 
-| Field                                  | Main read                               | Boss detail read |
-| -------------------------------------- | --------------------------------------- | ---------------- |
-| `firstKill` (kill boss)                | removed; it repeats the last first kill | -                |
-| `firstKills[]`                         | kept, now required                      | -                |
-| kill time, guild, rank, `reportUrl`    | kept                                    | -                |
-| kill `characters`, `parses`            | kept                                    | -                |
-| kill `reportUrls`                      | removed; it repeats `reports`           | -                |
-| kill `reports`                         | removed                                 | yes              |
-| kill `roster`                          | becomes `hasRoster: true` where one was | yes              |
-| `wipe` (wipe boss headline)            | kept                                    | -                |
-| `wipes`                                | becomes `latestWipes`                   | yes, folded      |
-| `evidenceVersion`, new, on the dossier | added                                   | echoed           |
+| Field                                   | Main read                               | Boss detail read |
+| --------------------------------------- | --------------------------------------- | ---------------- |
+| `firstKill` (kill boss)                 | removed; it repeats the last first kill | -                |
+| `firstKills[]`                          | kept, now required                      | -                |
+| kill time, guild, rank, `reportUrl`     | kept                                    | -                |
+| kill `characters`, `parses`             | kept                                    | -                |
+| kill `reportUrls`                       | removed; it repeats `reports`           | -                |
+| kill `reports`                          | removed                                 | yes              |
+| kill `roster`                           | becomes `hasRoster: true` where one was | yes              |
+| `wipe` (wipe boss headline)             | kept                                    | -                |
+| `wipes`                                 | becomes `latestWipes`                   | yes, folded      |
+| `publishedVersion`, new, on the dossier | added                                   | echoed           |
 
 This includes #826: both of its duplicates sit in the schema this changes, so
 doing it separately would change the same contract and fixtures twice. It is its
@@ -62,9 +62,10 @@ response" on its next full read until it is reloaded.
 
 ## 2. Naming a published version
 
-`evidenceVersion` is opaque to the client. The server builds it from a hash of the
-characters shown, in order, each with its aliases and the ID of the published run
-its evidence came from, plus a format constant. It also says whether the view was
+`publishedVersion` is opaque to the client. The server builds it from a hash of the
+characters shown, in order, each with its aliases and its `snapshotRunId`, plus a
+format constant. That is the run the kills, wipes and first kills are loaded from.
+It is not `run.id`: a tier search publishes a new snapshot and leaves `run` alone. It also says whether the view was
 the root-only one. It contains no readable name or run ID.
 
 `GET /api/dossiers/{region}/{realm}/{name}/raids/{raidId}/bosses/{bossId}?version=V`
@@ -74,7 +75,7 @@ the root-only one. It contains no readable name or run ID.
 2. Select each character's newest published run and compute the version.
 3. If it is not `V`, or `V` is missing or malformed, answer 409
    `dossier_version_stale` with no evidence in it.
-4. Otherwise load that boss's rows **by those run IDs**, and build the boss with the
+4. Otherwise load that boss's rows **by those `snapshotRunId`s**, and build the boss with the
    same `buildApplicantDossier` code as the main read.
 
 Kill, wipe and first-kill rows are committed with their run and are not changed
@@ -111,9 +112,12 @@ appear at once. Reports, wipes and rosters follow.
   detail is also stale, or the re-read fails, it stops and shows the failed state,
   so it cannot loop.
 
-Details are kept by boss for the current version, so closing and reopening a panel,
-or changing the filter, fetches nothing. A re-read that returns the same version
-keeps them. Requests in flight are cancelled when the version changes.
+Details are kept by boss for the dossier read they were loaded beside, so closing
+and reopening a panel, or changing the filter, fetches nothing. The next full read
+drops them, even at the same version, because the version does not cover rosters: a
+raider suppressed since must leave the page. Open panels fetch again at once. At the
+same version their reports and wipes stay on screen meanwhile; their rosters do not.
+Requests in flight for an older read are cancelled.
 
 The state is passed so that only the affected boss renders again (#831).
 
@@ -153,30 +157,32 @@ No migration is planned: every query filters by run ID, which is indexed.
 **One known difference.** It needs a kill boss whose killers are all hidden by the
 filter, and a kill from another report landing between two pulls of the same report
 on the same night. The collapsed card could then list slightly different characters
-if a second report of that night overlaps. The opened panel is exact.
+if a second report of that night overlaps. The boss's state and the night shown do
+not change, which a test pins. The opened panel is exact.
 
 ## 6. Tests
 
 - Version: changes with any shown character's publication, membership or order; not
-  with ranks or a failed run. A publication between selection and load does not mix.
+  with ranks or a failed run. A tier search that publishes between the two reads makes
+  the detail stale. A publication between selection and load does not mix.
 - Route: current, stale, missing and malformed version, unknown boss, rate limited,
   `no-store`, and logged fields.
 - PostgreSQL: the smaller load gives the same summary as the full one, and summary
   plus detail equals today's boss, including `0`, `unavailable` and `not_applicable`
   parses, a kill with no report, and private and suppressed rosters.
-- Page: loading, failure and retry, 429, stale then recovered, stale twice, and an
-  update with the panel and roster open.
+- Page: loading, failure and retry, 429, stale then recovered, stale twice, an
+  update with the panel and roster open, and a roster hidden between two reads of the
+  same version.
 - Before and after on a large invented dossier: body size, heap, and time for the
-  server and for client parsing and validation.
+  server and for client parsing and validation. Also the detail read's own time,
+  query count and size.
 
 Commits: #826's duplicates; the version; the smaller load; the detail read; the page;
 `/demo` and docs.
 
-## Decisions for the manager
+## Decided on #1003
 
-1. Include #826 here.
-2. Refuse any version that is not current, even though the replaced run's rows
-   still exist for 24 hours. This follows the issue.
-3. On an update, an open panel shows "loading" briefly rather than keeping the old
-   evidence on screen.
-4. Accept the known difference in section 5 in exchange for not loading every pull.
+1. #826 is included, as its own commit.
+2. Any version that is not current is refused.
+3. On an update, an open panel shows "loading" rather than old evidence.
+4. The known difference in section 5 is accepted.
