@@ -1,5 +1,10 @@
+import { isNonRaidZone } from "./dungeon-catalogue";
 import catalogue from "./raid-catalogue.generated.json";
 import currentContentWindowSnapshot from "./raid-current-content-windows.generated.json";
+import {
+  boundedMemo,
+  normalizedZoneName as normalizedName
+} from "./zone-names";
 
 export type RaidCatalogueEncounter = Readonly<{
   raidId: string;
@@ -397,25 +402,6 @@ const warcraftLogsBossAliases = new Map<string, readonly string[]>([
   ["2644", ["One-Armed Bandit"]]
 ]);
 
-// Upstream names are unbounded input. Retain a fixed number of pure results,
-// evicting the oldest rather than growing the process with every spelling.
-function boundedMemo<T>(compute: (key: string) => T): (key: string) => T {
-  const cache = new Map<string, T>();
-  return (key) => {
-    if (cache.has(key)) return cache.get(key)!;
-    const value = compute(key);
-    if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
-    cache.set(key, value);
-    return value;
-  };
-}
-
-const normalizedName = boundedMemo((value: string): string =>
-  value
-    .normalize("NFKD")
-    .replace(/[^\p{L}\p{N}]+/gu, "")
-    .toLocaleLowerCase("en-US")
-);
 const combinedMidnightZone = normalizedName("VS / DR / MQD");
 
 /**
@@ -473,26 +459,6 @@ const encounters = new Map<string, RaidCatalogueEncounter>(
       )
   )
 );
-
-/**
- * The comparison key for an instance name, shared with the dungeon catalogue
- * so the two are keyed alike and a name cannot be a raid under one spelling
- * and a dungeon under another.
- */
-export function normalizedZoneName(value: string): string {
-  return normalizedName(value);
-}
-
-/**
- * Whether the raid catalogue claims this name at all.
- *
- * Deliberately not `lookupRaidByName(...) !== null`: an ambiguous name is
- * stored as `null` and still belongs to a raid, so it must not be available
- * for anything else to claim.
- */
-export function isCataloguedRaidName(raidName: string): boolean {
-  return raidsByName.has(normalizedName(raidName));
-}
 
 // An ambiguous key is stored as `null`, so a colliding alias matches nothing
 // rather than whichever encounter happened to be indexed last.
@@ -909,6 +875,15 @@ export function currentContentEligibilityByRaidId(
         (window.endsAt === null || at < Date.parse(window.endsAt));
 }
 
+/**
+ * The Raider.IO raid and boss slugs a Warcraft Logs kill is ranked under.
+ *
+ * Placed exactly as the dossier places the kill, so the rank is asked about
+ * the boss, and the raid, the kill is shown under. Warcraft Logs files kills
+ * under zones no raid is named for (`Isle of Quel'Danas`, `Ny'alotha`,
+ * `Zuldazar`) and under a sibling raid's name, so the slug is the placed
+ * raid's, never the label's (#848).
+ */
 export function lookupRaiderIoBoss(
   raidName: string,
   bossName: string
@@ -919,31 +894,37 @@ export function lookupRaiderIoBoss(
 const raiderIoBossByNames = boundedMemo(
   (key: string): Readonly<{ raidSlug: string; bossSlug: string }> | null => {
     const [raidName, bossName] = JSON.parse(key) as [string, string];
+    // The dossier never shows a dungeon-zone kill, whatever its boss is called.
+    if (isNonRaidZone(raidName, bossName)) return null;
+    const encounter = lookupRaidEncounterForEvidence({
+      raidName,
+      bossName,
+      journalBossId: null
+    });
+    // A zone naming no raid needs a placed boss. Inside a named raid, a boss
+    // the catalogue cannot place falls back to that raid and the name as given.
+    const raidSlug = encounter
+      ? raiderIoRaidSlugs.get(encounter.raidId)
+      : lookupRaidByName(raidName)?.raiderIoRaidSlug;
+    if (!raidSlug) return null;
     // WCL stores the opening Midnight raids as a combined zone. Resolve only
-    // bosses belonging to that tier; do not reinterpret arbitrary zone labels.
-    if (normalizedName(raidName) === combinedMidnightZone) {
-      const encounter = lookupUniqueRaidBossByName(bossName);
-      if (!encounter || raiderIoRaidSlugs.get(encounter.raidId) !== "tier-mn-1")
-        return null;
-      return lookupRaiderIoBoss(encounter.raidName, encounter.bossName);
-    }
-    const raid = lookupRaidByName(raidName);
-    if (!raid?.raiderIoRaidSlug) return null;
-    // Resolved as the dossier resolves the kill, so the rank is asked about the
-    // boss the kill is shown under. Raider.IO slugs the Journal name, not Warcraft
-    // Logs' spelling of it; only a boss the catalogue cannot place falls back to
-    // the name as given.
-    const encounter =
-      lookupRaidBossByName(raidName, bossName) ??
-      lookupRaidBossByLegacyName(raid.raidId, bossName);
-    const bossSlug =
-      encounter?.raiderIoBossSlug ??
-      raiderIoBossSlug(encounter?.bossName ?? bossName);
-    return bossSlug
-      ? Object.freeze({ raidSlug: raid.raiderIoRaidSlug, bossSlug })
-      : null;
+    // bosses belonging to that tier, never one borrowed from another raid.
+    if (
+      normalizedName(raidName) === combinedMidnightZone &&
+      raidSlug !== "tier-mn-1"
+    )
+      return null;
+    const bossSlug = encounter
+      ? encounterRaiderIoBossSlug(encounter)
+      : raiderIoBossSlug(bossName);
+    return bossSlug ? Object.freeze({ raidSlug, bossSlug }) : null;
   }
 );
+
+// Raider.IO slugs the Journal name, not Warcraft Logs' spelling of it.
+function encounterRaiderIoBossSlug(encounter: RaidCatalogueEncounter): string {
+  return encounter.raiderIoBossSlug ?? raiderIoBossSlug(encounter.bossName);
+}
 
 // Built once, using the same stable boss-order and ambiguity rule as the
 // forward lookup. A shared slug is not necessarily a shared encounter.
@@ -952,8 +933,7 @@ const encountersByRaiderIoSlugs = (() => {
   for (const encounter of encounters.values()) {
     const raidSlug = raiderIoRaidSlugs.get(encounter.raidId);
     if (!raidSlug) continue;
-    const bossSlug =
-      encounter.raiderIoBossSlug ?? raiderIoBossSlug(encounter.bossName);
+    const bossSlug = encounterRaiderIoBossSlug(encounter);
     const key = JSON.stringify([raidSlug, bossSlug]);
     const bucket = buckets.get(key) ?? [];
     bucket.push(encounter);

@@ -1,8 +1,11 @@
 import { expect, it } from "vitest";
 
 import stored from "../../../tests/fixtures/warcraftlogs/stored-zone-bosses.json";
+import { isNonRaidZone } from "./dungeon-catalogue";
 import {
+  lookupRaidByName,
   lookupRaidEncounterForEvidence,
+  lookupRaiderIoBoss,
   lookupRaidForEvidence,
   raidTierConclusionForEvidence
 } from "./raid-catalogue";
@@ -24,6 +27,23 @@ it.each(
     )
   ).toEqual(bosses);
 });
+
+it.each(
+  Object.entries(stored as Record<string, Record<string, string | null>>)
+)(
+  "asks Raider.IO about every boss stored under %s in the raid it is placed in",
+  (raidName, bosses) => {
+    for (const [bossName, placedIn] of Object.entries(bosses)) {
+      const expected =
+        placedIn === null || isNonRaidZone(raidName, bossName)
+          ? undefined
+          : (lookupRaidByName(placedIn)!.raiderIoRaidSlug ?? undefined);
+      expect(lookupRaiderIoBoss(raidName, bossName)?.raidSlug, bossName).toBe(
+        expected
+      );
+    }
+  }
+);
 
 it.each(["The Eternal Palace", "Ny'alotha", "Mythic+ Dungeons"])(
   "places Za'qul in The Eternal Palace when filed under %s (#847)",
