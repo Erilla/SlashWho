@@ -757,7 +757,9 @@ function KillEvidenceRows({
                     />
                   </dd>
                 </div>
-                {evidence.hasRoster ? (
+                {/* Hidden since the dossier was read: there is none to show. */}
+                {evidence.hasRoster &&
+                (evidence.detail?.roster || read.state !== "ready") ? (
                   <div className="dossier-evidence-wide">
                     <dt>Roster</dt>
                     <dd>

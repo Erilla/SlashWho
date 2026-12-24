@@ -4030,6 +4030,28 @@ describe("DossierPageClient evidence read on demand (#827)", () => {
     ]);
   });
 
+  it("offers no roster that was hidden after the dossier was read", async () => {
+    // Break caught: the version does not cover rosters, so this panel would
+    // otherwise say the roster is loading for ever.
+    const answer = evidence("g.one", "Dorian");
+    show([
+      () =>
+        Response.json({
+          ...answer,
+          kills: answer.kills.map(({ killedAt, reportUrl, reports }) => ({
+            killedAt,
+            reportUrl,
+            reports
+          }))
+        })
+    ]);
+    fireEvent.click(screen.getByText("View kill evidence"));
+    expect(screen.getByText("View roster")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByText("View roster")).not.toBeInTheDocument()
+    );
+  });
+
   it("stops asking when the dossier it read again is refused too", async () => {
     const page = show([stale, stale]);
     fireEvent.click(screen.getByText("View kill evidence"));
