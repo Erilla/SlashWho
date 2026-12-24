@@ -141,6 +141,89 @@ it("resolves the recorded combined WCL Midnight zone before ranking enrichment",
   ).toBeNull();
 });
 
+// Break caught: no raid is named for these Warcraft Logs zones, so the lookup
+// gave up on the zone before looking at the boss, and 626 guild kills the
+// dossier shows were never asked about (#848).
+it.each([
+  ["Isle of Quel'Danas", "Midnight Falls", "tier-mn-1", "midnight-falls"],
+  [
+    "Isle of Quel'Danas",
+    "Belo'ren, Child of Al'ar",
+    "tier-mn-1",
+    "beloren-child-of-alar"
+  ],
+  [
+    "Ny'alotha",
+    "N'Zoth the Corruptor",
+    "nyalotha-the-waking-city",
+    "nzoth-the-corruptor"
+  ],
+  [
+    "Ny'alotha",
+    "Wrathion",
+    "nyalotha-the-waking-city",
+    "wrathion-the-black-emperor"
+  ],
+  ["Ny'alotha", "Queen Azshara", "the-eternal-palace", "queen-azshara"],
+  ["Ny'alotha", "Za'qul", "the-eternal-palace", "zaqul"],
+  [
+    "Ny'alotha",
+    "Mekkatorque",
+    "battle-of-dazaralor",
+    "high-tinker-mekkatorque"
+  ],
+  [
+    "Zuldazar",
+    "Lady Jaina Proudmoore",
+    "battle-of-dazaralor",
+    "lady-jaina-proudmoore"
+  ]
+])(
+  "asks Raider.IO about a kill in the unnamed zone %s / %s by its placed raid",
+  (raid, boss, raidSlug, bossSlug) => {
+    expect(lookupRaidByName(raid)).toBeNull();
+    expect(lookupRaiderIoBoss(raid, boss)).toEqual({ raidSlug, bossSlug });
+  }
+);
+
+it.each([
+  // Two Grongs, and nothing to say which.
+  ["Ny'alotha", "Grong"],
+  ["Zuldazar", "Grong"],
+  // Artificer Xy'mox is in Castle Nathria and in Sepulcher.
+  ["Emerald Dreamway", "Artificer Xy'mox"],
+  ["Isle of Quel'Danas", "Unknown"],
+  ["Ny'alotha", ""],
+  // The combined Midnight zone never borrows another raid's boss.
+  ["VS / DR / MQD", "Sszorak"],
+  // A dungeon zone is never raid evidence, whatever the boss is called.
+  ["Mythic+ Season 1", "Midnight Falls"],
+  ["Mythic Dungeons", "Midnight Falls"]
+])("asks Raider.IO nothing about %s / %s", (raid, boss) => {
+  expect(lookupRaiderIoBoss(raid, boss)).toBeNull();
+});
+
+it.each([
+  [
+    "The Venomous Abyss",
+    "Nymrissa Wavecaller",
+    "the-tidebound-grotto",
+    "nymrissa-wavecaller"
+  ],
+  [
+    "The Tidebound Grotto",
+    "Entombed Sentinels",
+    "the-venomous-abyss",
+    "entombed-sentinels"
+  ],
+  ["Sporefall", "Midnight Falls", "tier-mn-1", "midnight-falls"]
+])(
+  "asks Raider.IO about a %s-labelled %s kill under its own raid",
+  (raid, boss, raidSlug, bossSlug) => {
+    expect(lookupRaiderIoBoss(raid, boss)).toEqual({ raidSlug, bossSlug });
+  }
+);
+
 it.each([
   [
     "Manaforge Omega",

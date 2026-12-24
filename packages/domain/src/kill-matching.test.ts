@@ -45,6 +45,25 @@ describe("matchesRaiderIoKill", () => {
     ).toBe(false);
   });
 
+  it("matches a kill filed under a zone no raid is named for (#848)", () => {
+    const stored = {
+      raidName: "Isle of Quel'Danas",
+      killedAt: "2026-07-20T17:26:10.000Z"
+    };
+    expect(
+      matchesRaiderIoKill(midnightFalls, {
+        ...stored,
+        bossName: "Midnight Falls"
+      })
+    ).toBe(true);
+    expect(
+      matchesRaiderIoKill(midnightFalls, {
+        ...stored,
+        bossName: "Belo'ren, Child of Al'ar"
+      })
+    ).toBe(false);
+  });
+
   it("never matches a kill it cannot name", () => {
     expect(
       matchesRaiderIoKill(midnightFalls, {

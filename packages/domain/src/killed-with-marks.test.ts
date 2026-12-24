@@ -83,6 +83,13 @@ describe("collectKilledWithMarks", () => {
     );
   });
 
+  it("matches a kill filed under a zone no raid is named for (#848)", () => {
+    // Unmatched, the guild night the kill is already on was marked again.
+    expect(
+      loggedNights([warcraftLogs({ raidName: "Isle of Quel'Danas" })])
+    ).toEqual([[{ character: eundariel, guild: method }]]);
+  });
+
   it("matches a fight logged under a former name, attributed to the character", () => {
     // Warcraft Logs evidence for an alias is attributed to the dossier
     // character and only annotated with the logged name (#721).

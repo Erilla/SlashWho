@@ -1,5 +1,5 @@
 import dungeonCatalogue from "./dungeon-catalogue.generated.json";
-import { isCataloguedRaidName, normalizedZoneName } from "./raid-catalogue";
+import { isCataloguedRaidName, normalizedZoneName } from "./zone-names";
 
 /**
  * Whether a Warcraft Logs zone is a Journal dungeon.
