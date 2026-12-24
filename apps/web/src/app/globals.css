@@ -1819,11 +1819,11 @@ td > .collection-progress {
 
    Correcting an estimate moves whatever is below it, which only scroll
    anchoring hides, so a browser without anchoring draws every raid at once.
-   So does WebKit, the only engine to know Apple's system fonts: its anchoring
-   let a raid opened by its address slip 71px. So does print. Only the block
-   size is estimated: an inline one would widen the column on a phone. */
+   So does WebKit, the only engine to know `-webkit-hyphens`: its anchoring let
+   a raid opened by its address slip 71px. So does print. Only the block size is
+   estimated: an inline one would widen the column on a phone. */
 @supports (content-visibility: auto) and (overflow-anchor: auto) and
-  (not (font: -apple-system-body)) {
+  (not (-webkit-hyphens: none)) {
   @media screen {
     .dossier-raid:not(.dossier-raid-no-logs, [data-drawn]) {
       --raid-heading-height: 9.6rem;
