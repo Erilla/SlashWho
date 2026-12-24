@@ -26,7 +26,7 @@ function formatTime(value: string): string {
  * A time something may next happen, rounded up to the minute so it is never
  * said too early, and with its date only when that is not today.
  */
-function formatNextTime(at: number, now: number): string {
+export function formatNextTime(at: number, now: number): string {
   const next = new Date(Math.ceil(at / 60_000) * 60_000);
   return next.toDateString() === new Date(now).toDateString()
     ? next.toLocaleTimeString(undefined, { timeStyle: "short" })

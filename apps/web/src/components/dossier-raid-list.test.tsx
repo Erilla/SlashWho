@@ -10,12 +10,15 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ApplicantDossier, CharacterKey } from "@slashwho/contracts";
+import type { CharacterKey } from "@slashwho/contracts";
 import type { ReactElement } from "react";
 
-import { compactDossierWipes } from "@slashwho/domain";
+import { compactDossierWipes, type ApplicantDossier } from "@slashwho/domain";
 import { DossierCharacterProvider } from "./dossier-character-name";
-import { DossierRaidList } from "./dossier-raid-list";
+import {
+  AssembledRaidList,
+  type AssembledRaid
+} from "../test-support/assembled-raid-list";
 
 const ryii: CharacterKey = {
   region: "eu",
@@ -77,7 +80,7 @@ it("shows the grouped rank and keeps distinct reports in a click-only menu", asy
     "https://www.warcraftlogs.com/reports/two#fight=2"
   ];
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={[
         {
           raidId: "1320",
@@ -172,9 +175,9 @@ it("opens duplicate kill reports on hover with guild and uploader labels", () =>
         }
       ]
     }
-  ] as unknown as ApplicantDossier["raids"];
+  ] as unknown as AssembledRaid[];
 
-  renderWithDossierCharacters(<DossierRaidList raids={raids} />);
+  renderWithDossierCharacters(<AssembledRaidList raids={raids} />);
   fireEvent.click(screen.getByText("View kill evidence"));
 
   const trigger = screen.getByRole("button", {
@@ -258,9 +261,9 @@ it("opens duplicate wipe reports on hover with guild and uploader labels", () =>
         }
       ]
     }
-  ] as unknown as ApplicantDossier["raids"];
+  ] as unknown as AssembledRaid[];
 
-  renderWithDossierCharacters(<DossierRaidList raids={raids} />);
+  renderWithDossierCharacters(<AssembledRaidList raids={raids} />);
   fireEvent.click(screen.getByText("View wipe evidence"));
 
   const trigger = screen.getByRole("button", {
@@ -290,7 +293,7 @@ it("opens duplicate wipe reports on hover with guild and uploader labels", () =>
 
 it("renders guild attribution as a concise value with an accessible label", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -319,7 +322,7 @@ it("renders guild attribution as a concise value with an accessible label", asyn
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -342,7 +345,7 @@ it("renders guild attribution as a concise value with an accessible label", asyn
 
 it("colours kill report controls green and wipe report controls grey", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -381,7 +384,7 @@ it("colours kill report controls green and wipe report controls grey", async () 
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -408,7 +411,7 @@ it("renders raid artwork as a decorative banner behind the real heading", () => 
   // Break caught: raid artwork could be announced as a duplicate identifier
   // or regress to a thumbnail that does not frame the section heading.
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -423,7 +426,7 @@ it("renders raid artwork as a decorative banner behind the real heading", () => 
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -478,14 +481,14 @@ it("offers every tier a search, and none where the dossier is read-only", async 
         ]
       }
     }
-  ] as ApplicantDossier["raids"];
+  ] as AssembledRaid[];
   const onSearchTier = vi.fn().mockResolvedValue({
     state: "queued",
     searchableAgainAt: null,
     characters: []
   });
   const view = renderWithDossierCharacters(
-    <DossierRaidList onSearchTier={onSearchTier} raids={raids} />
+    <AssembledRaidList onSearchTier={onSearchTier} raids={raids} />
   );
 
   await userEvent.click(
@@ -501,7 +504,7 @@ it("offers every tier a search, and none where the dossier is read-only", async 
   ).toHaveTextContent("Searching…");
 
   view.unmount();
-  renderWithDossierCharacters(<DossierRaidList raids={raids} />);
+  renderWithDossierCharacters(<AssembledRaidList raids={raids} />);
   expect(
     screen.queryByRole("button", { name: /search guild logs/i })
   ).toBeNull();
@@ -511,7 +514,7 @@ it("keeps the raid heading visible when its banner artwork fails to load", () =>
   // Break caught: a failed Blizzard image request could leave a broken-image
   // marker over the raid name instead of the text-first fallback.
   const view = renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -521,7 +524,7 @@ it("keeps the raid heading visible when its banner artwork fails to load", () =>
             cuttingEdge: null,
             bosses: [{ ...boss, imageUrl: null }]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -539,7 +542,7 @@ it("keeps the raid heading visible when its banner artwork fails to load", () =>
 
   view.rerender(
     <DossierCharacterProvider characters={knownCharacters}>
-      <DossierRaidList
+      <AssembledRaidList
         raids={
           [
             {
@@ -549,7 +552,7 @@ it("keeps the raid heading visible when its banner artwork fails to load", () =>
               cuttingEdge: null,
               bosses: [{ ...boss, imageUrl: null }]
             }
-          ] satisfies ApplicantDossier["raids"]
+          ] satisfies AssembledRaid[]
         }
       />
     </DossierCharacterProvider>
@@ -563,7 +566,7 @@ it("renders boss artwork at the enlarged intrinsic size", () => {
   // Break caught: artwork without intrinsic dimensions reserves no space, so
   // the boss name and evidence state shift as each image arrives.
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -575,7 +578,7 @@ it("renders boss artwork at the enlarged intrinsic size", () => {
               { ...boss, imageUrl: "https://render.example/bosses/ansurek.jpg" }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -589,7 +592,7 @@ it("falls back to the placeholder when boss artwork fails to load", () => {
   // Break caught: a Blizzard render that 404s left a broken-image marker
   // beside the boss name, and hiding it collapsed the heading alignment.
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -601,7 +604,7 @@ it("falls back to the placeholder when boss artwork fails to load", () => {
               { ...boss, imageUrl: "https://render.example/bosses/missing.jpg" }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -622,7 +625,7 @@ it("shows the placeholder when a boss has no catalogued artwork", () => {
   // Break caught: bosses missing upstream artwork must keep the same framed
   // slot so the evidence rows stay aligned down the raid.
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -632,7 +635,7 @@ it("shows the placeholder when a boss has no catalogued artwork", () => {
             cuttingEdge: null,
             bosses: [{ ...boss, imageUrl: null }]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -644,7 +647,7 @@ it("shows the placeholder when a boss has no catalogued artwork", () => {
 
 it("keeps a text-first raid heading when official artwork is unavailable", () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -654,7 +657,7 @@ it("keeps a text-first raid heading when official artwork is unavailable", () =>
             cuttingEdge: null,
             bosses: [{ ...boss, imageUrl: null }]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -684,7 +687,7 @@ it("orders equal-timestamp kill evidence by report URL", async () => {
   };
 
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -694,7 +697,7 @@ it("orders equal-timestamp kill evidence by report URL", async () => {
             cuttingEdge: null,
             bosses: [{ ...boss, firstKill: tieB, firstKills: [tieB, tieA] }]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -725,7 +728,7 @@ it("uses the earliest sorted kill for the boss summary", () => {
   };
 
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -737,7 +740,7 @@ it("uses the earliest sorted kill for the boss summary", () => {
               { ...boss, firstKill: latest, firstKills: [latest, earliest] }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -754,7 +757,7 @@ it("uses the earliest sorted kill for the boss summary", () => {
 
 it("keeps the chronological first-kill summary coherent while listing events oldest first", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -859,7 +862,7 @@ it("keeps the chronological first-kill summary coherent while listing events old
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -936,7 +939,7 @@ it("keeps the chronological first-kill summary coherent while listing events old
 
 it("lists kill reports before inline wipe reports ordered newest to oldest", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -964,7 +967,7 @@ it("lists kill reports before inline wipe reports ordered newest to oldest", asy
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -990,7 +993,7 @@ it("lists kill reports before inline wipe reports ordered newest to oldest", asy
 
 it("groups multiple wipes after each corresponding kill report", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1050,7 +1053,7 @@ it("groups multiple wipes after each corresponding kill report", async () => {
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -1109,7 +1112,7 @@ it("groups multiple wipes after each corresponding kill report", async () => {
 
 it("renders kill, wipe, no-log, and incomplete states with accessible labels", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={[
         {
           raidId: "mixed",
@@ -1197,7 +1200,7 @@ it("renders kill, wipe, no-log, and incomplete states with accessible labels", a
 
 it("orders wipe-only evidence newest first with a stable tie-break", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1241,7 +1244,7 @@ it("orders wipe-only evidence newest first with a stable tie-break", async () =>
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -1273,7 +1276,7 @@ it("orders wipe-only evidence newest first with a stable tie-break", async () =>
 
 it("merges wipe rows on the same date and deduplicates reports", async () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1317,7 +1320,7 @@ it("merges wipe rows on the same date and deduplicates reports", async () => {
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -1345,7 +1348,7 @@ it("merges wipe rows on the same date and deduplicates reports", async () => {
 
 it("greys out an entire no-log tier as a single explanatory row", () => {
   render(
-    <DossierRaidList
+    <AssembledRaidList
       raids={[
         {
           raidId: "empty-tier",
@@ -1394,7 +1397,7 @@ it("shows first-kill and best parse summaries before evidence details are opened
   // Break caught: meaningful parse evidence could be buried behind the
   // disclosure, preventing a reviewer from comparing a boss at a glance.
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1438,7 +1441,7 @@ it("shows first-kill and best parse summaries before evidence details are opened
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -1492,7 +1495,7 @@ it("shows first-kill and best parse summaries before evidence details are opened
 
 it("lists bosses within a raid last-to-first, with the raid order untouched", () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1506,7 +1509,7 @@ it("lists bosses within a raid last-to-first, with the raid order untouched", ()
               { ...boss, bossId: "3", bossName: "Queen Ansurek" }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -1523,11 +1526,11 @@ it("lists bosses within a raid last-to-first, with the raid order untouched", ()
 });
 
 function evidenceSeenFor(
-  raids: ApplicantDossier["raids"],
+  raids: AssembledRaid[],
   summary: string,
   region: string
 ): string {
-  renderWithDossierCharacters(<DossierRaidList raids={raids} />);
+  renderWithDossierCharacters(<AssembledRaidList raids={raids} />);
   fireEvent.click(screen.getByText(summary));
   // React's generated ids differ between renders; nothing else may.
   const html = screen
@@ -1537,8 +1540,10 @@ function evidenceSeenFor(
   return html;
 }
 
-function compacted(raids: ApplicantDossier["raids"]) {
-  return compactDossierWipes({ raids } as ApplicantDossier).raids;
+function compacted(raids: AssembledRaid[]) {
+  return compactDossierWipes({
+    raids
+  } as unknown as ApplicantDossier).raids as unknown as AssembledRaid[];
 }
 
 const pulls = (
@@ -1582,7 +1587,7 @@ it("shows the same wipe evidence from compacted pulls as from every pull", () =>
         }
       ]
     }
-  ] satisfies ApplicantDossier["raids"];
+  ] satisfies AssembledRaid[];
 
   expect(
     evidenceSeenFor(compacted(raids), "View wipe evidence", "Wipe evidence")
@@ -1617,7 +1622,7 @@ it("files compacted pulls under the same kills as every pull", () => {
         }
       ]
     }
-  ] satisfies ApplicantDossier["raids"];
+  ] satisfies AssembledRaid[];
 
   expect(
     evidenceSeenFor(compacted(raids), "View kill evidence", "Kill evidence")
@@ -1626,7 +1631,7 @@ it("files compacted pulls under the same kills as every pull", () => {
 
 it("builds a boss's evidence only once its panel is opened", () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={[
         {
           raidId: "1320",
@@ -1683,7 +1688,7 @@ it("shows only the visible characters' evidence and says the view is filtered", 
     ]
   };
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       filter={{
         isCharacterVisible: (key) => key.name !== "ryalts",
         isParseVisible: (name) => name !== "Ryalts",
@@ -1752,7 +1757,7 @@ it("shows a kill with no public logs as such, and builds its roster only once as
     ]
   };
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={[
         {
           raidId: "1308",
@@ -1811,7 +1816,7 @@ it("shows a kill with no public logs as such, and builds its roster only once as
 
 it("offers no roster disclosure for a kill Raider.IO never matched", () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={[
         {
           raidId: "1320",
@@ -1829,7 +1834,7 @@ it("offers no roster disclosure for a kill Raider.IO never matched", () => {
 
 it("says the roster is unavailable inside the disclosure", () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={[
         {
           raidId: "1308",
@@ -1864,7 +1869,7 @@ it("opens a raid section's character links on that boss's Mythic view", async ()
     "https://www.warcraftlogs.com/character/eu/silvermoon/ryii?zone=46&boss=3176&difficulty=5";
   const rancour = { name: "Rancour", region: "eu", realm: "draenor" } as const;
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1882,7 +1887,7 @@ it("opens a raid section's character links on that boss's Mythic view", async ()
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -1926,7 +1931,7 @@ it("scopes a wipe-only boss's character links too", async () => {
   const scoped =
     "https://www.warcraftlogs.com/character/eu/silvermoon/ryii?zone=46&boss=3176&difficulty=5";
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1956,7 +1961,7 @@ it("scopes a wipe-only boss's character links too", async () => {
               }
             ]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );
@@ -1980,7 +1985,7 @@ it("scopes a wipe-only boss's character links too", async () => {
 // guessed or half-filled filter.
 it("keeps bare character links in a raid the snapshot cannot place", () => {
   renderWithDossierCharacters(
-    <DossierRaidList
+    <AssembledRaidList
       raids={
         [
           {
@@ -1990,7 +1995,7 @@ it("keeps bare character links in a raid the snapshot cannot place", () => {
             cuttingEdge: null,
             bosses: [boss]
           }
-        ] satisfies ApplicantDossier["raids"]
+        ] satisfies AssembledRaid[]
       }
     />
   );

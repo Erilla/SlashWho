@@ -1,19 +1,29 @@
 import type {
   ApplicantDossier,
-  DossierTierSearchResponse
+  DossierBossEvidence,
+  DossierTierSearchResponse,
+  DossierWipe
 } from "@slashwho/contracts";
 import {
   memo,
+  useCallback,
   useEffect,
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode
 } from "react";
 import { createPortal } from "react-dom";
 
+import type {
+  BossEvidenceState,
+  BossEvidenceStore
+} from "../lib/boss-evidence-store";
 import {
   filterBoss,
+  filterKills,
+  filterWipes,
   visibleEvidenceKey,
   type EvidenceFilter,
   type VisibleBoss
@@ -30,7 +40,10 @@ import { BossArtwork } from "./boss-artwork";
 import { DossierCharacterNames } from "./dossier-character-name";
 import { DossierKillRoster } from "./dossier-kill-roster";
 import { DossierParseList } from "./dossier-parse-list";
-import { DossierTierSearchControl } from "./dossier-tier-search-control";
+import {
+  DossierTierSearchControl,
+  formatNextTime
+} from "./dossier-tier-search-control";
 import { UpstreamIcon, UpstreamIconLink } from "./upstream-icon-link";
 import { GuildProfileLinks } from "./profile-links";
 import { dossierRaidTargetId } from "./dossier-section-navigation";
@@ -38,9 +51,10 @@ import { dossierRaidTargetId } from "./dossier-section-navigation";
 type Raid = ApplicantDossier["raids"][number];
 type Boss = Raid["bosses"][number];
 type KillBoss = Extract<Boss, { state: "kill" }>;
-type WipeEvidence = Extract<Boss, { state: "wipe" }>["wipe"];
-type WipeCharacter = WipeEvidence["characters"][number];
-type DossierReport = NonNullable<KillBoss["firstKill"]["reports"]>[number];
+type Kill = KillBoss["firstKills"][number];
+type KillDetail = DossierBossEvidence["kills"][number];
+type WipeCharacter = DossierWipe["characters"][number];
+type DossierReport = KillDetail["reports"][number];
 type WipeGroup = Readonly<{
   attemptedAt: string;
   reportUrls: readonly string[];
@@ -50,6 +64,8 @@ type WipeGroup = Readonly<{
 
 type DossierRaidListProps = Readonly<{
   raids: ApplicantDossier["raids"];
+  /** Reads each evidence panel's contents when it opens (#827). */
+  evidence: BossEvidenceStore;
   limitations?: ApplicantDossier["limitations"];
   loading?: boolean;
   /**
@@ -69,27 +85,55 @@ type DossierRaidListProps = Readonly<{
   onShowAllCharacters?: () => void;
 }>;
 
-function ReportLinks({ evidence }: { evidence: KillBoss["firstKill"] }) {
-  const urls =
-    evidence.reportUrls ?? (evidence.reportUrl ? [evidence.reportUrl] : []);
-  const reports =
-    evidence.reports ??
-    urls.map((reportUrl) => ({
-      reportUrl,
-      source:
-        evidence.guild !== null && reportUrl === evidence.reportUrl
-          ? ("guild_log" as const)
-          : ("personal_log" as const),
-      uploader: null,
-      guild:
-        evidence.guild !== null && reportUrl === evidence.reportUrl
-          ? evidence.guild
-          : null
-    }));
+function ReportLinks({
+  reportUrl,
+  detail,
+  failed
+}: {
+  reportUrl: string | null;
+  detail: KillDetail | undefined;
+  failed: boolean;
+}) {
+  if (!detail)
+    return (
+      <UnreadReports
+        evidenceState="kill"
+        failed={failed}
+        reportUrl={reportUrl}
+      />
+    );
   // Display text for an empty list: a kill with no public report, such as one
   // known only from Raider.IO's logged encounter (#732). Never a count of 0.
-  if (reports.length === 0) return <>No public logs found</>;
-  return <ReportControl evidenceState="kill" reports={reports} />;
+  if (detail.reports.length === 0) return <>{NO_PUBLIC_LOGS}</>;
+  return <ReportControl evidenceState="kill" reports={detail.reports} />;
+}
+
+/**
+ * The one report the closed card already knows of, while the rest are read or
+ * after they could not be. It never says there are no logs: nobody has looked.
+ */
+function UnreadReports({
+  evidenceState,
+  reportUrl,
+  failed
+}: {
+  evidenceState: "kill" | "wipe";
+  reportUrl: string | null;
+  failed: boolean;
+}) {
+  if (!failed) return <>{LOADING_REPORTS}</>;
+  if (reportUrl === null) return <>Reports not loaded</>;
+  return (
+    <>
+      <UpstreamIconLink
+        evidenceState={evidenceState}
+        href={reportUrl}
+        label={`View Warcraft Logs ${evidenceState === "wipe" ? "wipe " : ""}report`}
+        source="warcraft_logs"
+      />{" "}
+      There may be other reports.
+    </>
+  );
 }
 
 function ReportControl({
@@ -300,7 +344,7 @@ function ReportMenu({
   );
 }
 
-function displayGuild(guild: KillBoss["firstKill"]["guild"]) {
+function displayGuild(guild: Kill["guild"]) {
   return guild ? `${guild.name} · ${guild.realm}` : "—";
 }
 
@@ -346,12 +390,12 @@ function WipeEvidenceList({
   wipes,
   linkContext
 }: {
-  wipes: readonly WipeEvidence[] | undefined;
+  wipes: readonly DossierWipe[];
   linkContext: RaidLinkContext;
 }) {
   return (
     <>
-      {groupWipes(wipes ?? []).map((wipe) => (
+      {groupWipes(wipes).map((wipe) => (
         <div
           className="dossier-evidence-row"
           key={wipe.attemptedAt.slice(0, 10)}
@@ -395,15 +439,13 @@ function WipeEvidenceList({
   );
 }
 
-function killReportKeys(evidence: KillBoss["firstKill"]): Set<string> {
+function killReportKeys({ detail }: DetailedKill): Set<string> {
   return new Set(
-    [evidence.reportUrl, ...(evidence.reportUrls ?? [])]
-      .filter((url): url is string => url !== null)
-      .map(reportKey)
+    (detail?.reports ?? []).map((report) => reportKey(report.reportUrl))
   );
 }
 
-function groupWipes(wipes: readonly WipeEvidence[]): WipeGroup[] {
+function groupWipes(wipes: readonly DossierWipe[]): WipeGroup[] {
   const groups = new Map<
     string,
     {
@@ -466,16 +508,20 @@ function groupWipes(wipes: readonly WipeEvidence[]): WipeGroup[] {
  */
 function LazyDetails({
   summary,
+  onOpenChange,
   children
 }: {
   summary: string;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   const [opened, setOpened] = useState(false);
   return (
     <details
       onToggle={(event) => {
-        if (event.currentTarget.open) setOpened(true);
+        const { open } = event.currentTarget;
+        if (open) setOpened(true);
+        onOpenChange?.(open);
       }}
     >
       {/* The click builds the contents before the browser opens the panel,
@@ -487,28 +533,109 @@ function LazyDetails({
 }
 
 const NO_PUBLIC_LOGS = "No public logs found";
+const LOADING_REPORTS = "Loading reports…";
+
+/**
+ * A disclosure of a boss's evidence, which is read when it opens and dropped
+ * with the dossier it belongs to (#827). It holds the boss as the dossier sent
+ * it, unfiltered, because that is what the evidence is listed against.
+ */
+function EvidencePanel({
+  summary,
+  source,
+  raidId,
+  bossId,
+  children
+}: {
+  summary: string;
+  source: BossEvidenceStore;
+  raidId: string;
+  bossId: string;
+  children: (evidence: BossEvidenceState) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const evidence = useSyncExternalStore(
+    source.subscribe,
+    () => source.get({ raidId, bossId }),
+    () => source.get({ raidId, bossId })
+  );
+  useEffect(
+    () => (open ? source.open({ raidId, bossId }) : undefined),
+    [open, source, raidId, bossId]
+  );
+  const retry = useCallback(
+    () => source.retry({ raidId, bossId }),
+    [source, raidId, bossId]
+  );
+  return (
+    <LazyDetails onOpenChange={setOpen} summary={summary}>
+      <EvidenceReadStatus evidence={evidence} onRetry={retry} />
+      {children(evidence)}
+    </LazyDetails>
+  );
+}
+
+/** What a panel says of its own read. Silent once there is nothing to say. */
+function EvidenceReadStatus({
+  evidence,
+  onRetry
+}: {
+  evidence: BossEvidenceState;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="dossier-evidence-read" role="status">
+      {evidence.state === "updating" ? (
+        "This evidence has been updated. Loading the latest…"
+      ) : evidence.state === "failed" ? (
+        <>
+          <span>
+            Reports, wipes and roster could not be loaded.
+            {evidence.rateLimited
+              ? evidence.retryAt === null
+                ? " Too many requests. Please try again shortly."
+                : ` Too many requests. You can try again at ${formatNextTime(evidence.retryAt, Date.now())}.`
+              : null}
+          </span>
+          <button className="search-button" onClick={onRetry} type="button">
+            Try again
+          </button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+type DetailedKill = Kill & Readonly<{ detail?: KillDetail | undefined }>;
 
 type KillEvidenceProps = Readonly<{
   boss: KillBoss;
+  /** The boss as the dossier sent it, whoever the viewer has hidden. */
+  sentBoss: Boss;
+  source: BossEvidenceStore;
+  filter: EvidenceFilter | null;
   loading: boolean;
   linkContext: RaidLinkContext;
 }>;
 
-function killsInOrder(boss: KillBoss) {
-  return [...(boss.firstKills ?? [boss.firstKill])].sort(
+function killsInOrder<Shown extends Kill>(kills: readonly Shown[]): Shown[] {
+  return [...kills].sort(
     (a, b) =>
       a.killedAt.localeCompare(b.killedAt) ||
       (a.reportUrl ?? "").localeCompare(b.reportUrl ?? "")
   );
 }
 
-function killsWithWipes(boss: KillBoss) {
-  const killGroups = killsInOrder(boss).map((evidence) => ({
+function killsWithWipes(
+  kills: readonly DetailedKill[],
+  wipes: readonly DossierWipe[]
+) {
+  const killGroups = killsInOrder(kills).map((evidence) => ({
     evidence,
-    wipes: [] as WipeEvidence[]
+    wipes: [] as DossierWipe[]
   }));
 
-  for (const wipe of boss.wipes ?? []) {
+  for (const wipe of wipes) {
     const wipeReport = reportKey(wipe.reportUrl);
     const subsequentKill = killGroups
       .filter(
@@ -534,10 +661,28 @@ function killsWithWipes(boss: KillBoss) {
  * costly part of a boss, so it is left to this component, which is not
  * rendered until the panel is first opened.
  */
-function KillEvidenceRows({ boss, loading, linkContext }: KillEvidenceProps) {
+function KillEvidenceRows({
+  sentBoss,
+  filter,
+  read,
+  loading,
+  linkContext
+}: Omit<KillEvidenceProps, "boss" | "source"> &
+  Readonly<{ read: BossEvidenceState }>) {
+  const failed = read.state === "failed";
+  // Evidence is listed against the kills as they were sent, so it is put
+  // beside them before the viewer's filter takes any away.
+  const sent: readonly DetailedKill[] = (
+    sentBoss.state === "kill" ? sentBoss.firstKills : []
+  ).map((kill, index) => ({ ...kill, detail: read.evidence?.kills[index] }));
+  const sentWipes = read.evidence?.wipes ?? [];
+  const rows = killsWithWipes(
+    filter ? filterKills(sent, filter) : sent,
+    filter ? filterWipes(sentWipes, filter) : sentWipes
+  );
   return (
     <section aria-label="Kill evidence" className="dossier-evidence-list">
-      {killsWithWipes(boss).map(({ evidence, wipes }, index) => {
+      {rows.map(({ evidence, wipes }, index) => {
         const isChronologicalFirst = index === 0;
         return (
           <div key={`${evidence.killedAt}-${evidence.reportUrl ?? index}`}>
@@ -574,7 +719,11 @@ function KillEvidenceRows({ boss, loading, linkContext }: KillEvidenceProps) {
                   <dd>
                     <ul className="dossier-report-links">
                       <li>
-                        <ReportLinks evidence={evidence} />
+                        <ReportLinks
+                          detail={evidence.detail}
+                          failed={failed}
+                          reportUrl={evidence.reportUrl}
+                        />
                       </li>
                       {groupWipes(wipes).map((wipe) => (
                         <li key={wipe.attemptedAt}>
@@ -608,15 +757,25 @@ function KillEvidenceRows({ boss, loading, linkContext }: KillEvidenceProps) {
                     />
                   </dd>
                 </div>
-                {evidence.roster ? (
+                {/* Hidden since the dossier was read: there is none to show. */}
+                {evidence.hasRoster &&
+                (evidence.detail?.roster || read.state !== "ready") ? (
                   <div className="dossier-evidence-wide">
                     <dt>Roster</dt>
                     <dd>
                       <LazyDetails summary="View roster">
-                        <DossierKillRoster
-                          guildRealm={evidence.guild?.realm ?? null}
-                          roster={evidence.roster}
-                        />
+                        {evidence.detail?.roster ? (
+                          <DossierKillRoster
+                            guildRealm={evidence.guild?.realm ?? null}
+                            roster={evidence.detail.roster}
+                          />
+                        ) : (
+                          <p className="dossier-boss-state">
+                            {failed
+                              ? "The roster could not be loaded."
+                              : "Loading roster…"}
+                          </p>
+                        )}
                       </LazyDetails>
                     </dd>
                   </div>
@@ -630,8 +789,15 @@ function KillEvidenceRows({ boss, loading, linkContext }: KillEvidenceProps) {
   );
 }
 
-function KillEvidence({ boss, loading, linkContext }: KillEvidenceProps) {
-  const firstKill = killsInOrder(boss)[0] ?? boss.firstKill;
+function KillEvidence({
+  boss,
+  sentBoss,
+  source,
+  filter,
+  loading,
+  linkContext
+}: KillEvidenceProps) {
+  const firstKill = killsInOrder(boss.firstKills)[0]!;
   return (
     <>
       <div className="dossier-boss-heading">
@@ -667,13 +833,22 @@ function KillEvidence({ boss, loading, linkContext }: KillEvidenceProps) {
         loading={loading}
         parses={boss.bestParses}
       />
-      <LazyDetails summary="View kill evidence">
-        <KillEvidenceRows
-          boss={boss}
-          linkContext={linkContext}
-          loading={loading}
-        />
-      </LazyDetails>
+      <EvidencePanel
+        bossId={boss.bossId}
+        raidId={linkContext.raidId}
+        source={source}
+        summary="View kill evidence"
+      >
+        {(read) => (
+          <KillEvidenceRows
+            filter={filter}
+            linkContext={linkContext}
+            loading={loading}
+            read={read}
+            sentBoss={sentBoss}
+          />
+        )}
+      </EvidencePanel>
     </>
   );
 }
@@ -681,10 +856,16 @@ function KillEvidence({ boss, loading, linkContext }: KillEvidenceProps) {
 function BossEvidence({
   raidId,
   boss,
+  sentBoss,
+  source,
+  filter,
   loading
 }: {
   raidId: string;
   boss: VisibleBoss;
+  sentBoss: Boss;
+  source: BossEvidenceStore;
+  filter: EvidenceFilter | null;
   loading: boolean;
 }) {
   // Every raid section is Mythic evidence, so its profile links open the
@@ -697,7 +878,14 @@ function BossEvidence({
   switch (boss.state) {
     case "kill":
       return (
-        <KillEvidence boss={boss} linkContext={linkContext} loading={loading} />
+        <KillEvidence
+          boss={boss}
+          filter={filter}
+          linkContext={linkContext}
+          loading={loading}
+          sentBoss={sentBoss}
+          source={source}
+        />
       );
     case "wipe":
       return (
@@ -718,17 +906,38 @@ function BossEvidence({
               </p>
             </div>
           </div>
-          <LazyDetails summary="View wipe evidence">
-            <section
-              aria-label="Wipe evidence"
-              className="dossier-evidence-list"
-            >
-              <WipeEvidenceList
-                linkContext={linkContext}
-                wipes={sortWipes(boss.wipes ?? [boss.wipe])}
-              />
-            </section>
-          </LazyDetails>
+          <EvidencePanel
+            bossId={boss.bossId}
+            raidId={raidId}
+            source={source}
+            summary="View wipe evidence"
+          >
+            {({ state, evidence }) => (
+              <section
+                aria-label="Wipe evidence"
+                className="dossier-evidence-list"
+              >
+                {evidence ? (
+                  <WipeEvidenceList
+                    linkContext={linkContext}
+                    wipes={
+                      filter
+                        ? filterWipes(evidence.wipes, filter)
+                        : evidence.wipes
+                    }
+                  />
+                ) : (
+                  <p className="dossier-boss-state">
+                    <UnreadReports
+                      evidenceState="wipe"
+                      failed={state === "failed"}
+                      reportUrl={boss.wipe.reportUrl}
+                    />
+                  </p>
+                )}
+              </section>
+            )}
+          </EvidencePanel>
         </>
       );
     case "no_logs":
@@ -774,6 +983,7 @@ function BossEvidence({
 type RaidBossProps = Readonly<{
   raidId: string;
   boss: Boss;
+  source: BossEvidenceStore;
   filter: EvidenceFilter | null;
   loading: boolean;
 }>;
@@ -784,7 +994,7 @@ type RaidBossProps = Readonly<{
  * visible on it changes (#833), not whenever the filter does.
  */
 const RaidBoss = memo(
-  function RaidBoss({ raidId, boss, filter, loading }: RaidBossProps) {
+  function RaidBoss({ raidId, boss, source, filter, loading }: RaidBossProps) {
     const visibleBoss = filterBoss(boss, filter);
     return (
       <article
@@ -792,12 +1002,20 @@ const RaidBoss = memo(
         className={`dossier-boss dossier-boss--${visibleBoss.state}`}
         role="group"
       >
-        <BossEvidence boss={visibleBoss} loading={loading} raidId={raidId} />
+        <BossEvidence
+          boss={visibleBoss}
+          filter={filter}
+          loading={loading}
+          raidId={raidId}
+          sentBoss={boss}
+          source={source}
+        />
       </article>
     );
   },
   (previous, next) =>
     previous.boss === next.boss &&
+    previous.source === next.source &&
     previous.raidId === next.raidId &&
     previous.loading === next.loading &&
     (previous.filter === next.filter ||
@@ -828,6 +1046,7 @@ function RaidArtwork({ raid }: { raid: Raid }) {
 
 export const DossierRaidList = memo(function DossierRaidList({
   raids,
+  evidence,
   limitations = [],
   loading = false,
   onSearchTier,
@@ -933,6 +1152,7 @@ export const DossierRaidList = memo(function DossierRaidList({
                       key={boss.bossId}
                       loading={loading}
                       raidId={raid.raidId}
+                      source={evidence}
                     />
                   ))}
                 </div>

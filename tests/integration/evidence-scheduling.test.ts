@@ -314,7 +314,7 @@ describe("metadata evidence scheduling", () => {
         tierBests: [],
         completedAt: later
       });
-      const hydrated = await repositories.evidence.hydrateCompletedEvidence!(
+      const hydrated = await repositories.evidence.hydrateDossierEvidence!(
         metadata.completed!
       );
       expect(hydrated.run.id).toBe(first.run.id);

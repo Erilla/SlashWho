@@ -586,6 +586,15 @@ function createMemoryRepositories(): Repositories {
       async getCompleted() {
         return null;
       },
+      async getDossierEvidence() {
+        return null;
+      },
+      async snapshotRunIds() {
+        return [];
+      },
+      async bossEvidence() {
+        return new Map();
+      },
       async collectedKeys() {
         return [];
       },

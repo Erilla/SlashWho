@@ -6,13 +6,17 @@ import userEvent from "@testing-library/user-event";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applicantDossierSchema } from "@slashwho/contracts";
+import {
+  applicantDossierSchema,
+  dossierBossEvidenceSchema
+} from "@slashwho/contracts";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() })
 }));
 
 import DemoPage from "./page";
+import evidence from "./ryii-boss-evidence.json";
 import fixture from "./ryii-dossier.json";
 
 afterEach(() => {
@@ -27,12 +31,47 @@ describe("demo page", () => {
     expect(parsed.success).toBe(true);
   });
 
+  it("holds the evidence of every boss the captured dossier has any for", () => {
+    // Break caught: a recapture of the dossier alone, whose panels would all
+    // say that their evidence could not be loaded.
+    const captured = new Map(
+      Object.entries(evidence).flatMap(([raidId, bosses]) =>
+        Object.entries(bosses).map(([bossId, value]) => [
+          `${raidId}/${bossId}`,
+          dossierBossEvidenceSchema.parse(value)
+        ])
+      )
+    );
+    const dossier = applicantDossierSchema.parse(fixture);
+    const shown = dossier.raids.flatMap((raid) =>
+      raid.bosses.flatMap((boss) =>
+        boss.state === "kill" || boss.state === "wipe"
+          ? [
+              {
+                id: `${raid.raidId}/${boss.bossId}`,
+                kills: boss.state === "kill" ? boss.firstKills : []
+              }
+            ]
+          : []
+      )
+    );
+    expect([...captured.keys()].sort()).toEqual(
+      shown.map(({ id }) => id).sort()
+    );
+    for (const { id, kills } of shown) {
+      expect(captured.get(id)!.publishedVersion).toBe(dossier.publishedVersion);
+      expect(
+        captured.get(id)!.kills.map((kill) => [kill.killedAt, kill.reportUrl])
+      ).toEqual(kills.map((kill) => [kill.killedAt, kill.reportUrl]));
+    }
+  });
+
   it("keeps the captured dossier within its size budget", () => {
     // Break caught: the capture was committed pretty-printed with every wiped
     // pull unfolded, 9 MB that `/demo` serialised into every page load.
-    const bytes = statSync(
-      resolve(import.meta.dirname, "ryii-dossier.json")
-    ).size;
+    const bytes = ["ryii-dossier.json", "ryii-boss-evidence.json"]
+      .map((file) => statSync(resolve(import.meta.dirname, file)).size)
+      .reduce((total, size) => total + size, 0);
 
     expect(bytes).toBeLessThan(2_000_000);
   });
@@ -40,7 +79,7 @@ describe("demo page", () => {
   it("redacts email-form identities from the frozen capture", () => {
     // Break caught: a public report's uploader field can contain a personal
     // email address, which must not become part of the committed demo data.
-    expect(JSON.stringify(fixture)).not.toMatch(
+    expect(JSON.stringify([fixture, evidence])).not.toMatch(
       /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i
     );
   });
@@ -50,7 +89,7 @@ describe("demo page", () => {
 
     render(DemoPage());
 
-    // The captured fixture is a full real dossier (some 1.7 MB of JSON),
+    // The captured fixture is a full real dossier (some 1.5 MB of JSON),
     // so mounting it is CPU-bound work that can run well past the default
     // timeouts on a loaded CI runner, even though nothing here is async.
     expect(
@@ -73,14 +112,14 @@ describe("demo page", () => {
 
     render(DemoPage());
 
-    const evidence = await screen.findByRole(
+    const panel = await screen.findByRole(
       "group",
       { name: "The Twin Fangs evidence" },
       { timeout: 15_000 }
     );
-    await user.click(within(evidence).getByText("View kill evidence"));
+    await user.click(within(panel).getByText("View kill evidence"));
     await user.click(
-      within(evidence).getByRole("button", {
+      await within(panel).findByRole("button", {
         name: "Choose from 3 kill reports"
       })
     );

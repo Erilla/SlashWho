@@ -226,18 +226,21 @@ function raidsOf(
     let hasKill = false;
     let lastActivityAt = "";
     for (const boss of raid.bosses) {
-      if (boss.state === "kill" && boss.firstKill.characters.length > 0) {
+      // Every character's first kill, latest first: the boss's own is last.
+      const firstKill =
+        boss.state === "kill" ? boss.firstKills.at(-1) : undefined;
+      if (firstKill && firstKill.characters.length > 0) {
         hasKill = true;
-        if (boss.firstKill.killedAt > lastActivityAt) {
-          lastActivityAt = boss.firstKill.killedAt;
+        if (firstKill.killedAt > lastActivityAt) {
+          lastActivityAt = firstKill.killedAt;
         }
         bosses.push({
           bossName: boss.bossName,
           state: "kill",
-          firstKilledAt: boss.firstKill.killedAt,
-          characters: boss.firstKill.characters.map(identity),
-          worldRank: boss.firstKill.historicWorldRank,
-          reportUrl: boss.firstKill.reportUrl
+          firstKilledAt: firstKill.killedAt,
+          characters: firstKill.characters.map(identity),
+          worldRank: firstKill.historicWorldRank,
+          reportUrl: firstKill.reportUrl
         });
       } else if (boss.state === "wipe" && boss.wipe.characters.length > 0) {
         if (boss.wipe.attemptedAt > lastActivityAt) {

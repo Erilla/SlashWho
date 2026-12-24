@@ -2,6 +2,10 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { dossierRaiderIoFirstKill } from "../../packages/application/src/raiderio-first-kill-evidence";
+import {
+  lookupRaidEncounterForEvidence,
+  lookupRaidEncounterByRaiderIoSlugs
+} from "../../packages/domain/src/raid-catalogue";
 import type {
   CharacterRaiderIoFirstKillInput,
   EvidenceReadStepMeasurement,
@@ -574,12 +578,25 @@ describe("PostgreSQL repositories: Raider.IO first kills", () => {
     // roster queries run and the step is named.
     expect(labels).toEqual([]);
     if (!scheduling.completed) throw new Error("evidence_not_selected");
-    const hydrated = await repositories.evidence.hydrateCompletedEvidence!(
+    const hydrated = await repositories.evidence.hydrateDossierEvidence!(
       scheduling.completed,
       observe
     );
     expect(labels).toEqual(["evidence.raiderIoRoster"]);
-    expect(hydrated).toEqual(plain);
+    // The dossier read holds the same evidence, but only whether there is a
+    // roster to show in place of the raiders and their roles (#827).
+    expect(hydrated).toEqual({
+      ...plain,
+      snapshotRunId: plain!.run.id,
+      raiderIoFirstKills: plain!.raiderIoFirstKills!.map((kill) => {
+        const { members, roleCounts, ...summary } = kill.encounter!;
+        expect(roleCounts).toBeDefined();
+        return {
+          ...kill,
+          encounter: { ...summary, rosterShown: members.length > 0 }
+        };
+      })
+    });
   });
 
   it("leaves a suppressed raider off the roster a dossier reads, and still counts them", async () => {
@@ -631,6 +648,196 @@ describe("PostgreSQL repositories: Raider.IO first kills", () => {
       alfa,
       bravo
     ]);
+  });
+
+  describe("evidence split between the dossier and a boss's panel (#827)", () => {
+    const midnightFalls = lookupRaidEncounterByRaiderIoSlugs(
+      "tier-mn-1",
+      "midnight-falls"
+    )!;
+    const nerubar = (bossName: string) =>
+      lookupRaidEncounterForEvidence({
+        raidName: "Nerub-ar Palace",
+        bossName,
+        journalBossId: null
+      })!;
+    const report = "https://www.warcraftlogs.com/reports/night";
+    const pull = (fight: number, attemptedAt: string, uploader = "Uploader") =>
+      mythicWipe({
+        attemptedAt,
+        reportUrl: `${report}#fight=${fight}`,
+        fightUrl: `${report}#fight=${fight}`,
+        uploader
+      });
+
+    async function publish(
+      runId: string,
+      input: Partial<
+        Parameters<TestRepositories["evidence"]["publish"]>[1]
+      > = {}
+    ) {
+      await repositories.evidence.publish(runId, {
+        state: "complete",
+        limitationCode: null,
+        parseLimitationCode: null,
+        kills: [],
+        wipes: [],
+        tierBests: [],
+        completedAt: new Date("2026-09-28T12:05:00.000Z"),
+        ...input
+      });
+    }
+
+    it("holds each report's newest pull of a night, and every pull for the panel", async () => {
+      const runId = await reserve("2026-09-28T12:00:00.000Z");
+      const pulls = [
+        pull(1, "2026-08-04T20:00:00.000Z"),
+        pull(2, "2026-08-04T21:00:00.000Z"),
+        pull(3, "2026-08-05T20:00:00.000Z")
+      ];
+      await publish(runId, {
+        kills: [mythicKill({ uploader: "Uploader" })],
+        wipes: pulls
+      });
+
+      const dossier = await repositories.evidence.getDossierEvidence(rootKey);
+      expect(dossier?.snapshotRunId).toBe(runId);
+      expect(dossier?.wipes.map((wipe) => wipe.attemptedAt).sort()).toEqual([
+        "2026-08-04T21:00:00.000Z",
+        "2026-08-05T20:00:00.000Z"
+      ]);
+      expect(JSON.stringify(dossier)).not.toContain("Uploader");
+
+      const kyveza = nerubar("Nexus-Princess Ky'veza");
+      const panel = (
+        await repositories.evidence.bossEvidence([runId], kyveza)
+      ).get(runId)!;
+      expect(panel.kills).toEqual([]);
+      expect(panel.wipes).toHaveLength(3);
+      expect(panel.wipes[0]).toMatchObject({ uploader: "Uploader" });
+    });
+
+    it("finds a boss's rows by the names the dossier places them with", async () => {
+      // Break caught: matching on a stored boss id, which is Warcraft Logs' own
+      // and absent from the dossier, or on a journal id a row does not carry.
+      const runId = await reserve("2026-09-28T12:00:00.000Z");
+      await publish(runId, {
+        kills: [
+          mythicKill(),
+          mythicKill({
+            journalBossId: null,
+            killedAt: "2026-08-11T12:00:00.000Z",
+            reportUrl: "https://www.warcraftlogs.com/reports/later",
+            fightUrl: "https://www.warcraftlogs.com/reports/later#fight=1"
+          })
+        ],
+        wipes: [mythicWipe()]
+      });
+      const ansurek = (
+        await repositories.evidence.bossEvidence(
+          [runId],
+          nerubar("Queen Ansurek")
+        )
+      ).get(runId)!;
+      expect(ansurek.kills.map((kill) => kill.killedAt)).toEqual([
+        "2026-08-04T12:00:00.000Z",
+        "2026-08-11T12:00:00.000Z"
+      ]);
+      expect(ansurek.wipes).toEqual([]);
+      expect(ansurek.raiderIoFirstKills).toEqual([]);
+    });
+
+    it("follows a roster suppressed between two reads of one publication", async () => {
+      await save(
+        {
+          encounters: [{ ...encounter, members: [bravo] }],
+          unavailable: []
+        },
+        "2026-09-28T12:00:00.000Z"
+      );
+      await publishFirstKill();
+      const read = async () => {
+        const dossier = await repositories.evidence.getDossierEvidence(rootKey);
+        const runId = dossier!.snapshotRunId;
+        const panel = (
+          await repositories.evidence.bossEvidence([runId], midnightFalls)
+        ).get(runId)!;
+        return {
+          runId,
+          shown: dossier!.raiderIoFirstKills[0]!.encounter!,
+          members: panel.raiderIoFirstKills[0]!.encounter!.members
+        };
+      };
+      const before = await read();
+      expect(before.shown.rosterShown).toBe(true);
+      expect(before.shown).not.toHaveProperty("members");
+      expect(before.members).toEqual([bravo]);
+
+      await repositories.suppressions.suppress(
+        { region: "eu", realm: "twisting-nether", name: "bravo" },
+        "github-issue-1",
+        null
+      );
+      const after = await read();
+      expect(after.runId).toBe(before.runId);
+      expect(after.shown.rosterShown).toBe(false);
+      expect(after.members).toEqual([]);
+    });
+
+    it("shows no roster for a kill its guild keeps private", async () => {
+      await save(
+        {
+          encounters: [{ ...encounter, rosterState: "private", members: [] }],
+          unavailable: []
+        },
+        "2026-09-28T12:00:00.000Z"
+      );
+      await publishFirstKill();
+      const dossier = await repositories.evidence.getDossierEvidence(rootKey);
+      expect(dossier?.raiderIoFirstKills[0]?.encounter).toMatchObject({
+        rosterState: "private",
+        rosterShown: false
+      });
+    });
+
+    it("names the publication a tier search made, while the run stays the last full one", async () => {
+      // Break caught: hashing the run would leave the dossier's version
+      // unchanged after a tier search added a kill to a boss.
+      const full = await reserve("2026-09-28T12:00:00.000Z");
+      await publish(full, { kills: [mythicKill()] });
+      expect(await repositories.evidence.snapshotRunIds([rootKey])).toEqual([
+        { key: rootKey, runId: full }
+      ]);
+
+      const at = new Date("2026-09-28T13:00:00.000Z");
+      const search = await repositories.evidence.reserveTierSearch({
+        key: rootKey,
+        raidId: nerubar("Queen Ansurek").raidId,
+        at,
+        searchedSince: new Date("2026-09-27T13:00:00.000Z")
+      });
+      if (search.kind !== "reserved") throw new Error("search_not_reserved");
+      await repositories.evidence.claim(search.run.id, 1);
+      await publish(search.run.id, { completedAt: at });
+
+      expect(await repositories.evidence.snapshotRunIds([rootKey])).toEqual([
+        { key: rootKey, runId: search.run.id }
+      ]);
+      const dossier = await repositories.evidence.getDossierEvidence(rootKey);
+      expect(dossier?.snapshotRunId).toBe(search.run.id);
+      expect(dossier?.run.id).toBe(full);
+    });
+
+    it("leaves a character with nothing published out of both", async () => {
+      expect(await repositories.evidence.snapshotRunIds([rootKey])).toEqual([]);
+      expect(await repositories.evidence.snapshotRunIds([])).toEqual([]);
+      expect(
+        await repositories.evidence.getDossierEvidence(rootKey)
+      ).toBeNull();
+      expect(
+        (await repositories.evidence.bossEvidence([], midnightFalls)).size
+      ).toBe(0);
+    });
   });
 
   it("carries first kills forward through a run that did not read them, and drops them only where a complete run looked", async () => {

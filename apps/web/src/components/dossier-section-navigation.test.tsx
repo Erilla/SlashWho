@@ -20,24 +20,29 @@ const metadata = {
 const kill: Extract<Boss, { state: "kill" }> = {
   ...metadata,
   state: "kill",
-  firstKill: {
-    killedAt: "2025-01-14T20:30:00.000Z",
-    guild: null,
-    historicWorldRank: null,
-    reportUrl: null,
-    characters: [],
-    parses: []
-  },
+  latestWipes: [],
+  firstKills: [
+    {
+      killedAt: "2025-01-14T20:30:00.000Z",
+      guild: null,
+      historicWorldRank: null,
+      reportUrl: null,
+      characters: [],
+      parses: []
+    }
+  ],
   bestParses: []
 };
+const wipedNight = {
+  attemptedAt: "2025-01-14T20:30:00.000Z",
+  reportUrl: "https://www.warcraftlogs.com/reports/wipe",
+  characters: [{ region: "eu", realm: "silvermoon", name: "Ryii" }]
+} satisfies Extract<Boss, { state: "wipe" }>["wipe"];
 const wipe: Extract<Boss, { state: "wipe" }> = {
   ...metadata,
   state: "wipe",
-  wipe: {
-    attemptedAt: "2025-01-14T20:30:00.000Z",
-    reportUrl: "https://www.warcraftlogs.com/reports/wipe",
-    characters: [{ region: "eu", realm: "silvermoon", name: "Ryii" }]
-  }
+  wipe: wipedNight,
+  latestWipes: [wipedNight]
 };
 const noLogs: Boss = { ...metadata, state: "no_logs" };
 const incomplete: Boss = { ...metadata, state: "incomplete" };
@@ -67,18 +72,21 @@ it("shows the strongest raid evidence and describes the colour without changing 
           noLogs,
           {
             ...kill,
-            firstKill: {
-              ...kill.firstKill,
-              reportUrl: "https://www.warcraftlogs.com/reports/kill"
-            }
+            firstKills: [
+              {
+                ...kill.firstKills[0]!,
+                reportUrl: "https://www.warcraftlogs.com/reports/kill"
+              }
+            ]
           }
         ]),
         raid("later-report", [
           {
             ...kill,
             firstKills: [
+              ...kill.firstKills,
               {
-                ...kill.firstKill,
+                ...kill.firstKills[0]!,
                 reportUrl: "https://www.warcraftlogs.com/reports/later"
               }
             ]

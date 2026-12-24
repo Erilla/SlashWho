@@ -12,6 +12,14 @@ export {
 export type { CharacterGuild, CharacterKey, Region } from "./character-key";
 export { formatCharacterDisplayName } from "./display-name";
 export { compactDossierWipes, reportKey, sortWipes } from "./dossier-wipes";
+export { dossierBossDetail, summariseDossierRaids } from "./dossier-detail";
+export type {
+  DossierBossDetail,
+  DossierBossSummary,
+  DossierKillSummary,
+  DossierLatestWipe,
+  DossierRaidSummary
+} from "./dossier-detail";
 export { isRosterShown } from "./logged-encounter";
 export { matchesRaiderIoKill, STORED_KILL_MATCH_MS } from "./kill-matching";
 export {
@@ -59,6 +67,7 @@ export type {
 } from "./killed-with-marks";
 export {
   buildApplicantDossier,
+  isBossEvidence,
   summarizeLimitationEncounters
 } from "./applicant-dossier";
 export type {

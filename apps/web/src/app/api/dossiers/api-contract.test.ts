@@ -4,7 +4,10 @@ import {
   safeApiErrorSchema,
   type ValidatedApplicantDossier
 } from "@slashwho/contracts";
-import type { MeasurementScope } from "@slashwho/application";
+import type {
+  MeasurementScope,
+  ReadBossEvidenceResult
+} from "@slashwho/application";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const characterUrl =
@@ -13,6 +16,7 @@ const jobId = "54f14e37-7df7-43db-91d5-21e797d1d145";
 
 const dossier = parseApplicantDossier({
   root: { region: "eu", realm: "silvermoon", name: "ryii" },
+  publishedVersion: "g.test",
   research: {
     state: "complete",
     message: "Linked-character research is complete."
@@ -44,6 +48,8 @@ let lastReadOverrides: unknown;
 let lastReadScope: MeasurementScope | undefined;
 let signedInAccount: string | null = null;
 let progressCalls: string[][] = [];
+let bossEvidence: ReadBossEvidenceResult;
+let bossEvidenceCalls: unknown[] = [];
 let passwordChangeRequired = false;
 
 const dossiers = {
@@ -71,6 +77,10 @@ const dossiers = {
     void overrides;
     lastReadScope = scope;
     return readInitial;
+  },
+  async readBossEvidence(key: unknown, boss: unknown, version: string) {
+    bossEvidenceCalls.push({ key, boss, version });
+    return bossEvidence;
   },
   async readEvidenceRunProgress(ids: string[]) {
     progressCalls.push(ids);
@@ -153,6 +163,7 @@ vi.mock("../../../server/config", () => ({
 
 import { POST } from "./route";
 import { GET } from "./[region]/[realm]/[name]/route";
+import { GET as GET_BOSS } from "./[region]/[realm]/[name]/raids/[raidId]/bosses/[bossId]/route";
 import { GET as GET_JOB } from "./jobs/[jobId]/route";
 import { GET as GET_EVIDENCE_RUNS } from "./evidence-runs/route";
 
@@ -197,6 +208,11 @@ beforeEach(() => {
   readInitialCalls = 0;
   lastReadOverrides = undefined;
   progressCalls = [];
+  bossEvidenceCalls = [];
+  bossEvidence = {
+    kind: "ready",
+    evidence: { publishedVersion: "g.test", kills: [], wipes: [] }
+  };
   lastReadScope = undefined;
 });
 
@@ -551,6 +567,101 @@ describe("GET /api/dossiers/:region/:realm/:name", () => {
     );
     expect(response.status).toBe(200);
     expect(lastReadOverrides).toEqual({});
+  });
+});
+
+describe("GET /api/dossiers/:region/:realm/:name/raids/:raidId/bosses/:bossId", () => {
+  const path = "/api/dossiers/eu/silvermoon/ryii/raids/1273/bosses/2602";
+  function readBoss(
+    query = "?version=g.test",
+    params: Partial<Record<"region" | "raidId" | "bossId", string>> = {}
+  ) {
+    return GET_BOSS(
+      new Request(`https://slashwho.example${path}${query}`, {
+        headers: { "x-real-ip": "203.0.113.8" }
+      }),
+      {
+        params: Promise.resolve({
+          region: "eu",
+          realm: "silvermoon",
+          name: "ryii",
+          raidId: "1273",
+          bossId: "2602",
+          ...params
+        })
+      }
+    );
+  }
+  const code = async (response: Response) =>
+    safeApiErrorSchema.parse(await response.json()).error.code;
+
+  it("returns one boss's evidence for the version asked for, never cached", async () => {
+    const response = await readBoss();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      publishedVersion: "g.test",
+      kills: [],
+      wipes: []
+    });
+    expect(bossEvidenceCalls).toEqual([
+      {
+        key: { region: "eu", realm: "silvermoon", name: "ryii" },
+        boss: { raidId: "1273", bossId: "2602" },
+        version: "g.test"
+      }
+    ]);
+  });
+
+  it.each([
+    ["stale", 409, "dossier_version_stale"],
+    ["not_found", 404, "boss_evidence_not_found"],
+    ["not_ready", 409, "discovery_not_ready"]
+  ] as const)("answers %s with %i", async (kind, status, error) => {
+    bossEvidence = { kind };
+    const response = await readBoss();
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await code(response)).toBe(error);
+  });
+
+  it.each(["", "?version=", "?version=private%20marker"])(
+    "treats the version in %j as out of date without reading anything",
+    async (query) => {
+      const response = await readBoss(query);
+      expect(response.status).toBe(409);
+      const body = await response.text();
+      expect(safeApiErrorSchema.parse(JSON.parse(body)).error.code).toBe(
+        "dossier_version_stale"
+      );
+      expect(body).not.toContain("marker");
+      expect(bossEvidenceCalls).toEqual([]);
+    }
+  );
+
+  it.each([{ bossId: "%E0%A4%A" }, { raidId: "a%2Fb" }])(
+    "finds no boss under %j",
+    async (params) => {
+      const response = await readBoss(undefined, params);
+      expect(response.status).toBe(404);
+      expect(await code(response)).toBe("boss_evidence_not_found");
+      expect(bossEvidenceCalls).toEqual([]);
+    }
+  );
+
+  it("is admitted as a public read before any evidence is loaded", async () => {
+    readAllowed = { allowed: false, retryAfterSeconds: 11 };
+    const response = await readBoss();
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("11");
+    expect(bossEvidenceCalls).toEqual([]);
+  });
+
+  it("reads nothing under a non-canonical identity", async () => {
+    const response = await readBoss(undefined, { region: "EU" });
+    expect(response.status).toBeGreaterThanOrEqual(300);
+    expect(response.status).toBeLessThan(500);
+    expect(bossEvidenceCalls).toEqual([]);
   });
 });
 

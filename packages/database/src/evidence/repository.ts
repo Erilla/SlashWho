@@ -41,7 +41,8 @@ import {
   loadCompletedEvidence,
   killEvidenceIsHydrated,
   loadCompletedEvidenceSelection,
-  hydrateCompletedEvidence,
+  hydrateDossierEvidence,
+  loadBossEvidence,
   loadCompletedSettlementKills,
   loadLatestTierSearchKills,
   loadPositiveEvidenceForPartial,
@@ -457,8 +458,49 @@ export function createEvidenceRepositories(
             : undefined,
           measureReadStep
         ),
-      hydrateCompletedEvidence: (selection, measureReadStep) =>
-        hydrateCompletedEvidence(pool, selection, measureReadStep),
+      hydrateDossierEvidence: (selection, measureReadStep) =>
+        hydrateDossierEvidence(pool, selection, measureReadStep),
+      async getDossierEvidence(key, measureReadStep) {
+        const selection = await loadCompletedEvidenceSelection(pool, key);
+        return selection
+          ? hydrateDossierEvidence(pool, selection, measureReadStep)
+          : null;
+      },
+      bossEvidence: (runIds, boss, measureReadStep) =>
+        loadBossEvidence(pool, runIds, boss, measureReadStep),
+      async snapshotRunIds(keys) {
+        if (keys.length === 0) return [];
+        // Picks the snapshot as loadCompletedEvidenceSelection does.
+        const result = await pool.query<{
+          region: CharacterKey["region"];
+          realm_slug: string;
+          normalized_name: string;
+          id: string;
+        }>(
+          `SELECT DISTINCT ON (run.region, run.realm_slug, run.normalized_name)
+                  run.region, run.realm_slug, run.normalized_name, run.id
+             FROM character_evidence_runs run
+             JOIN unnest($1::text[], $2::text[], $3::text[])
+               AS requested(region, realm_slug, normalized_name)
+               USING (region, realm_slug, normalized_name)
+            WHERE run.status IN ('complete', 'partial')
+            ORDER BY run.region, run.realm_slug, run.normalized_name,
+              run.completed_at DESC, run.id DESC`,
+          [
+            keys.map((key) => key.region),
+            keys.map((key) => key.realm),
+            keys.map((key) => key.name)
+          ]
+        );
+        return result.rows.map((row) => ({
+          key: {
+            region: row.region,
+            realm: row.realm_slug,
+            name: row.normalized_name
+          },
+          runId: row.id
+        }));
+      },
       completedSettlementKills: (selection) =>
         loadCompletedSettlementKills(pool, selection),
 

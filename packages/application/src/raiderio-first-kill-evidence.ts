@@ -1,6 +1,8 @@
 import type {
   PublishedRaiderIoLoggedEncounter,
-  StoredCharacterRaiderIoFirstKill
+  StoredCharacterRaiderIoFirstKill,
+  SummarisedRaiderIoFirstKill,
+  SummarisedRaiderIoLoggedEncounter
 } from "@slashwho/database";
 import {
   supportedRegions,
@@ -35,7 +37,8 @@ function dossierGuild(
 }
 
 function dossierEncounter(
-  encounter: PublishedRaiderIoLoggedEncounter
+  encounter:
+    PublishedRaiderIoLoggedEncounter | SummarisedRaiderIoLoggedEncounter
 ): DossierLoggedEncounter {
   return {
     pulledAt: encounter.pulledAt,
@@ -48,27 +51,29 @@ function dossierEncounter(
     // Raider.IO's raider ids stop here: the contract has no place for them.
     // Whether what is left can be shown is the domain's `isRosterShown`.
     roster:
-      encounter.rosterState === "available"
-        ? {
-            state: "available",
-            roleCounts: { ...encounter.roleCounts },
-            members: encounter.members.map((member) => ({
-              name: member.name,
-              realm: member.realm,
-              region: member.region,
-              className: member.className,
-              specName: member.specName,
-              role: member.role,
-              itemLevel: member.itemLevel
-            }))
-          }
-        : { state: "private" }
+      encounter.rosterState !== "available"
+        ? { state: "private" }
+        : "rosterShown" in encounter
+          ? { state: "not_loaded", shown: encounter.rosterShown }
+          : {
+              state: "available",
+              roleCounts: { ...encounter.roleCounts },
+              members: encounter.members.map((member) => ({
+                name: member.name,
+                realm: member.realm,
+                region: member.region,
+                className: member.className,
+                specName: member.specName,
+                role: member.role,
+                itemLevel: member.itemLevel
+              }))
+            }
   };
 }
 
 /** A stored Raider.IO first kill as the dossier reads it, attributed to its subject. */
 export function dossierRaiderIoFirstKill(
-  kill: StoredCharacterRaiderIoFirstKill,
+  kill: StoredCharacterRaiderIoFirstKill | SummarisedRaiderIoFirstKill,
   character: CharacterKey
 ): DossierRaiderIoFirstKill {
   return {

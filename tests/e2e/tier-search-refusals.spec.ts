@@ -19,6 +19,7 @@ function dossier(evidenceState: State, tierSearch?: Search): ApplicantDossier {
   const raid = { imageUrl: null, cuttingEdge: null, bosses: [] };
   return {
     root: key,
+    publishedVersion: "g.test",
     research: { state: "complete", message: "Research is complete." },
     characters: [
       {

@@ -93,6 +93,13 @@ for (const alone of [true, false]) {
 `railway logs` reads the current deployment unless given a deployment id, and at
 most 5,000 lines.
 
+Since #827 a dossier read loads one wipe for each boss, night and report, not
+every pull, so `wipes` and `responseKB` are not comparable with rows logged
+before it. Kill reports, rosters and wiped nights are read when an evidence panel
+opens, logged as `endpoint: "dossier_boss_evidence"`. A panel that finds its
+dossier out of date reads the dossier again, logged with the read trigger
+`stale-detail`.
+
 ## What was measured for #880
 
 The live figures are from test on 2026-12-24, before 13:35 UTC and so before

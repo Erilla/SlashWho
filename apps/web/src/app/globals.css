@@ -2035,6 +2035,19 @@ td > .collection-progress {
   opacity: 0.5;
 }
 
+.dossier-evidence-read {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.dossier-evidence-read:not(:empty) {
+  margin: 0.5rem 0;
+}
+
 .dossier-boss-state {
   margin: 0.28rem 0 0;
   color: var(--muted);

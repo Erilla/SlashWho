@@ -6,7 +6,7 @@ import {
   createDossierRequestSchema,
   createSearchResponseSchema,
   collectionMonitorResponseSchema,
-  dossierFirstKillSchema,
+  dossierBossEvidenceSchema,
   evidenceRunOriginSchema,
   historyPageSchema,
   historicalSnapshotSchema,
@@ -24,6 +24,7 @@ it("accepts background discovery as an evidence run origin", () => {
 });
 const validDossier = {
   root: applicantCharacter,
+  publishedVersion: "group.fixture",
   research: {
     state: "initial",
     message: "Linked-character research is still running."
@@ -50,26 +51,29 @@ const validDossier = {
           bossOrder: 8,
           imageUrl: "https://render.example/bosses/ansurek.jpg",
           state: "kill",
-          firstKill: {
-            killedAt: "2024-10-01T20:00:00.000Z",
-            guild: { name: "Guild", region: "eu", realm: "silvermoon" },
-            historicWorldRank: null,
-            reportUrl: "https://www.warcraftlogs.com/reports/example",
-            characters: [applicantCharacter],
-            parses: [
-              {
-                character: "Ryii",
-                damage: {
-                  state: "available",
-                  percentile: 98.7,
-                  reportUrl:
-                    "https://www.warcraftlogs.com/reports/example#fight=9"
-                },
-                healing: { state: "not_applicable" },
-                bossDamage: { state: "unavailable" }
-              }
-            ]
-          },
+          latestWipes: [],
+          firstKills: [
+            {
+              killedAt: "2024-10-01T20:00:00.000Z",
+              guild: { name: "Guild", region: "eu", realm: "silvermoon" },
+              historicWorldRank: null,
+              reportUrl: "https://www.warcraftlogs.com/reports/example",
+              characters: [applicantCharacter],
+              parses: [
+                {
+                  character: "Ryii",
+                  damage: {
+                    state: "available",
+                    percentile: 98.7,
+                    reportUrl:
+                      "https://www.warcraftlogs.com/reports/example#fight=9"
+                  },
+                  healing: { state: "not_applicable" },
+                  bossDamage: { state: "unavailable" }
+                }
+              ]
+            }
+          ],
           bestParses: [
             {
               character: "Ryii",
@@ -188,20 +192,18 @@ it("validates strict kill, wipe, no-log, and incomplete boss variants", () => {
   // Break caught: loose optional evidence fields could let a negative boss
   // carry stale kill data or a wipe omit its auditable report.
   const boss = validDossier.raids[0]!.bosses[0]!;
-  const { firstKill, bestParses, ...metadata } = boss;
-  void firstKill;
+  const { firstKills, latestWipes, bestParses, ...metadata } = boss;
+  void firstKills;
+  void latestWipes;
   void bestParses;
+  const wipe = {
+    attemptedAt: "2024-09-01T20:00:00.000Z",
+    reportUrl: "https://www.warcraftlogs.com/reports/wipe#fight=5",
+    characters: [validDossier.root]
+  };
   const variants = [
     boss,
-    {
-      ...metadata,
-      state: "wipe",
-      wipe: {
-        attemptedAt: "2024-09-01T20:00:00.000Z",
-        reportUrl: "https://www.warcraftlogs.com/reports/wipe#fight=5",
-        characters: [validDossier.root]
-      }
-    },
+    { ...metadata, state: "wipe", wipe, latestWipes: [wipe] },
     { ...metadata, state: "no_logs" },
     { ...metadata, state: "incomplete" }
   ];
@@ -233,17 +235,19 @@ function dossierWithParses(metric: unknown) {
       ...raid,
       bosses: raid.bosses.map((boss) => ({
         ...boss,
-        firstKill: {
-          ...boss.firstKill,
-          parses: [
-            {
-              character: "Ryii",
-              damage: metric,
-              healing: { state: "not_applicable" },
-              bossDamage: { state: "unavailable" }
-            }
-          ]
-        },
+        firstKills: [
+          {
+            ...boss.firstKills[0],
+            parses: [
+              {
+                character: "Ryii",
+                damage: metric,
+                healing: { state: "not_applicable" },
+                bossDamage: { state: "unavailable" }
+              }
+            ]
+          }
+        ],
         bestParses: [
           {
             character: "Ryii",
@@ -479,10 +483,12 @@ it("accepts a strict applicant dossier request and response", () => {
         bosses: [
           {
             ...validDossier.raids[0]!.bosses[0]!,
-            firstKill: {
-              ...validDossier.raids[0]!.bosses[0]!.firstKill,
-              characters: ["Ryii"]
-            }
+            firstKills: [
+              {
+                ...validDossier.raids[0]!.bosses[0]!.firstKills[0],
+                characters: ["Ryii"]
+              }
+            ]
           }
         ]
       }
@@ -541,12 +547,12 @@ it("retains an unknown historic world rank as null", () => {
   // Break caught: an unavailable historic rank could be converted into a
   // fabricated numeric finding or rejected entirely.
   expect(
-    validDossier.raids[0]?.bosses[0]?.firstKill.historicWorldRank
+    validDossier.raids[0]?.bosses[0]?.firstKills[0]?.historicWorldRank
   ).toBeNull();
   const parsed = applicantDossierSchema.parse(validDossier).raids[0]?.bosses[0];
   expect(parsed?.state).toBe("kill");
   if (parsed?.state !== "kill") throw new Error("expected_verified_kill");
-  expect(parsed.firstKill.historicWorldRank).toBeNull();
+  expect(parsed.firstKills[0]?.historicWorldRank).toBeNull();
 });
 
 it("strictly validates applicant dossier parse summaries", () => {
@@ -711,18 +717,10 @@ it("defines a strict operator collection monitor without internal run fields", (
 });
 
 it("carries a first kill's roster, or the reason there is none, and never a Raider.IO id", () => {
-  const firstKill = {
+  const kill = {
     killedAt: "2026-07-20T17:25:57.301Z",
-    guild: {
-      name: "Fixture Guild Alfa",
-      region: "eu",
-      realm: "twisting-nether"
-    },
-    historicWorldRank: null,
     reportUrl: null,
-    reports: [],
-    characters: [applicantCharacter],
-    parses: []
+    reports: []
   };
   const member = {
     name: "Alfa",
@@ -745,10 +743,15 @@ it("carries a first kill's roster, or the reason there is none, and never a Raid
     vantusCount: 16,
     members: [member]
   };
-  const accepts = (value: unknown) =>
-    dossierFirstKillSchema.safeParse({ ...firstKill, roster: value }).success;
+  const detail = (value: unknown) =>
+    dossierBossEvidenceSchema.safeParse({
+      publishedVersion: "group.fixture",
+      kills: [value],
+      wipes: []
+    }).success;
+  const accepts = (value: unknown) => detail({ ...kill, roster: value });
 
-  expect(dossierFirstKillSchema.safeParse(firstKill).success).toBe(true);
+  expect(detail(kill)).toBe(true);
   expect(accepts(roster)).toBe(true);
   for (const reason of ["private", "no_logged_encounter", "not_read"]) {
     expect(accepts({ state: "unavailable", reason })).toBe(true);
@@ -813,4 +816,26 @@ it("carries a Raider.IO log link on a killed-with kill, and only Raider.IO's (#9
     "https://raider.io/raid-logged-encounters/Tier-MN-1/700001"
   ])
     expect(withLog(url), url).toBe(false);
+});
+
+it("refuses a dossier that repeats a first kill or carries a panel's evidence", () => {
+  // Break caught: the first kill and every report URL were sent twice (#826),
+  // and rosters, reports and wiped nights in every read (#827).
+  const boss = validDossier.raids[0]!.bosses[0]!;
+  const kill = boss.firstKills[0]!;
+  const accepts = (value: unknown) =>
+    applicantDossierSchema.safeParse({
+      ...validDossier,
+      raids: [{ ...validDossier.raids[0], bosses: [value] }]
+    }).success;
+
+  expect(accepts(boss)).toBe(true);
+  expect(accepts({ ...boss, firstKills: [] })).toBe(false);
+  expect(accepts({ ...boss, firstKill: kill })).toBe(false);
+  expect(accepts({ ...boss, wipes: [] })).toBe(false);
+  for (const extra of [{ reportUrls: [] }, { reports: [] }, { roster: {} }]) {
+    expect(accepts({ ...boss, firstKills: [{ ...kill, ...extra }] })).toBe(
+      false
+    );
+  }
 });

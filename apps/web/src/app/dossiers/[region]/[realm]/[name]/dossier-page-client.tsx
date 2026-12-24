@@ -2,6 +2,7 @@
 
 import {
   applicantDossierSchema,
+  dossierBossEvidenceSchema,
   dossierRefreshResponseSchema,
   dossierResearchStatusSchema,
   dossierStartResponseSchema,
@@ -10,6 +11,7 @@ import {
   safeApiErrorSchema,
   type ApplicantDossier,
   type CharacterKey,
+  type DossierBossEvidence,
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
 import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
@@ -18,6 +20,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -33,6 +36,11 @@ import {
   type DossierApiResult,
   type DossierRequestInit
 } from "../../../../../lib/dossier-api";
+import {
+  createBossEvidenceStore,
+  type BossEvidenceAnswer,
+  type BossRef
+} from "../../../../../lib/boss-evidence-store";
 import { createDiscoveryJobPollSchedule } from "../../../../../lib/discovery-job-poll-schedule";
 import { createEvidenceRunWatch } from "../../../../../lib/evidence-run-watch";
 import { patchEvidenceProgress } from "../../../../../lib/evidence-progress-patch";
@@ -82,6 +90,13 @@ type DossierPageClientProps = Readonly<{
   identity: CharacterKey;
   initialDossier: ApplicantDossier | null;
   jobId: string | null;
+  /**
+   * Every boss's evidence, for a dossier that is not read from the API: by
+   * raid and then boss. Absent where each panel reads its own.
+   */
+  bossEvidence?: Readonly<
+    Record<string, Readonly<Record<string, DossierBossEvidence>>>
+  >;
   /** The demo dossier is read-only, so it offers no way to link characters. */
   canAddCharacters?: boolean;
 }>;
@@ -223,6 +238,32 @@ function apiError(response: Response, body: unknown): string {
     : "The dossier could not be loaded.";
 }
 
+/**
+ * One boss's evidence, for the dossier version on show. It takes no
+ * credentials: the route reads no provider, so the visitor's keys have no
+ * reason to travel with it.
+ */
+async function readBossEvidence(
+  identity: CharacterKey,
+  { raidId, bossId }: BossRef,
+  version: string,
+  signal: AbortSignal
+): Promise<BossEvidenceAnswer> {
+  const result = await parseDossierResponse(
+    await fetch(
+      `${dossierApiPath(identity, "raids", raidId, "bosses", bossId)}?version=${encodeURIComponent(version)}`,
+      { cache: "no-store", signal }
+    ),
+    dossierBossEvidenceSchema
+  );
+  if (result.kind === "ok") return { kind: "ready", evidence: result.data };
+  if (result.kind === "unexpected") return { kind: "failed" };
+  if (result.response.status === 409) return { kind: "stale" };
+  return result.response.status === 429
+    ? { kind: "rate_limited", retryAt: retryAtFrom(result.response) }
+    : { kind: "failed" };
+}
+
 export function DossierPageClient(props: DossierPageClientProps) {
   const { identity } = props;
   return (
@@ -237,6 +278,7 @@ function DossierPageState({
   identity,
   initialDossier,
   jobId,
+  bossEvidence,
   canAddCharacters = true
 }: DossierPageClientProps) {
   const [dossier, setDossier] = useState(initialDossier);
@@ -346,20 +388,43 @@ function DossierPageState({
 
   // A manually connected character changes the dossier immediately, so read it
   // back rather than reloading the page and discarding the polls in flight.
+  // Answers whether a dossier at least as new as this read's is on show.
   const refreshDossier = useCallback(
-    async (trigger: DossierReadTrigger = "refresh") => {
+    async (trigger: DossierReadTrigger = "refresh"): Promise<boolean> => {
       const sequence = ++requestSequence.current;
       const result = await readFullDossier(dossierApi, {
         cache: "no-store",
         headers: dossierReadHeaders(trigger)
       });
-      if (result.kind !== "ok" || sequence < appliedSequence.current) return;
+      if (sequence < appliedSequence.current) return true;
+      if (result.kind !== "ok") return false;
       showDossier(result.data, { sequence });
       setPollUnavailable(false);
       setPollStopped(false);
+      return true;
     },
     [dossierApi, showDossier, readFullDossier]
   );
+
+  // One store for the page's life: the key on this component is the character.
+  const [evidenceStore] = useState(() =>
+    createBossEvidenceStore(
+      (boss, version, signal) => {
+        if (!bossEvidence)
+          return readBossEvidence(identity, boss, version, signal);
+        const evidence = bossEvidence[boss.raidId]?.[boss.bossId];
+        return evidence ? { kind: "ready", evidence } : { kind: "failed" };
+      },
+      () =>
+        bossEvidence ? Promise.resolve(false) : refreshDossier("stale-detail")
+    )
+  );
+  // Before paint, so a panel never shows one read's evidence beside another's
+  // kills. A row patched with a run's progress is not a read, and drops none.
+  useLayoutEffect(() => {
+    if (dossier && dossier !== patchedDossier.current)
+      evidenceStore.shown(dossier);
+  }, [dossier, evidenceStore]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1226,6 +1291,7 @@ function DossierPageState({
                 filter={filter}
                 onShowAllCharacters={visibility.showAll}
                 raids={dossier.raids}
+                evidence={evidenceStore}
                 loading={liveEvidence}
                 limitations={dossier.limitations}
                 {...(canAddCharacters

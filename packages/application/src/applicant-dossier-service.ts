@@ -23,6 +23,7 @@ import type {
   EvidenceReservationResult,
   CompletedCharacterEvidence,
   CompletedEvidenceSelection,
+  DossierCharacterEvidence,
   EvidenceRunCredentials,
   EvidenceRunPhase,
   EvidenceRunProgress,
@@ -30,6 +31,7 @@ import type {
   GroupRead,
   RecentDossierSearch,
   Repositories,
+  StoredBossEvidence,
   StoredCharacterMythicKill,
   StoredCharacterMythicWipe,
   StoredCharacterTierBestParse,
@@ -40,7 +42,7 @@ import {
   buildApplicantDossier,
   collectGuildRaidNights,
   collectKilledWithMarks,
-  compactDossierWipes,
+  dossierBossDetail,
   formatCharacterDisplayName,
   canonicalCharacterId,
   groupPageMembers,
@@ -48,9 +50,11 @@ import {
   hasFailureBackoff,
   isAccountWideCuttingEdgeAchievement,
   parseApplicantCharacterUrl,
+  summariseDossierRaids,
   summarizeLimitationEncounters,
   toRaiderIoUrl,
   type CharacterKey,
+  type DossierBossDetail,
   type DossierCuttingEdgeEvidence,
   type DossierKillEvidence,
   type DossierWipeEvidence,
@@ -65,6 +69,11 @@ import { isAbort } from "./abort";
 import type { ApplicationConfig } from "./config";
 import { encryptCredential } from "./credential-encryption";
 import { collectionProgress } from "./collection-progress";
+import {
+  isRootOnlyVersion,
+  publishedVersion,
+  type SnapshotKey
+} from "./dossier-version";
 import {
   createDossierGateways,
   PROVIDER_TIMEOUT_MS,
@@ -139,6 +148,18 @@ export type CreateDossierCommand = CreateSearchCommand;
 export type CreateDossierResult = CreateSearchResult;
 export type ReadDossierResult =
   { kind: "ready"; dossier: ValidatedApplicantDossier } | { kind: "not_ready" };
+/**
+ * One boss's evidence panel (#827). `stale` is any version but the one the
+ * dossier has now, whether older, unknown or malformed.
+ */
+export type ReadBossEvidenceResult =
+  | {
+      kind: "ready";
+      evidence: DossierBossDetail & Readonly<{ publishedVersion: string }>;
+    }
+  | { kind: "stale" }
+  | { kind: "not_found" }
+  | { kind: "not_ready" };
 
 /** What a stored-only read tells the bot about one character's evidence. */
 export type StoredDossierLimitation = {
@@ -293,6 +314,17 @@ export interface ApplicantDossierService {
     overrides?: DossierGatewayOverrides,
     scope?: MeasurementScope
   ): Promise<ReadDossierResult>;
+  /**
+   * One boss's reports, rosters and wiped nights, for a dossier already read
+   * at `version`. Stored evidence only: it reserves nothing and calls no
+   * provider.
+   */
+  readBossEvidence(
+    key: CharacterKey,
+    boss: Readonly<{ raidId: string; bossId: string }>,
+    version: string,
+    scope?: MeasurementScope
+  ): Promise<ReadBossEvidenceResult>;
   setConnectedCharacterExclusion(
     root: CharacterKey,
     input: { characterUrl: string; excluded: boolean },
@@ -727,7 +759,7 @@ async function scheduleCharacterEvidence(
 
 /** The shortfalls a completed publication reports, without any live run. */
 function completedLimitations(
-  completed: CompletedCharacterEvidence | undefined,
+  completed: CompletedCharacterEvidence | DossierCharacterEvidence | undefined,
   attributed: CharacterKey
 ): DossierLimitation[] {
   const limitations: DossierLimitation[] = [];
@@ -793,17 +825,19 @@ async function gatherCharacterEvidence(
   const { reservation: metadata, lightRunId } =
     scheduled ?? (await scheduleCharacterEvidence(character, options));
   const completedMetadata = metadata.completed;
+  // Hydrate exactly the publications selected by the locked reservation.
   const completedEvidence =
     completedMetadata && "snapshotRunId" in completedMetadata
-      ? await options.repositories.evidence.hydrateCompletedEvidence!(
+      ? await options.repositories.evidence.hydrateDossierEvidence!(
           completedMetadata
         )
       : completedMetadata;
-  // Hydrate exactly the publications selected by the locked reservation.
   const reservation = {
     ...metadata,
     completed: completedEvidence
-  } as EvidenceReservationResult;
+  } as EvidenceReservationResult<
+    CompletedCharacterEvidence | DossierCharacterEvidence
+  >;
   const limitations: DossierLimitation[] = [];
   const completed = reservation.completed;
   // The same run `gathering` below is keyed on, so the steps describe exactly
@@ -849,18 +883,19 @@ async function gatherCharacterEvidence(
   return {
     limitations,
     collectedAt: completed?.run.completedAt ?? null,
-    kills:
-      completed?.kills.map((kill) =>
-        cachedKill(kill, attributed, character.key)
-      ) ?? [],
-    wipes: completed?.wipes.map((wipe) => cachedWipe(wipe, attributed)) ?? [],
+    snapshots: [
+      {
+        key: character.key,
+        runId:
+          completedMetadata && "snapshotRunId" in completedMetadata
+            ? completedMetadata.snapshotRunId
+            : (completed?.run.id ?? null)
+      }
+    ],
+    ...encounterEvidence(completed, attributed, character.key),
     tierBests:
       completed?.tierBests.map((tierBest) =>
         cachedTierBest(tierBest, attributed, character.key)
-      ) ?? [],
-    raiderIoFirstKills:
-      completed?.raiderIoFirstKills?.map((kill) =>
-        dossierRaiderIoFirstKill(kill, attributed)
       ) ?? [],
     cuttingEdges: completed?.cuttingEdgesCollected
       ? completed.cuttingEdges
@@ -954,7 +989,63 @@ type IdentityEvidence = EvidenceResult & {
   /** The runs collecting right now, which the page watches (#690). */
   activeRunIds: readonly string[];
   collectionProgress: readonly CollectionPhase[];
+  /** The publication each of the subject's names was read from. */
+  snapshots: readonly SnapshotKey[];
 };
+
+/** The evidence a boss's kills and wipes are built from. */
+type EncounterEvidence = Pick<
+  EvidenceResult,
+  "kills" | "wipes" | "raiderIoFirstKills"
+>;
+
+/** One key's stored encounters, attributed to the subject they are shown under. */
+function encounterEvidence(
+  stored:
+    | Pick<StoredBossEvidence, "kills" | "wipes">
+    | CompletedCharacterEvidence
+    | DossierCharacterEvidence
+    | null
+    | undefined,
+  attributed: CharacterKey,
+  queried: CharacterKey
+): EncounterEvidence {
+  const firstKills =
+    stored && "raiderIoFirstKills" in stored
+      ? stored.raiderIoFirstKills
+      : undefined;
+  return {
+    kills:
+      stored?.kills.map((kill) => cachedKill(kill, attributed, queried)) ?? [],
+    wipes: stored?.wipes.map((wipe) => cachedWipe(wipe, attributed)) ?? [],
+    raiderIoFirstKills:
+      firstKills?.map((kill) => dossierRaiderIoFirstKill(kill, attributed)) ??
+      []
+  };
+}
+
+/** Every name's encounters as the subject's own, the subject's own name first. */
+function mergeEncounterEvidence(
+  results: readonly EncounterEvidence[]
+): EncounterEvidence {
+  return {
+    kills: uniqueBy(
+      results.flatMap((item) => item.kills),
+      (kill) =>
+        kill.reportUrl === null ? null : `${kill.bossId}\0${kill.reportUrl}`
+    ),
+    wipes: uniqueBy(
+      results.flatMap((item) => item.wipes),
+      (wipe) => `${wipe.bossId}\0${wipe.reportUrl}`
+    ),
+    // Every name's collection is attributed to the subject, so one first kill
+    // per boss: the subject's own name first.
+    raiderIoFirstKills: uniqueBy(
+      results.flatMap((item) => item.raiderIoFirstKills),
+      (kill) => `${kill.raidSlug}\0${kill.bossSlug}`
+    )
+  };
+}
 
 function mergeIdentityEvidence(
   results: readonly IdentityEvidence[]
@@ -966,22 +1057,9 @@ function mergeIdentityEvidence(
     item.collectedAt ? [item.collectedAt.getTime()] : []
   );
   return {
-    kills: uniqueBy(
-      results.flatMap((item) => item.kills),
-      (kill) =>
-        kill.reportUrl === null ? null : `${kill.bossId}\0${kill.reportUrl}`
-    ),
-    wipes: uniqueBy(
-      results.flatMap((item) => item.wipes),
-      (wipe) => `${wipe.bossId}\0${wipe.reportUrl}`
-    ),
+    ...mergeEncounterEvidence(results),
+    snapshots: results.flatMap((item) => item.snapshots),
     tierBests: results.flatMap((item) => item.tierBests),
-    // Every name's collection is attributed to the subject, so one first kill
-    // per boss: the subject's own name first.
-    raiderIoFirstKills: uniqueBy(
-      results.flatMap((item) => item.raiderIoFirstKills),
-      (kill) => `${kill.raidSlug}\0${kill.bossSlug}`
-    ),
     cuttingEdges: own.cuttingEdges,
     cuttingEdgesCollected: results.every((item) => item.cuttingEdgesCollected),
     warcraftLogsComplete: results.every((item) => item.warcraftLogsComplete),
@@ -1017,20 +1095,15 @@ async function storedEvidenceFor(
   repositories: Pick<Repositories, "evidence">,
   attributed: CharacterKey
 ): Promise<IdentityEvidence> {
-  const completed = await repositories.evidence.getCompleted(key);
+  const completed = await repositories.evidence.getDossierEvidence(key);
   return {
     limitations: completedLimitations(completed ?? undefined, attributed),
     collectedAt: completed?.run.completedAt ?? null,
-    kills:
-      completed?.kills.map((kill) => cachedKill(kill, attributed, key)) ?? [],
-    wipes: completed?.wipes.map((wipe) => cachedWipe(wipe, attributed)) ?? [],
+    snapshots: [{ key, runId: completed?.snapshotRunId ?? null }],
+    ...encounterEvidence(completed, attributed, key),
     tierBests:
       completed?.tierBests.map((tierBest) =>
         cachedTierBest(tierBest, attributed, key)
-      ) ?? [],
-    raiderIoFirstKills:
-      completed?.raiderIoFirstKills?.map((kill) =>
-        dossierRaiderIoFirstKill(kill, attributed)
       ) ?? [],
     cuttingEdges: completed?.cuttingEdgesCollected
       ? completed.cuttingEdges
@@ -1086,6 +1159,7 @@ async function readStoredEvidence(
         return {
           limitations: [],
           collectedAt: null,
+          snapshots: [],
           kills: [],
           wipes: [],
           tierBests: [],
@@ -1355,6 +1429,8 @@ async function assembleDossier(options: {
    * the result, because the dossier is validated once, here (#828).
    */
   pageFields?: Pick<ContractApplicantDossier, "groupStale" | "rejected">;
+  /** Only the submitted character is covered, whoever it is connected to. */
+  rootOnly?: boolean;
   /** The roster is unknown and only durable evidence for the submitted root is shown. */
   rootOnlyStoredEvidence?: boolean;
   repositories: Pick<
@@ -1697,14 +1773,20 @@ async function assembleDossier(options: {
       })
     );
     const contractDossier = await stage("assembleValidate", () => {
-      const compacted = compactDossierWipes(dossier);
       // The dossier's only validation, so everything sent must go in here.
-      // Wipes are folded first: a boss holds every stored pull, and only the
-      // few that are kept are worth validating (#828).
+      // Summarised first: the reports, rosters and wiped nights are read per
+      // boss, so they are neither validated nor sent (#827, #828).
       return parseApplicantDossier({
-        ...compacted,
+        ...dossier,
         ...options.pageFields,
-        raids: compacted.raids.map((raid) => {
+        publishedVersion: publishedVersion(
+          options.rootOnly ? "root" : "group",
+          options.subjects.map((subject, index) => ({
+            key: subject.key,
+            snapshots: evidence[index]!.snapshots
+          }))
+        ),
+        raids: summariseDossierRaids(dossier).map((raid) => {
           const tierSearch = tierSearches.get(raid.raidId);
           return tierSearch ? { ...raid, tierSearch } : raid;
         }),
@@ -1950,6 +2032,7 @@ export function createApplicantDossierService(options: {
           ? "Linked-character research is pending; stored evidence is shown only for the submitted character."
           : "Linked-character research is still running; this evidence covers only the submitted character."
       },
+      rootOnly: true,
       rootOnlyStoredEvidence: hasStoredEvidence,
       ...context
     });
@@ -2736,6 +2819,107 @@ export function createApplicantDossierService(options: {
         ...assemblyContext(repositories, signal, overrides, scope)
       });
       return { kind: "ready", dossier };
+    },
+
+    async readBossEvidence(key, boss, version, scope) {
+      const repositories = scopedRepositories(scope);
+      // The same characters the dossier was read for: a page still showing the
+      // submitted character alone asks for that character's evidence alone.
+      let subjects: readonly DossierSubject[];
+      const rootOnly = isRootOnlyVersion(version);
+      if (rootOnly) {
+        if (await repositories.suppressions.isActive(key, new Date()))
+          return { kind: "not_ready" };
+        subjects = [rootOnlySubject(key)];
+      } else {
+        const resolved = await resolveSubjects(
+          key,
+          repositories,
+          options.config
+        );
+        // No group to show any more: a re-read decides what this page is now.
+        if (!resolved) return { kind: "stale" };
+        subjects = resolved.selected;
+      }
+      const keysOf = (subject: DossierSubject) => [
+        subject.key,
+        ...(subject.warcraftLogsAliases ?? [])
+      ];
+      const newest = new Map(
+        (
+          await repositories.evidence.snapshotRunIds(subjects.flatMap(keysOf))
+        ).map((item) => [canonicalCharacterId(item.key), item.runId])
+      );
+      const snapshotsOf = (subject: DossierSubject): SnapshotKey[] =>
+        keysOf(subject).map((candidate) => ({
+          key: candidate,
+          runId: newest.get(canonicalCharacterId(candidate)) ?? null
+        }));
+      const current = publishedVersion(
+        rootOnly ? "root" : "group",
+        subjects.map((subject) => ({
+          key: subject.key,
+          snapshots: snapshotsOf(subject)
+        }))
+      );
+      if (current !== version) return { kind: "stale" };
+      // From exactly the publications the version names, so a collection that
+      // publishes from here on cannot be mixed in.
+      const stored = await repositories.evidence.bossEvidence(
+        [...new Set(newest.values())],
+        boss
+      );
+      const assemble = (): ReadBossEvidenceResult => {
+        const evidence = subjects.map((subject) =>
+          mergeEncounterEvidence(
+            snapshotsOf(subject).map((snapshot) =>
+              encounterEvidence(
+                snapshot.runId === null ? null : stored.get(snapshot.runId),
+                subject.key,
+                snapshot.key
+              )
+            )
+          )
+        );
+        const kills = evidence.flatMap((item) => item.kills);
+        const wipes = evidence.flatMap((item) => item.wipes);
+        const raiderIoFirstKills = evidence.flatMap(
+          (item) => item.raiderIoFirstKills
+        );
+        scope?.increment("assembledKills", kills.length);
+        scope?.increment("assembledWipes", wipes.length);
+        scope?.increment("assembledFirstKills", raiderIoFirstKills.length);
+        const detail = dossierBossDetail(
+          buildApplicantDossier({
+            root: key,
+            characters: subjects.map(
+              ({ key, displayName, className, guild, raiderIoUrl }) => ({
+                key,
+                displayName,
+                className,
+                guild,
+                raiderIoUrl
+              })
+            ),
+            kills,
+            wipes,
+            raiderIoFirstKills,
+            cuttingEdges: [],
+            limitations: []
+          }),
+          boss.raidId,
+          boss.bossId
+        );
+        return detail
+          ? {
+              kind: "ready",
+              evidence: { publishedVersion: version, ...detail }
+            }
+          : { kind: "not_found" };
+      };
+      return scope
+        ? scope.time("assemble", () => Promise.resolve(assemble()))
+        : assemble();
     }
   };
 }

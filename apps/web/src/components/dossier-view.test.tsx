@@ -31,6 +31,7 @@ import { DossierPageClient } from "../app/dossiers/[region]/[realm]/[name]/dossi
 
 const dossier: ApplicantDossier = {
   root: { region: "eu", realm: "silvermoon", name: "ryii" },
+  publishedVersion: "g.test",
   research: {
     state: "complete",
     message: "Linked-character research is complete."
@@ -64,17 +65,20 @@ const dossier: ApplicantDossier = {
           bossOrder: 8,
           imageUrl: null,
           state: "kill",
-          firstKill: {
-            killedAt: "2025-01-14T20:30:00.000Z",
-            guild: { name: "Arachnid", region: "eu", realm: "Silvermoon" },
-            historicWorldRank: 147,
-            reportUrl: "https://www.warcraftlogs.com/reports/abc123",
-            characters: [
-              { region: "eu", realm: "silvermoon", name: "ryii" },
-              { region: "eu", realm: "draenor", name: "ryalts" }
-            ],
-            parses: []
-          },
+          latestWipes: [],
+          firstKills: [
+            {
+              killedAt: "2025-01-14T20:30:00.000Z",
+              guild: { name: "Arachnid", region: "eu", realm: "Silvermoon" },
+              historicWorldRank: 147,
+              reportUrl: "https://www.warcraftlogs.com/reports/abc123",
+              characters: [
+                { region: "eu", realm: "silvermoon", name: "ryii" },
+                { region: "eu", realm: "draenor", name: "ryalts" }
+              ],
+              parses: []
+            }
+          ],
           bestParses: []
         },
         {
@@ -83,14 +87,17 @@ const dossier: ApplicantDossier = {
           bossOrder: 5,
           imageUrl: null,
           state: "kill",
-          firstKill: {
-            killedAt: "2025-01-10T20:30:00.000Z",
-            guild: null,
-            historicWorldRank: null,
-            reportUrl: null,
-            characters: [{ region: "eu", realm: "silvermoon", name: "ryii" }],
-            parses: []
-          },
+          latestWipes: [],
+          firstKills: [
+            {
+              killedAt: "2025-01-10T20:30:00.000Z",
+              guild: null,
+              historicWorldRank: null,
+              reportUrl: null,
+              characters: [{ region: "eu", realm: "silvermoon", name: "ryii" }],
+              parses: []
+            }
+          ],
           bestParses: []
         }
       ]
@@ -138,17 +145,13 @@ const sameNamedDossier: ApplicantDossier = {
         if (boss.state !== "kill") return boss;
         return {
           ...boss,
-          firstKill: {
-            ...boss.firstKill,
-            characters: [dossier.root]
-          },
           firstKills: [
             {
-              ...boss.firstKill,
+              ...boss.firstKills[0]!,
               characters: [dossier.root]
             },
             {
-              ...boss.firstKill,
+              ...boss.firstKills[0]!,
               killedAt: "2025-01-15T20:30:00.000Z",
               characters: [sameNamedPriest.key]
             }
@@ -183,6 +186,43 @@ describe("DossierPageClient", () => {
     render(
       <DossierPageClient
         identity={dossier.root}
+        bossEvidence={{
+          "nerub-ar-palace": {
+            ansurek: {
+              publishedVersion: "g.test",
+              kills: [
+                {
+                  killedAt: "2025-01-14T20:30:00.000Z",
+                  reportUrl: "https://www.warcraftlogs.com/reports/abc123",
+                  reports: [
+                    {
+                      reportUrl: "https://www.warcraftlogs.com/reports/abc123",
+                      source: "guild_log",
+                      uploader: null,
+                      guild: {
+                        name: "Arachnid",
+                        region: "eu",
+                        realm: "Silvermoon"
+                      }
+                    }
+                  ]
+                }
+              ],
+              wipes: []
+            },
+            sikran: {
+              publishedVersion: "g.test",
+              kills: [
+                {
+                  killedAt: "2025-01-10T20:30:00.000Z",
+                  reportUrl: null,
+                  reports: []
+                }
+              ],
+              wipes: []
+            }
+          }
+        }}
         initialDossier={dossier}
         jobId={null}
       />
@@ -242,7 +282,7 @@ describe("DossierPageClient", () => {
     });
     openEvidencePanels(evidence);
     expect(
-      within(evidence).getByRole("link", {
+      await within(evidence).findByRole("link", {
         name: "View Warcraft Logs report (opens in a new tab)"
       })
     ).toHaveAttribute("href", "https://www.warcraftlogs.com/reports/abc123");
@@ -282,7 +322,7 @@ describe("DossierPageClient", () => {
       screen.getByText("Sikran").closest("article")!
     ).getByText("Reports", { selector: "dt" });
     expect(
-      within(sikranReportsLabel.parentElement!).getByText(
+      await within(sikranReportsLabel.parentElement!).findByText(
         "No public logs found"
       )
     ).toBeVisible();

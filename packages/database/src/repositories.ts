@@ -783,6 +783,16 @@ export interface StoredCharacterRaiderIoFirstKill extends CharacterRaiderIoFirst
   encounter: PublishedRaiderIoLoggedEncounter | null;
 }
 
+/** A stored encounter without its raiders: only whether any may be shown (#827). */
+export type SummarisedRaiderIoLoggedEncounter = Omit<
+  StoredRaiderIoLoggedEncounter,
+  "members" | "roleCounts"
+> &
+  Readonly<{ rosterShown: boolean }>;
+
+export type SummarisedRaiderIoFirstKill = CharacterRaiderIoFirstKillInput &
+  Readonly<{ encounter: SummarisedRaiderIoLoggedEncounter | null }>;
+
 /**
  * Every code the Raider.IO logged-encounter phase can fall short with, the
  * same set as `RaiderIoEvidenceLimitation`. The cost table's CHECK holds it
@@ -845,6 +855,30 @@ export interface CompletedCharacterEvidence {
   raiderIoFirstKills?: readonly StoredCharacterRaiderIoFirstKill[];
   wipeCapable: boolean;
 }
+
+/**
+ * A publication as a dossier read needs it (#827): no raiders, no uploaders,
+ * and of the wiped pulls only the newest of each night in each report.
+ */
+export type DossierCharacterEvidence = Omit<
+  CompletedCharacterEvidence,
+  "raiderIoFirstKills"
+> &
+  Readonly<{
+    /**
+     * The newest publication, which every row here was loaded from. After a
+     * tier search it is not `run`, which stays the last full collection.
+     */
+    snapshotRunId: string;
+    raiderIoFirstKills: readonly SummarisedRaiderIoFirstKill[];
+  }>;
+
+/** One publication's whole evidence for one boss. */
+export type StoredBossEvidence = Readonly<{
+  kills: readonly StoredCharacterMythicKill[];
+  wipes: readonly StoredCharacterMythicWipe[];
+  raiderIoFirstKills: readonly StoredCharacterRaiderIoFirstKill[];
+}>;
 
 /**
  * `kind` answers "is the stored evidence usable" and `active` answers "is a
@@ -1359,10 +1393,33 @@ export interface EvidenceRepository {
     prepareNewRun?: EvidenceRunPreparation,
     measureReadStep?: EvidenceReadStepMeasurement
   ): Promise<EvidenceReservationResult<CompletedEvidenceSelection>>;
-  hydrateCompletedEvidence?(
+  /** A selected publication, holding only what a dossier read shows (#827). */
+  hydrateDossierEvidence?(
     selection: CompletedEvidenceSelection,
     measureReadStep?: EvidenceReadStepMeasurement
-  ): Promise<CompletedCharacterEvidence>;
+  ): Promise<DossierCharacterEvidence>;
+  /** `getCompleted`, holding only what a dossier read shows. */
+  getDossierEvidence(
+    key: CharacterKey,
+    measureReadStep?: EvidenceReadStepMeasurement
+  ): Promise<DossierCharacterEvidence | null>;
+  /**
+   * Each key's newest publication, the `snapshotRunId` its evidence is loaded
+   * from. A key nothing has been published for is left out.
+   */
+  snapshotRunIds(
+    keys: readonly CharacterKey[]
+  ): Promise<readonly Readonly<{ key: CharacterKey; runId: string }>[]>;
+  /**
+   * What these publications hold for one boss, by run. Rows are immutable once
+   * published, so the answer never mixes in a newer publication; rosters alone
+   * follow today's suppressions and guild privacy.
+   */
+  bossEvidence(
+    runIds: readonly string[],
+    boss: Readonly<{ raidId: string; bossId: string }>,
+    measureReadStep?: EvidenceReadStepMeasurement
+  ): Promise<ReadonlyMap<string, StoredBossEvidence>>;
   completedSettlementKills?(
     selection: CompletedEvidenceSelection
   ): Promise<readonly EvidenceSettlementKill[]>;

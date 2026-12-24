@@ -154,7 +154,9 @@ export type DossierLoggedEncounter = Readonly<{
         /** The raiders a dossier may name: suppressed ones already left out. */
         members: readonly DossierRosterMember[];
       }>
-    | Readonly<{ state: "private" }>;
+    | Readonly<{ state: "private" }>
+    /** A dossier read asks only whether the roster can be shown (#827). */
+    | Readonly<{ state: "not_loaded"; shown: boolean }>;
 }>;
 /**
  * One Raider.IO Mythic first kill of a dossier character (#732). `read` is
@@ -206,7 +208,9 @@ export type ApplicantDossierKillRoster =
   | Readonly<{
       state: "unavailable";
       reason: "private" | "no_logged_encounter" | "not_read";
-    }>;
+    }>
+  /** Built without its raiders. Never sent: a summary says only that it exists. */
+  | Readonly<{ state: "not_loaded" }>;
 export type BuildApplicantDossierInput = Readonly<{
   root: CharacterKey;
   characters: readonly DossierCharacter[];
@@ -454,6 +458,16 @@ function catalogueEncounter(evidence: {
   return lookupRaidEncounterForEvidence(evidence);
 }
 
+/** Whether the dossier files stored evidence under this boss. */
+export function isBossEvidence(
+  evidence: Parameters<typeof catalogueEncounter>[0],
+  raidId: string,
+  bossId: string
+): boolean {
+  const placed = catalogueEncounter(evidence);
+  return placed?.raidId === raidId && placed.bossId === bossId;
+}
+
 function currentness(killedAt: string, raidId: string): boolean | null {
   return currentContentEligibilityByRaidId(killedAt, raidId);
 }
@@ -486,6 +500,7 @@ function killRoster(
   const read = firsts.find((first) => first.encounter.state === "read");
   if (read?.encounter.state === "read") {
     const encounter = read.encounter.encounter;
+    if (encounter.roster.state === "not_loaded") return { state: "not_loaded" };
     // Suppressed raiders are already off the list. What is left is judged by
     // the one rule the client judged the response by, so a list left with
     // nobody to name reads as hidden, never as "nobody was there".

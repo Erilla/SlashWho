@@ -1,6 +1,8 @@
 import type { StructuredLogger } from "./log-levels";
 import type { SearchService } from "./search-service";
 import type {
+  CompletedCharacterEvidence,
+  DossierCharacterEvidence,
   GroupRead,
   GroupReadRepository,
   DiscoveryRun,
@@ -97,6 +99,31 @@ function storedSnapshot(
     refreshedAt: new Date("2026-09-11T12:00:00.000Z"),
     characterCount: characters.length,
     characters
+  };
+}
+
+/** A stored publication as the database hands it to a dossier read. */
+function dossierEvidenceOf(
+  completed: CompletedCharacterEvidence
+): DossierCharacterEvidence {
+  return {
+    ...completed,
+    snapshotRunId: completed.run.id,
+    raiderIoFirstKills: (completed.raiderIoFirstKills ?? []).map(
+      ({ encounter, ...kill }) => {
+        if (!encounter) return { ...kill, encounter };
+        const { members, roleCounts, ...summary } = encounter;
+        void roleCounts;
+        return {
+          ...kill,
+          encounter: {
+            ...summary,
+            rosterShown:
+              encounter.rosterState === "available" && members.length > 0
+          }
+        };
+      }
+    )
   };
 }
 
@@ -437,7 +464,8 @@ function fixture(
     recentSearches: {
       record: vi.fn().mockResolvedValue(undefined),
       listRecent: vi.fn().mockResolvedValue([])
-    }
+    },
+    suppressions: { isActive: vi.fn().mockResolvedValue(false) }
   } as unknown as Repositories & { groupReads: GroupReadRepository };
   // Dossier reads resolve from the group read only (#932): the mocks answer
   // it with the group their snapshots and manual connections make.
@@ -454,6 +482,41 @@ function fixture(
         if ((await answer?.(key))?.run.completedAt) found.push(key);
       return found;
     }
+  );
+  // What a dossier reads of a publication is part of what is stored for it.
+  repositories.evidence.getDossierEvidence = vi.fn(async (key) => {
+    const completed = await repositories.evidence.getCompleted(key);
+    return completed && dossierEvidenceOf(completed);
+  });
+  repositories.evidence.snapshotRunIds = vi.fn(
+    async (keys: readonly CharacterKey[]) =>
+      (
+        await Promise.all(
+          keys.map(async (key) => {
+            // The reservation's own answer, without counting as one.
+            const { completed } = await vi
+              .mocked(repositories.evidence.reserve)
+              .getMockImplementation()!({ key } as never);
+            return completed ? [{ key, runId: completed.run.id }] : [];
+          })
+        )
+      ).flat()
+  );
+  repositories.evidence.bossEvidence = vi.fn(
+    async (runIds: readonly string[]) =>
+      new Map(
+        runIds.map((runId) => [
+          runId,
+          {
+            kills: [
+              ...(options.includeCachedKills === false ? [] : cachedKills),
+              ...(options.additionalKills ?? [])
+            ],
+            wipes: options.wipes ?? [],
+            raiderIoFirstKills: options.raiderIoFirstKills ?? []
+          }
+        ])
+      )
   );
   const search = {
     create: vi.fn().mockResolvedValue({
@@ -560,7 +623,7 @@ function raidWithKill(firstKill: Record<string, unknown>) {
     bosses: expect.arrayContaining([
       expect.objectContaining({
         state: "kill",
-        firstKill: expect.objectContaining(firstKill)
+        firstKills: expect.arrayContaining([expect.objectContaining(firstKill)])
       })
     ])
   });
@@ -707,8 +770,8 @@ describe("a stale dossier read (#540)", () => {
                 fightUrl
               }))
         );
-        repositories.evidence.hydrateCompletedEvidence = async (selection) =>
-          completed.get(selection.snapshotRunId)!;
+        repositories.evidence.hydrateDossierEvidence = async (selection) =>
+          dossierEvidenceOf(completed.get(selection.snapshotRunId)!);
       }
 
       await dossiers.read(root);
@@ -997,7 +1060,9 @@ describe("applicant dossier service", () => {
       const input = parse.mock.calls[0]![0] as ApplicantDossier;
       const wipesIn = (dossier: ApplicantDossier) =>
         dossier.raids.flatMap((raid) =>
-          raid.bosses.flatMap((boss) => ("wipes" in boss ? boss.wipes : []))
+          raid.bosses.flatMap((boss) =>
+            "latestWipes" in boss ? boss.latestWipes : []
+          )
         );
       expect(wipesIn(input)).toMatchObject([
         { attemptedAt: "2024-09-01T20:12:00.000Z", characters: [root, alt] }
@@ -1060,9 +1125,9 @@ describe("applicant dossier service", () => {
     ).toMatchObject({
       state: "wipe",
       wipe: {
-        characters: [root, alt],
-        source: "guild_log",
-        uploader: "Dorian"
+        attemptedAt: "2024-09-01T20:00:00.000Z",
+        reportUrl: "https://www.warcraftlogs.com/reports/wipe#fight=5",
+        characters: [root, alt]
       }
     });
     expect(nerubar.bosses.find((boss) => boss.bossOrder === 1)).toMatchObject({
@@ -1382,13 +1447,15 @@ describe("applicant dossier service", () => {
       .find((boss) => boss.bossName === "Midnight Falls");
     expect(midnightFalls).toMatchObject({
       state: "kill",
-      firstKill: {
-        killedAt: "2026-07-20T17:25:57.301Z",
-        guild: killGuild,
-        reportUrl: null,
-        parses: [],
-        roster: { state: "unavailable", reason: "private" }
-      }
+      firstKills: [
+        {
+          killedAt: "2026-07-20T17:25:57.301Z",
+          guild: killGuild,
+          reportUrl: null,
+          parses: [],
+          hasRoster: true
+        }
+      ]
     });
     // No Warcraft Logs kill accounts for it, so guild history marks it as a
     // "killed with" night and leaves the guild bars alone (#921).
@@ -5825,13 +5892,11 @@ describe("reader evidence scheduling", () => {
       release = resolve;
     });
     const hydrated: string[] = [];
-    repositories.evidence.hydrateCompletedEvidence = vi.fn(
-      async (selection) => {
-        hydrated.push(selection.snapshotRunId);
-        if (selection.snapshotRunId === "ryii") await gate;
-        return selections.get(selection.snapshotRunId)!;
-      }
-    );
+    repositories.evidence.hydrateDossierEvidence = vi.fn(async (selection) => {
+      hydrated.push(selection.snapshotRunId);
+      if (selection.snapshotRunId === "ryii") await gate;
+      return dossierEvidenceOf(selections.get(selection.snapshotRunId)!);
+    });
     const reading = dossiers.read(root);
     try {
       await vi.waitFor(() => expect(hydrated).toContain("ryalts"));
@@ -5841,6 +5906,285 @@ describe("reader evidence scheduling", () => {
     }
     await reading;
     expect(hydrated).toEqual(["ryii", "ryalts"]);
+  });
+});
+
+describe("a boss's evidence, read on demand (#827)", () => {
+  const boss = { raidId: "1273", bossId: "2599" };
+  const pull = (fight: number): StoredCharacterMythicWipe => ({
+    id: `10000000-0000-4000-8000-0000000001${fight}`,
+    raidId: "42",
+    raidName: "Nerub-ar Palace",
+    bossId: "2599",
+    bossName: "Sikran",
+    journalBossId: "2599",
+    bossOrder: 5,
+    attemptedAt: `2024-09-01T20:${fight}:00.000Z`,
+    reportUrl: "https://www.warcraftlogs.com/reports/wipe",
+    fightUrl: `https://www.warcraftlogs.com/reports/wipe#fight=${fight}`,
+    guild: null,
+    uploader: "Dorian"
+  });
+  const loggedKill = (
+    members: readonly string[]
+  ): StoredCharacterRaiderIoFirstKill => ({
+    raidSlug: "tier-mn-1",
+    bossSlug: "midnight-falls",
+    killedAt: "2026-07-20T17:25:57.301Z",
+    guild: { name: "Alfa Guild", realm: "twisting-nether", region: "eu" },
+    loggedEncounterId: 700_001,
+    encounterState: "read",
+    encounterLimitationCode: null,
+    presenceChecked: true,
+    historicWorldRank: null,
+    historicRankCheckedAt: null,
+    encounter: {
+      loggedEncounterId: 700_001,
+      raidSlug: "tier-mn-1",
+      bossSlug: "midnight-falls",
+      pulledAt: "2026-07-20T17:17:29.977Z",
+      defeatedAt: "2026-07-20T17:25:57.301Z",
+      durationMs: 507_324,
+      guild: { name: "Alfa Guild", realm: "twisting-nether", region: "eu" },
+      itemLevel: { average: 290.312, min: 284.938, max: 293.062 },
+      deathCount: 0,
+      vantusCount: 0,
+      shareRaidUntil: null,
+      rosterState: "available",
+      members: members.map((name, index) => ({
+        raiderIoCharacterId: 424_242 + index,
+        name,
+        realm: "draenor",
+        region: "eu",
+        className: "Demon Hunter",
+        specName: "Havoc",
+        role: "dps",
+        itemLevel: 290.5
+      })),
+      roleCounts: { tank: 2, healer: 4, dps: 14 },
+      readAt: "2026-09-28T12:00:00.000Z"
+    }
+  });
+
+  async function readReady(
+    dossiers: ReturnType<typeof fixture>["dossiers"]
+  ): Promise<ApplicantDossier> {
+    const result = await dossiers.read(root);
+    if (result.kind !== "ready") throw new Error("dossier_not_ready");
+    return result.dossier;
+  }
+  const bossesOf = (dossier: ApplicantDossier) =>
+    dossier.raids.flatMap((raid) =>
+      raid.bosses.map((item) => ({ raidId: raid.raidId, item }))
+    );
+
+  it("answers every boss the dossier shows, and calls no provider for it", async () => {
+    // Break caught: a panel that listed other kills than its closed card, or
+    // a read of stored evidence that queued a collection or spent a request.
+    const { dossiers, repositories, blizzard, raiderio, ...queue } = fixture({
+      wipes: [pull(10), pull(11), pull(12)],
+      raiderIoFirstKills: [loggedKill(["Alfa", "Bravo"])]
+    });
+    const dossier = await readReady(dossiers);
+    vi.mocked(repositories.evidence.reserve).mockClear();
+    vi.mocked(blizzard.getCompletedAchievements).mockClear();
+    vi.mocked(raiderio.getMythicBossRankings).mockClear();
+    queue.enqueueCharacterEvidence.mockClear();
+
+    const states = new Set<string>();
+    for (const { raidId, item } of bossesOf(dossier)) {
+      const detail = await dossiers.readBossEvidence(
+        root,
+        { raidId, bossId: item.bossId },
+        dossier.publishedVersion
+      );
+      states.add(item.state);
+      if (item.state !== "kill" && item.state !== "wipe") {
+        expect(detail).toEqual({ kind: "not_found" });
+        continue;
+      }
+      if (detail.kind !== "ready") throw new Error(detail.kind);
+      expect(detail.evidence.publishedVersion).toBe(dossier.publishedVersion);
+      expect(
+        detail.evidence.kills.map((kill) => [
+          kill.killedAt,
+          kill.reportUrl,
+          kill.roster !== undefined
+        ])
+      ).toEqual(
+        item.state === "kill"
+          ? item.firstKills.map((kill) => [
+              kill.killedAt,
+              kill.reportUrl,
+              kill.hasRoster === true
+            ])
+          : []
+      );
+      expect(detail.evidence.wipes[0]?.attemptedAt).toBe(
+        item.latestWipes[0]?.attemptedAt
+      );
+    }
+    expect(states).toEqual(new Set(["kill", "wipe", "no_logs"]));
+    expect(repositories.evidence.reserve).not.toHaveBeenCalled();
+    expect(queue.enqueueCharacterEvidence).not.toHaveBeenCalled();
+    expect(blizzard.getCompletedAchievements).not.toHaveBeenCalled();
+    expect(raiderio.getMythicBossRankings).not.toHaveBeenCalled();
+  });
+
+  it("carries the uploader and the reports only the panel shows", async () => {
+    const { dossiers } = fixture({ wipes: [pull(10)] });
+    const { publishedVersion } = await readReady(dossiers);
+    await expect(
+      dossiers.readBossEvidence(root, boss, publishedVersion)
+    ).resolves.toMatchObject({
+      kind: "ready",
+      evidence: {
+        kills: [],
+        wipes: [
+          {
+            uploader: "Dorian",
+            source: "personal_log",
+            characters: [root, alt]
+          }
+        ]
+      }
+    });
+  });
+
+  it("refuses every version but the one shown now", async () => {
+    const { dossiers, repositories } = fixture({ wipes: [pull(10)] });
+    const { publishedVersion } = await readReady(dossiers);
+    for (const version of ["", "g.unknown", `${publishedVersion}x`, "r."])
+      await expect(
+        dossiers.readBossEvidence(root, boss, version)
+      ).resolves.toEqual({ kind: "stale" });
+    expect(repositories.evidence.bossEvidence).not.toHaveBeenCalled();
+  });
+
+  it("goes stale when a tier search publishes, though the last full run stays", async () => {
+    // Break caught: a version made from the full run's id. A tier search
+    // publishes a new snapshot and leaves that run in place, so the panel
+    // would be answered with evidence the closed card does not show.
+    const { dossiers, repositories } = fixture({ wipes: [pull(10)] });
+    const before = await readReady(dossiers);
+    vi.mocked(repositories.evidence.snapshotRunIds).mockImplementation(
+      async (keys) => keys.map((key) => ({ key, runId: `search-${key.name}` }))
+    );
+    await expect(
+      dossiers.readBossEvidence(root, boss, before.publishedVersion)
+    ).resolves.toEqual({ kind: "stale" });
+
+    // The re-read shows the search's own publication, and says so.
+    const reserve = vi.mocked(repositories.evidence.reserve);
+    const evidence = new Map<string, DossierCharacterEvidence>();
+    repositories.evidence.reserveForScheduling = vi.fn(async (input) => {
+      const full = await reserve(input);
+      const completed = full.completed!;
+      evidence.set(input.key.name, dossierEvidenceOf(completed));
+      return {
+        ...full,
+        completed: {
+          run: completed.run,
+          evidenceVersion: 2,
+          snapshotRunId: `search-${input.key.name}`,
+          wipeCapable: true
+        }
+      } as never;
+    });
+    repositories.evidence.hydrateDossierEvidence = async (selection) =>
+      evidence.get(selection.snapshotRunId.replace("search-", ""))!;
+    const after = await readReady(dossiers);
+    expect(after.publishedVersion).not.toBe(before.publishedVersion);
+    await expect(
+      dossiers.readBossEvidence(root, boss, after.publishedVersion)
+    ).resolves.toMatchObject({ kind: "ready" });
+  });
+
+  it("goes stale when the characters shown change", async () => {
+    const { dossiers, repositories } = fixture({ wipes: [pull(10)] });
+    const { publishedVersion } = await readReady(dossiers);
+    vi.mocked(
+      repositories.manualConnections.listDiscoveredExclusions!
+    ).mockResolvedValue([alt]);
+    await expect(
+      dossiers.readBossEvidence(root, boss, publishedVersion)
+    ).resolves.toEqual({ kind: "stale" });
+  });
+
+  it("covers the submitted character alone under an initial read's version", async () => {
+    const { dossiers, repositories } = fixture({ wipes: [pull(10)] });
+    const initial = await dossiers.readInitial(root);
+    if (initial.kind !== "ready") throw new Error("dossier_not_ready");
+    const { publishedVersion } = initial.dossier;
+    await expect(
+      dossiers.readBossEvidence(root, boss, publishedVersion)
+    ).resolves.toMatchObject({
+      kind: "ready",
+      evidence: { wipes: [{ characters: [root] }] }
+    });
+    expect((await readReady(dossiers)).publishedVersion).not.toBe(
+      publishedVersion
+    );
+
+    vi.mocked(repositories.suppressions.isActive).mockResolvedValue(true);
+    await expect(
+      dossiers.readBossEvidence(root, boss, publishedVersion)
+    ).resolves.toEqual({ kind: "not_ready" });
+  });
+
+  it("reads the roster afresh, so one hidden since is not shown under the same version", async () => {
+    // Break caught: treating an equal version as an equal roster. Rosters
+    // follow today's suppressions and guild privacy, which no version names.
+    const kill = loggedKill(["Alfa", "Bravo"]);
+    const { dossiers, repositories } = fixture({
+      includeCachedKills: false,
+      raiderIoFirstKills: [kill]
+    });
+    const dossier = await readReady(dossiers);
+    const midnight = bossesOf(dossier).find(
+      ({ item }) => item.bossName === "Midnight Falls"
+    )!;
+    const read = () =>
+      dossiers.readBossEvidence(
+        root,
+        { raidId: midnight.raidId, bossId: midnight.item.bossId },
+        dossier.publishedVersion
+      );
+    const first = await read();
+    expect(first).toMatchObject({
+      evidence: { kills: [{ roster: { state: "available" } }] }
+    });
+    expect(JSON.stringify(first)).toContain("Bravo");
+
+    vi.mocked(repositories.evidence.bossEvidence).mockImplementation(
+      async (runIds) =>
+        new Map(
+          runIds.map((runId) => [
+            runId,
+            {
+              kills: [],
+              wipes: [],
+              raiderIoFirstKills: [
+                {
+                  ...kill,
+                  encounter: {
+                    ...kill.encounter!,
+                    rosterState: "private" as const,
+                    members: []
+                  }
+                }
+              ]
+            }
+          ])
+        )
+    );
+    const second = await read();
+    expect(second).toMatchObject({
+      evidence: {
+        kills: [{ roster: { state: "unavailable", reason: "private" } }]
+      }
+    });
+    expect(JSON.stringify(second)).not.toContain("Bravo");
   });
 });
 

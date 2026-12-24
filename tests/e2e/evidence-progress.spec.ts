@@ -14,6 +14,7 @@ test("progress patches and coalesced poll reads never start research", async ({
   const readPath = "/api/dossiers/eu/silvermoon/progresspatch";
   const shown: ApplicantDossier = {
     root: key,
+    publishedVersion: "g.test",
     research: {
       state: "complete",
       message: "Linked-character research is complete."

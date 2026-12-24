@@ -34,6 +34,7 @@ function evidence(
 function dossier(overrides: Partial<ApplicantDossier> = {}): ApplicantDossier {
   return {
     root,
+    publishedVersion: "g.test",
     research: { state: "complete", message: "Complete." },
     characters: [
       {
@@ -134,14 +135,17 @@ function raidOf(
         bossOrder: 1,
         imageUrl: null,
         state: "kill",
-        firstKill: {
-          killedAt,
-          guild: null,
-          historicWorldRank: null,
-          reportUrl: "https://www.warcraftlogs.com/reports/example",
-          characters: [root],
-          parses: []
-        },
+        latestWipes: [],
+        firstKills: [
+          {
+            killedAt,
+            guild: null,
+            historicWorldRank: null,
+            reportUrl: "https://www.warcraftlogs.com/reports/example",
+            characters: [root],
+            parses: []
+          }
+        ],
         bestParses: []
       }
     ]
@@ -165,7 +169,8 @@ function killsOf(
   return demo.raids.flatMap((raid) =>
     raid.bosses.flatMap((boss) => {
       if (boss.state !== "kill") return [];
-      const keys = characterKeys ?? boss.firstKill.characters;
+      const firstKill = boss.firstKills.at(-1)!;
+      const keys = characterKeys ?? firstKill.characters;
       return keys.map((character) => ({
         raidId: raid.raidId,
         raidName: raid.raidName,
@@ -174,10 +179,10 @@ function killsOf(
         journalBossId: null,
         bossOrder: boss.bossOrder,
         character,
-        killedAt: boss.firstKill.killedAt,
-        guild: boss.firstKill.guild,
-        historicWorldRank: boss.firstKill.historicWorldRank,
-        reportUrl: boss.firstKill.reportUrl,
+        killedAt: firstKill.killedAt,
+        guild: firstKill.guild,
+        historicWorldRank: firstKill.historicWorldRank,
+        reportUrl: firstKill.reportUrl,
         performance: {
           damage: { state: "unavailable" as const },
           healing: { state: "unavailable" as const },
@@ -718,7 +723,10 @@ describe("botDossierSummaryOf", () => {
           boss.state === "kill"
             ? {
                 ...boss,
-                firstKill: { ...boss.firstKill, characters: keys }
+                firstKills: boss.firstKills.map((kill) => ({
+                  ...kill,
+                  characters: keys
+                }))
               }
             : boss
         )

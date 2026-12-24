@@ -8,6 +8,7 @@ test("a fast discovery poll shows the committed snapshot without starting resear
   const jobId = "10000000-0000-4000-8000-000000000013";
   const initial: ApplicantDossier = {
     root: key,
+    publishedVersion: "g.test",
     research: { state: "initial", message: "Research is running." },
     characters: [
       {

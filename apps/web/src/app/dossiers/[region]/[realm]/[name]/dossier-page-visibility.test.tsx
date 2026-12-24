@@ -47,7 +47,7 @@ const ryalts: CharacterKey = { region: "eu", realm: "draenor", name: "ryalts" };
 function kill(
   killedAt: string,
   characters: CharacterKey[]
-): KillBoss["firstKill"] {
+): KillBoss["firstKills"][number] {
   return {
     killedAt,
     guild: null,
@@ -70,7 +70,7 @@ function kill(
 function killBoss(
   bossName: string,
   bossOrder: number,
-  firstKills: KillBoss["firstKill"][]
+  firstKills: KillBoss["firstKills"]
 ): KillBoss {
   return {
     bossId: bossName,
@@ -78,8 +78,8 @@ function killBoss(
     bossOrder,
     imageUrl: null,
     state: "kill",
-    firstKill: firstKills[0]!,
     firstKills,
+    latestWipes: [],
     bestParses: firstKills[0]!.parses
   };
 }
@@ -89,6 +89,7 @@ const february = "2025-02-10T20:00:00.000Z";
 
 const dossier: ApplicantDossier = {
   root: ryii,
+  publishedVersion: "g.test",
   research: { state: "complete", message: "Complete." },
   characters: [
     {

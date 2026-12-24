@@ -9,10 +9,7 @@ import { captureDemoDossier } from "./demo-dossier-capture.mts";
  */
 
 const defaultBaseUrl = "https://web-test-7765.up.railway.app";
-const defaultOutput = resolve(
-  import.meta.dirname,
-  "../apps/web/src/app/demo/ryii-dossier.json"
-);
+const defaultOutput = resolve(import.meta.dirname, "../apps/web/src/app/demo");
 const demoCharacter = { region: "eu", realm: "silvermoon", name: "ryii" };
 async function main() {
   const baseUrl =
@@ -22,11 +19,14 @@ async function main() {
   const { region, realm, name } = demoCharacter;
   const source = new URL(`/api/dossiers/${region}/${realm}/${name}`, baseUrl);
 
-  const dossier = await captureDemoDossier(source, output, {
-    fetch,
-    mkdir,
-    writeFile
-  });
+  const dossier = await captureDemoDossier(
+    source,
+    {
+      dossier: resolve(output, "ryii-dossier.json"),
+      evidence: resolve(output, "ryii-boss-evidence.json")
+    },
+    { fetch, mkdir, writeFile }
+  );
 
   const { research, characters, raids, cuttingEdges } = dossier;
   process.stdout.write(

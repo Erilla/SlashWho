@@ -681,6 +681,7 @@ describe("withHttpRequest", () => {
       ({ region: "eu", realm: "silvermoon", name }) as const;
     const dossier = parseApplicantDossier({
       root: key("ærí"),
+      publishedVersion: "g.test",
       research: { state: "complete", message: "名前" },
       characters: ["ærí", "ÿ"].map((name) => ({
         key: key(name),
