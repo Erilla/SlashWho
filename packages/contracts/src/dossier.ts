@@ -731,3 +731,21 @@ export type RecentDossierSearchesResponse = z.infer<
   typeof recentDossierSearchesResponseSchema
 >;
 export type ApplicantDossier = z.infer<typeof applicantDossierSchema>;
+
+/**
+ * Marks a dossier the schema accepted. The member is private so that TypeScript
+ * drops the mark from any spread or rebuilt copy: a field added to a dossier
+ * after validation leaves it unvalidated, and it no longer compiles where a
+ * validated one is needed. A type only; nothing exists at runtime.
+ */
+declare abstract class ValidatedMark {
+  private readonly validated: true;
+}
+export type ValidatedApplicantDossier = ApplicantDossier & ValidatedMark;
+
+/** The one way to a `ValidatedApplicantDossier`. Throws on an invalid one. */
+export function parseApplicantDossier(
+  value: unknown
+): ValidatedApplicantDossier {
+  return applicantDossierSchema.parse(value) as ValidatedApplicantDossier;
+}

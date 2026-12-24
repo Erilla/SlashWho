@@ -924,6 +924,72 @@ describe("applicant dossier", () => {
     ).toMatchObject({ state: "wipe" });
   });
 
+  it("fixes which wipes each branch gives a killed boss (#828)", () => {
+    // The two branches filter differently today: the catalogue branch leaves
+    // out the kill's own report, the plain raid branch leaves out nothing.
+    // Each builds its own list, so neither may be fed the other's.
+    const characters = [rootCharacter];
+    const kills = [
+      kill(root, {
+        raidName: "Nerub-ar Palace",
+        bossName: "Queen Ansurek",
+        journalBossId: "2602",
+        bossOrder: 8,
+        reportUrl: "https://www.warcraftlogs.com/reports/shared#fight=2"
+      })
+    ];
+    const wipes = [
+      wipe(root, {
+        bossName: "Queen Ansurek",
+        journalBossId: "2602",
+        bossOrder: 8,
+        attemptedAt: "2024-10-02T21:00:00.000Z",
+        reportUrl: "https://www.warcraftlogs.com/reports/shared#fight=1"
+      }),
+      wipe(root, {
+        bossName: "Queen Ansurek",
+        journalBossId: "2602",
+        bossOrder: 8,
+        attemptedAt: "2024-10-01T21:00:00.000Z",
+        reportUrl: "https://www.warcraftlogs.com/reports/earlier#fight=9"
+      })
+    ];
+    const wipesOf = (dossier: ReturnType<typeof buildApplicantDossier>) =>
+      verifiedKill(
+        dossier.raids
+          .find((candidate) => candidate.raidName === "Nerub-ar Palace")!
+          .bosses.find((candidate) => candidate.bossName === "Queen Ansurek")!
+      ).wipes;
+
+    expect(
+      wipesOf(
+        buildApplicantDossier({
+          root,
+          characters,
+          kills,
+          wipes,
+          limitations: []
+        })
+      )
+    ).toEqual([
+      {
+        attemptedAt: "2024-10-01T21:00:00.000Z",
+        reportUrl: "https://www.warcraftlogs.com/reports/earlier#fight=9",
+        source: "personal_log",
+        uploader: null,
+        guild: null,
+        characters: [root]
+      }
+    ]);
+    // Without wipe input there are no catalogue gaps, so this is the plain
+    // raid branch, which has no wipes to give: an empty list, not an absence.
+    expect(
+      wipesOf(
+        buildApplicantDossier({ root, characters, kills, limitations: [] })
+      )
+    ).toEqual([]);
+  });
+
   it("keeps each character's distinct first kill for the same boss", () => {
     // Break caught: selecting only the dossier-wide earliest kill hid an alt's
     // later, distinct report instead of retaining its own first-kill evidence.

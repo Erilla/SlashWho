@@ -1,13 +1,10 @@
-import { applicantDossierSchema } from "@slashwho/contracts";
-
 import { parseDossierReadTrigger } from "../../../../../../lib/dossier-read-trigger";
-import { compactDossierWipes } from "../../../../../../lib/dossier-wipes";
 import { loadWebConfig } from "../../../../../../server/config";
 import { resolveCredentialOverrides } from "../../../../../../server/credential-headers";
 import { getContainer } from "../../../../../../server/container";
 import {
   apiError,
-  jsonNoStore,
+  dossierResponse,
   publicReadAuthorizationResponse,
   resolveCharacterRoute,
   withTimedHttpRequest
@@ -60,13 +57,12 @@ export async function GET(
       ? await dossiers.readInitial(parsed.key, request.signal, overrides, scope)
       : await dossiers.read(parsed.key, request.signal, overrides, scope);
     if (result.kind === "not_ready") return apiError("discovery_not_ready");
-    // Compaction, validation and serialisation are CPU work on a finished
-    // dossier, timed as `respond` (#687); `withHttpRequest` adds its count.
+    // The service folded and validated the dossier, so only serialising it is
+    // left, timed as `respond` (#687); `withHttpRequest` adds a second call,
+    // which has no body to read back here (#828).
     const { dossier } = result;
     return scope.time("respond", () =>
-      Promise.resolve().then(() =>
-        jsonNoStore(applicantDossierSchema, compactDossierWipes(dossier))
-      )
+      Promise.resolve().then(() => dossierResponse(dossier))
     );
   });
 }

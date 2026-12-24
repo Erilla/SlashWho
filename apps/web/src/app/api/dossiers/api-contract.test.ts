@@ -1,7 +1,8 @@
 import {
   applicantDossierSchema,
+  parseApplicantDossier,
   safeApiErrorSchema,
-  type ApplicantDossier
+  type ValidatedApplicantDossier
 } from "@slashwho/contracts";
 import type { MeasurementScope } from "@slashwho/application";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,7 @@ const characterUrl =
   "https://www.warcraftlogs.com/character/eu/silvermoon/ryii";
 const jobId = "54f14e37-7df7-43db-91d5-21e797d1d145";
 
-const dossier = applicantDossierSchema.parse({
+const dossier = parseApplicantDossier({
   root: { region: "eu", realm: "silvermoon", name: "ryii" },
   research: {
     state: "complete",
@@ -31,9 +32,10 @@ const dossier = applicantDossierSchema.parse({
 });
 
 let started: unknown;
-let read: { kind: "ready"; dossier: ApplicantDossier } | { kind: "not_ready" };
+let read:
+  { kind: "ready"; dossier: ValidatedApplicantDossier } | { kind: "not_ready" };
 let readInitial:
-  { kind: "ready"; dossier: ApplicantDossier } | { kind: "not_ready" };
+  { kind: "ready"; dossier: ValidatedApplicantDossier } | { kind: "not_ready" };
 let readAllowed:
   { allowed: true } | { allowed: false; retryAfterSeconds: number };
 let readCalls = 0;
@@ -181,7 +183,7 @@ beforeEach(() => {
   read = { kind: "ready", dossier };
   readInitial = {
     kind: "ready",
-    dossier: applicantDossierSchema.parse({
+    dossier: parseApplicantDossier({
       ...dossier,
       research: {
         state: "initial",
@@ -309,9 +311,55 @@ describe("GET /api/dossiers/:region/:realm/:name", () => {
     );
   });
 
-  it("times the finished dossier's validation and serialisation as respond", async () => {
-    // Issue #687: compaction, validation and serialisation ran in no bucket.
-    // The route times them once and the count of the body once more.
+  it("sends the service's dossier as it is, without reading it back (#828)", async () => {
+    // Break caught: the route validated the dossier a second time, then the
+    // sent body was read back and parsed only to count its characters.
+    const expected = JSON.stringify(dossier);
+    const validated = vi.spyOn(applicantDossierSchema, "parse");
+    const readBack = vi.spyOn(Response.prototype, "text");
+    const parsed = vi.spyOn(JSON, "parse");
+    try {
+      const response = await GET(
+        new Request(
+          "https://slashwho.example/api/dossiers/eu/silvermoon/ryii",
+          { headers: { "x-real-ip": "203.0.113.8" } }
+        ),
+        characterContext
+      );
+      expect(validated).not.toHaveBeenCalled();
+      expect(readBack).not.toHaveBeenCalled();
+      expect(parsed).not.toHaveBeenCalled();
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("content-type")).toBe("application/json");
+      expect(await response.text()).toBe(expected);
+    } finally {
+      validated.mockRestore();
+      readBack.mockRestore();
+      parsed.mockRestore();
+    }
+  });
+
+  it("sends nothing of a dossier the service refused", async () => {
+    // The service validates, so a refusal reaches the route as a rejection.
+    read = Promise.reject(
+      applicantDossierSchema.safeParse({ ...dossier, secret: "marker" }).error
+    ) as never;
+    const response = await GET(
+      new Request("https://slashwho.example/api/dossiers/eu/silvermoon/ryii", {
+        headers: { "x-real-ip": "203.0.113.8" }
+      }),
+      characterContext
+    );
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(safeApiErrorSchema.parse(await response.json()).error.code).toBe(
+      "search_failed"
+    );
+  });
+
+  it("times the finished dossier's serialisation as respond", async () => {
+    // Issue #687: this work ran in no bucket. The route times it once, and
+    // `withHttpRequest` its look for a count once more.
     const response = await GET(
       new Request("https://slashwho.example/api/dossiers/eu/silvermoon/ryii", {
         headers: { "x-real-ip": "203.0.113.8" }

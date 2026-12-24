@@ -1,9 +1,10 @@
 import {
-  applicantDossierSchema,
+  parseApplicantDossier,
   type ApplicantDossier as ContractApplicantDossier,
   type CollectionPhase,
   type DossierTierSearch,
-  type EvidenceRunProgressResponse
+  type EvidenceRunProgressResponse,
+  type ValidatedApplicantDossier
 } from "@slashwho/contracts";
 import { reportWebRejoins } from "./group-merge-alert";
 import {
@@ -39,6 +40,7 @@ import {
   buildApplicantDossier,
   collectGuildRaidNights,
   collectKilledWithMarks,
+  compactDossierWipes,
   formatCharacterDisplayName,
   canonicalCharacterId,
   groupPageMembers,
@@ -136,7 +138,7 @@ export type { DossierGatewayOverrides } from "./dossier-gateways";
 export type CreateDossierCommand = CreateSearchCommand;
 export type CreateDossierResult = CreateSearchResult;
 export type ReadDossierResult =
-  { kind: "ready"; dossier: ContractApplicantDossier } | { kind: "not_ready" };
+  { kind: "ready"; dossier: ValidatedApplicantDossier } | { kind: "not_ready" };
 
 /** What a stored-only read tells the bot about one character's evidence. */
 export type StoredDossierLimitation = {
@@ -1348,6 +1350,11 @@ async function assembleDossier(options: {
    */
   excludedSubjects: readonly DossierSubject[];
   research: ContractApplicantDossier["research"];
+  /**
+   * What only this page's read knows of the dossier. Passed in, not added to
+   * the result, because the dossier is validated once, here (#828).
+   */
+  pageFields?: Pick<ContractApplicantDossier, "groupStale" | "rejected">;
   /** The roster is unknown and only durable evidence for the submitted root is shown. */
   rootOnlyStoredEvidence?: boolean;
   repositories: Pick<
@@ -1381,7 +1388,7 @@ async function assembleDossier(options: {
   /** The evidence a stored-only caller already read, reused instead of re-read. */
   storedEvidence?: readonly IdentityEvidence[];
 }): Promise<{
-  dossier: ContractApplicantDossier;
+  dossier: ValidatedApplicantDossier;
   evidence: readonly IdentityEvidence[];
   rankedKills: readonly DossierKillEvidence[];
 }> {
@@ -1689,10 +1696,15 @@ async function assembleDossier(options: {
         )
       })
     );
-    const contractDossier = await stage("assembleValidate", () =>
-      applicantDossierSchema.parse({
-        ...dossier,
-        raids: dossier.raids.map((raid) => {
+    const contractDossier = await stage("assembleValidate", () => {
+      const compacted = compactDossierWipes(dossier);
+      // The dossier's only validation, so everything sent must go in here.
+      // Wipes are folded first: a boss holds every stored pull, and only the
+      // few that are kept are worth validating (#828).
+      return parseApplicantDossier({
+        ...compacted,
+        ...options.pageFields,
+        raids: compacted.raids.map((raid) => {
           const tierSearch = tierSearches.get(raid.raidId);
           return tierSearch ? { ...raid, tierSearch } : raid;
         }),
@@ -1723,8 +1735,8 @@ async function assembleDossier(options: {
             : options.research,
         characters,
         limitations: dossier.limitations.map(contractLimitation)
-      })
-    );
+      });
+    });
     return { dossier: contractDossier, evidence, rankedKills: ranked.kills };
   };
   return options.scope
@@ -2704,6 +2716,12 @@ export function createApplicantDossierService(options: {
           options.config.FRESHNESS_HOURS,
           options.config.FINGERPRINT_SWEEP_CADENCE_HOURS
         );
+      // The characters "Not the same person" cut from this page, listed
+      // on this page only, for its undo (#903). No id leaves the database.
+      const rejected = group.rejected.map((entry) => ({
+        characterUrl: entry.raiderIoUrl,
+        displayName: entry.displayName
+      }));
       const { dossier } = await assembleDossier({
         root: key,
         evidenceOrigin: "dossier_read",
@@ -2711,22 +2729,13 @@ export function createApplicantDossierService(options: {
         skippedSubjects: skipped,
         excludedSubjects: excludedOrdered,
         research: resolved.research,
-        ...assemblyContext(repositories, signal, overrides, scope)
-      });
-      // The characters "Not the same person" cut from this page, listed
-      // on this page only, for its undo (#903). No id leaves the database.
-      const rejected = group.rejected.map((entry) => ({
-        characterUrl: entry.raiderIoUrl,
-        displayName: entry.displayName
-      }));
-      return {
-        kind: "ready",
-        dossier: {
-          ...dossier,
+        pageFields: {
           ...(groupStale ? { groupStale: true } : {}),
           ...(rejected.length ? { rejected } : {})
-        }
-      };
+        },
+        ...assemblyContext(repositories, signal, overrides, scope)
+      });
+      return { kind: "ready", dossier };
     }
   };
 }
