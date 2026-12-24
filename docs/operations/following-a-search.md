@@ -48,7 +48,7 @@ const rows = [], polls = new Map();
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }
   if (r.event !== "http_request") continue;
-  const at = Date.parse(r.timestamp ?? r.time);
+  const at = Number(r.time);
   if (r.endpoint === "dossier_start" && r.startResult)
     rows.push({ at, result: r.startResult, code: r.code ?? "-", runId: r.runId });
   if (r.endpoint === "dossier_research_status" && r.runId)
@@ -63,6 +63,13 @@ console.table(rows.sort((a, b) => a.at - b.at).map(({ at, runId, ...row }) => {
     seconds: end ? (end.at - at) / 1000 : "-" };
 }));'
 ```
+
+The times come from `time`, the record's own clock in epoch milliseconds, which
+Railway returns as a string. Do not use Railway's `timestamp`: it is when the
+line was received, and lines arrive in batches, so it can put a poll before its
+press. `time` is written when the request ends, so `pressed` is when the press
+was answered, and `seconds` runs from that answer to the end of the poll that
+saw the run end.
 
 `polls` counts every visitor polling that run after the press, so two visitors
 on one run share it. `ended` is `-` where nobody was still polling at the end,
