@@ -589,6 +589,9 @@ function createMemoryRepositories(): Repositories {
       async getCompleted() {
         return null;
       },
+      async hasCompleted() {
+        return false;
+      },
       async getDossierEvidence() {
         return null;
       },

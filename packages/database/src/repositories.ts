@@ -1656,6 +1656,11 @@ export interface EvidenceRepository {
     measureReadStep?: EvidenceReadStepMeasurement
   ): Promise<CompletedCharacterEvidence | null>;
   /**
+   * Whether the character has stored evidence: the same answer as
+   * `getCompleted(key) !== null`, in one query and with nothing loaded (#820).
+   */
+  hasCompleted(key: CharacterKey): Promise<boolean>;
+  /**
    * The keys whose completed evidence has a collection time: for each key,
    * the same answer as `getCompleted(key)?.run.completedAt != null`, in one
    * query and with nothing hydrated. The bot's derive filter needs only this

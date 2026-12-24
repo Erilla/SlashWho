@@ -2152,7 +2152,7 @@ export function createApplicantDossierService(options: {
       repositories.evidence.activeRuns([key])
     ]);
     if (discovery.length > 0 || evidence.length > 0) return true;
-    return (await repositories.evidence.getCompleted(key)) !== null;
+    return repositories.evidence.hasCompleted(key);
   }
 
   function earliestCollected(
@@ -2670,8 +2670,8 @@ export function createApplicantDossierService(options: {
 
     async readInitial(key, signal, overrides, scope) {
       const repositories = scopedRepositories(scope);
-      const hasStoredEvidence =
-        (await repositories.evidence.getCompleted(key)) !== null;
+      // Only whether there is any: assembly loads it, once (#820).
+      const hasStoredEvidence = await repositories.evidence.hasCompleted(key);
       if (!hasStoredEvidence) {
         // Collecting a character nobody has evidence for is the expensive half
         // of a search, so it happens only while a search's discovery run is
@@ -2745,9 +2745,9 @@ export function createApplicantDossierService(options: {
       if (!resolved) {
         // Evidence is keyed by character, not by dossier. Reuse that already
         // public material here, while the ordinary assembly path below still
-        // reserves stale collection work.
-        const completed = await repositories.evidence.getCompleted(key);
-        if (!completed) return { kind: "not_ready" };
+        // reserves stale collection work and loads the evidence, once (#820).
+        if (!(await repositories.evidence.hasCompleted(key)))
+          return { kind: "not_ready" };
         return readRootOnly(
           key,
           true,
