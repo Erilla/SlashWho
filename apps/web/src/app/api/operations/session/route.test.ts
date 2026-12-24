@@ -150,17 +150,15 @@ it.each([
     expect(fixture.repository.admitLoginAttempt).not.toHaveBeenCalled();
     expect(fixture.repository.findCredential).not.toHaveBeenCalled();
     expect(fixture.repository.issueSession).not.toHaveBeenCalled();
-    expect(
-      vi
-        .mocked(fixture.repository.appendEvent)
-        .mock.calls.map(([event]) => event)
-    ).toEqual(
-      bodies.map(() => ({
-        accountId: null,
-        action: "sign_in",
-        outcome: "failure",
-        at: expect.any(Date)
-      }))
-    );
+    expect(fixture.repository.appendEvent).toHaveBeenCalledTimes(bodies.length);
+    for (const call of vi.mocked(fixture.repository.appendEvent).mock.calls)
+      expect(call).toEqual([
+        {
+          accountId: null,
+          action: "sign_in",
+          outcome: "failure",
+          at: expect.any(Date)
+        }
+      ]);
   }
 );
