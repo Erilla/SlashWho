@@ -332,6 +332,12 @@ export type HttpRequestOptions = Readonly<{
    * the process-wide tracker by default. Injectable for tests.
    */
   requests?: WorkTracker;
+  /**
+   * Whether the record carries what the request did to the process's memory
+   * (#880). Only the dossier read, the largest one, opts in. On the record
+   * only.
+   */
+  memory?: boolean;
 }>;
 
 const sharedRequestsKey = Symbol.for("slashwho.web.httpRequests");
@@ -385,8 +391,10 @@ export function withHttpRequest(
   clock: () => number = performance.now.bind(performance),
   options: HttpRequestOptions = {}
 ): Promise<Response> {
-  return (options.requests ?? sharedRequestTracker()).track((window) =>
-    handleHttpRequest(endpoint, action, logger, clock, options, window)
+  return (options.requests ?? sharedRequestTracker()).track(
+    (window) =>
+      handleHttpRequest(endpoint, action, logger, clock, options, window),
+    { memory: options.memory }
   );
 }
 
@@ -488,6 +496,7 @@ async function handleHttpRequest(
     // On the record only: Server-Timing carries durations alone.
     ...(responseBytes === undefined ? {} : { responseBytes }),
     ...requestUsage(window),
+    ...window.memory(),
     ...(failure ?? {})
   };
   if (failure === undefined) logger.info(line);
@@ -497,7 +506,8 @@ async function handleHttpRequest(
 
 /**
  * `withHttpRequest` for an endpoint that may send `Server-Timing` (#646),
- * gated by SERVER_TIMING_ENABLED. Only the dossier read uses it.
+ * gated by SERVER_TIMING_ENABLED, and records its memory (#880). Only the
+ * dossier read uses it.
  */
 export function withTimedHttpRequest(
   endpoint: string,
@@ -505,6 +515,7 @@ export function withTimedHttpRequest(
 ): Promise<Response> {
   return withHttpRequest(endpoint, action, webLogger, undefined, {
     serverTiming: () => loadWebConfig().serverTimingEnabled === true,
-    wholeRead: true
+    wholeRead: true,
+    memory: true
   });
 }

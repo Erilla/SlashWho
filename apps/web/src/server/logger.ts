@@ -49,6 +49,9 @@ const allowlist = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
+  // The most RSS the process has ever held and its heap limit (#880).
+  "rssPeakBytes",
+  "heapLimitBytes",
   // The web pool's open, idle and queued counts on the same record (#823);
   // absent until the container has built the pool.
   "dbPoolTotal",
@@ -61,6 +64,12 @@ const allowlist = new Set([
   // pinned to `WORK_USAGE_FIELDS` by the logger test.
   "eventLoopActiveMs",
   "overlappingRequests",
+  // A dossier read's http_request (#880): the used heap at its start, the
+  // highest reading during it, and how far it raised the process's RSS peak.
+  // Bytes only; pinned to `WORK_MEMORY_FIELDS` by the logger test.
+  "heapUsedStartBytes",
+  "heapUsedPeakBytes",
+  "rssPeakGrowthBytes",
   // Performance totals. Integers and booleans only -- never identity.
   "raiderIoMs",
   "raiderIoCalls",

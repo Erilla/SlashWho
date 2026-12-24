@@ -2,6 +2,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
   createWorkTracker,
+  WORK_MEMORY_FIELDS,
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   upstreamThrottleRecord
@@ -26,7 +27,8 @@ import {
   resolveCharacterRoute,
   sharedRequestTracker,
   startResultResponse,
-  withHttpRequest
+  withHttpRequest,
+  type HttpRequestOptions
 } from "./http";
 import { errorName } from "./error-name";
 import { createWebLogger } from "./logger";
@@ -1120,6 +1122,32 @@ describe("withHttpRequest process usage (#878)", () => {
       { requests: createWorkTracker() }
     );
     expect(records[0]?.overlappingRequests).toBe(0);
+  });
+
+  it("records memory only for a request that asks, never in Server-Timing (#880)", async () => {
+    const records: Record<string, unknown>[] = [];
+    const logger = {
+      info: (value: Record<string, unknown>) => records.push(value),
+      warn: (value: Record<string, unknown>) => records.push(value)
+    };
+    const read = (options: HttpRequestOptions) =>
+      withHttpRequest(
+        "dossier",
+        async () => Response.json({ ok: true }),
+        logger,
+        undefined,
+        { ...timed, ...options, requests: createWorkTracker() }
+      );
+    const response = await read({ memory: true });
+    await read({});
+    expect(records[0]).toMatchObject({
+      heapUsedStartBytes: expect.any(Number),
+      heapUsedPeakBytes: expect.any(Number),
+      rssPeakGrowthBytes: expect.any(Number)
+    });
+    for (const field of WORK_MEMORY_FIELDS)
+      expect(records[1]).not.toHaveProperty(field);
+    expect(response.headers.get("server-timing")).not.toMatch(/heap|rss/i);
   });
 
   it("shares one tracker across copies of this module", () => {

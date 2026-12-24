@@ -10,6 +10,7 @@ import {
   failureFields,
   throttleFields,
   timeoutFields,
+  WORK_MEMORY_FIELDS,
   WORK_USAGE_FIELDS
 } from "@slashwho/application";
 import { createDossierGateways } from "../../../../packages/application/src/dossier-gateways";
@@ -51,6 +52,8 @@ const baseFields = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
+  "rssPeakBytes",
+  "heapLimitBytes",
   // Beside them, the web pool's counts (#823), written by the same test.
   "dbPoolTotal",
   "dbPoolIdle",
@@ -129,6 +132,9 @@ const expectedPerformanceFields = [
   // Process usage over the request (#878); the rest are in baseFields.
   "eventLoopActiveMs",
   "overlappingRequests",
+  "heapUsedStartBytes",
+  "heapUsedPeakBytes",
+  "rssPeakGrowthBytes",
   "assembleBuildMs",
   "assembleBuildCalls",
   "assembleBuildMaxCallMs",
@@ -843,7 +849,7 @@ it("keeps the database error records' fields (#868)", () => {
     expect(record).not.toHaveProperty("droppedFields");
 });
 
-it("keeps every http_request process usage field (#878)", () => {
+it("keeps every http_request process usage and memory field (#878, #880)", () => {
   // Break caught: the record spreads the request tracker's fields, which
   // the source scan cannot see, so a name missing from the allowlist would
   // be dropped from every request without a test failing.
@@ -854,7 +860,7 @@ it("keeps every http_request process usage field (#878)", () => {
     endpoint: "dossier",
     overlappingRequests: 1
   };
-  WORK_USAGE_FIELDS.forEach((field, index) => {
+  [...WORK_USAGE_FIELDS, ...WORK_MEMORY_FIELDS].forEach((field, index) => {
     record[field] = 1_000 + index;
   });
 

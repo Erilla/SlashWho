@@ -76,6 +76,9 @@ const allowlist = new Set([
   "rssBytes",
   "heapUsedBytes",
   "externalBytes",
+  // The most RSS the process has ever held and its heap limit (#880).
+  "rssPeakBytes",
+  "heapLimitBytes",
   // discovery_run: the process's CPU time and the main loop's busy time and
   // longest hold-up over the delivery, beside the three above (#878), and
   // the peak of other jobs in flight meanwhile, which says whether those
