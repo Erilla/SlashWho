@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
 import "@testing-library/jest-dom/vitest";
-import { dossierRaidSchema } from "@slashwho/contracts";
 import { buildApplicantDossier } from "@slashwho/domain";
 import {
   cleanup,
@@ -13,7 +12,10 @@ import {
 import { afterEach, expect, it } from "vitest";
 
 import { DossierCharacterProvider } from "./dossier-character-name";
-import { DossierRaidList } from "./dossier-raid-list";
+import {
+  AssembledRaidList,
+  type AssembledRaid
+} from "../test-support/assembled-raid-list";
 
 afterEach(cleanup);
 
@@ -77,9 +79,7 @@ it("renders an upstream-proven historic kill without WCL logs while preserving i
   });
   render(
     <DossierCharacterProvider characters={characters}>
-      <DossierRaidList
-        raids={dossier.raids.map((raid) => dossierRaidSchema.parse(raid))}
-      />
+      <AssembledRaidList raids={dossier.raids as unknown as AssembledRaid[]} />
     </DossierCharacterProvider>
   );
   expect(screen.getByText("The Jailer")).toBeVisible();

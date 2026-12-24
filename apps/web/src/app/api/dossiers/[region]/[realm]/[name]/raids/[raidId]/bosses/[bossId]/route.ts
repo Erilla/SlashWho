@@ -3,14 +3,14 @@ import {
   dossierPublishedVersionSchema
 } from "@slashwho/contracts";
 
-import { getContainer } from "../../../../../../../../../../../server/container";
+import { getContainer } from "../../../../../../../../../../server/container";
 import {
   apiError,
   jsonNoStore,
   publicReadAuthorizationResponse,
   resolveCharacterRoute,
   withHttpRequest
-} from "../../../../../../../../../../../server/http";
+} from "../../../../../../../../../../server/http";
 
 const IDENTIFIER = /^[A-Za-z0-9-]{1,64}$/;
 

@@ -46,6 +46,7 @@ function dossier(
 ): ApplicantDossier {
   return {
     root: identity,
+    publishedVersion: "g.test",
     research: { state, message },
     characters: [
       {
@@ -69,14 +70,17 @@ function dossier(
             bossOrder: 1,
             imageUrl: null,
             state: "kill",
-            firstKill: {
-              killedAt: "2025-01-14T20:30:00.000Z",
-              guild: null,
-              historicWorldRank: null,
-              reportUrl: null,
-              characters: [identity],
-              parses: []
-            },
+            latestWipes: [],
+            firstKills: [
+              {
+                killedAt: "2025-01-14T20:30:00.000Z",
+                guild: null,
+                historicWorldRank: null,
+                reportUrl: null,
+                characters: [identity],
+                parses: []
+              }
+            ],
             bestParses: []
           }
         ]
@@ -3798,7 +3802,13 @@ describe("DossierPageClient character visibility", () => {
       ...raid,
       bosses: raid.bosses.map((boss) =>
         boss.state === "kill"
-          ? { ...boss, firstKill: { ...boss.firstKill, characters: [ryalts] } }
+          ? {
+              ...boss,
+              firstKills: boss.firstKills.map((kill) => ({
+                ...kill,
+                characters: [ryalts]
+              }))
+            }
           : boss
       )
     }))
@@ -3875,5 +3885,158 @@ describe("DossierPageClient character visibility", () => {
     expect(
       screen.getByRole("group", { name: "Expanded evidence boss evidence" })
     ).toHaveTextContent("Evidence found only for hidden characters");
+  });
+});
+
+describe("DossierPageClient evidence read on demand (#827)", () => {
+  const evidencePath = `${dossierPath}/raids/expanded-evidence/bosses/boss`;
+  const report = "https://www.warcraftlogs.com/reports/one#fight=1";
+  const logged = (publishedVersion: string): ApplicantDossier => ({
+    ...expanded,
+    publishedVersion,
+    raids: expanded.raids.map((raid) => ({
+      ...raid,
+      bosses: raid.bosses.map((boss) =>
+        boss.state === "kill"
+          ? {
+              ...boss,
+              firstKills: boss.firstKills.map((kill) => ({
+                ...kill,
+                reportUrl: report,
+                hasRoster: true
+              }))
+            }
+          : boss
+      )
+    }))
+  });
+  const evidence = (publishedVersion: string, uploader: string) => ({
+    publishedVersion,
+    kills: [
+      {
+        killedAt: "2025-01-14T20:30:00.000Z",
+        reportUrl: report,
+        reports: [
+          { reportUrl: report, source: "personal_log", uploader, guild: null }
+        ],
+        roster: { state: "unavailable", reason: "private" }
+      }
+    ],
+    wipes: []
+  });
+  const stale = () =>
+    Response.json(
+      { error: { code: "dossier_version_stale", message: "Out of date." } },
+      { status: 409 }
+    );
+
+  function show(answers: (() => Response | Promise<Response>)[]) {
+    const evidenceReads: { url: string; init: RequestInit | undefined }[] = [];
+    const dossierReads: RequestInit[] = [];
+    let current = logged("g.one");
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (input.startsWith(evidencePath)) {
+        evidenceReads.push({ url: input, init });
+        return answers[evidenceReads.length - 1]!();
+      }
+      if (input === dossierPath) {
+        dossierReads.push(init!);
+        return Response.json(current);
+      }
+      throw new Error("unexpected request");
+    });
+    render(
+      <DossierPageClient
+        canAddCharacters={false}
+        identity={identity}
+        initialDossier={current}
+        jobId={null}
+      />
+    );
+    return {
+      evidenceReads,
+      dossierReads,
+      publish: (next: ApplicantDossier) => {
+        current = next;
+      }
+    };
+  }
+
+  it("asks for a boss's evidence under the dossier's version once its panel opens", async () => {
+    const { evidenceReads } = show([
+      () => Response.json(evidence("g.one", "Dorian"))
+    ]);
+    expect(evidenceReads).toHaveLength(0);
+    fireEvent.click(screen.getByText("View kill evidence"));
+    expect(screen.getByText("Loading reports…")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByText("Loading reports…")).not.toBeInTheDocument()
+    );
+    expect(evidenceReads.map(({ url }) => url)).toEqual([
+      `${evidencePath}?version=g.one`
+    ]);
+    expect(evidenceReads[0]!.init?.headers).toBeUndefined();
+    fireEvent.click(screen.getByText("View roster"));
+    expect(
+      screen.getByText("The guild has hidden this raid's roster on Raider.IO.")
+    ).toBeVisible();
+  });
+
+  it("says when the evidence could not be loaded, and tries again on request", async () => {
+    const { evidenceReads, dossierReads } = show([
+      () => Promise.reject(new TypeError("offline")),
+      () => Response.json(evidence("g.one", "Dorian"))
+    ]);
+    fireEvent.click(screen.getByText("View kill evidence"));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(
+      screen.getByText("Reports, wipes and roster could not be loaded.")
+    ).toBeVisible();
+    // A failed read is never shown as a kill with no logs or no roster.
+    expect(
+      screen.getByText("Reports", { selector: "dt" }).parentElement
+    ).toHaveTextContent("There may be other reports.");
+    await userEvent.click(retry);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Try again" })
+      ).not.toBeInTheDocument()
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Loading reports…")).not.toBeInTheDocument()
+    );
+    expect(evidenceReads).toHaveLength(2);
+    expect(dossierReads).toHaveLength(0);
+  });
+
+  it("reads the dossier again when an open panel finds it out of date", async () => {
+    const page = show([
+      stale,
+      () => Response.json(evidence("g.two", "Dorian"))
+    ]);
+    page.publish(logged("g.two"));
+    fireEvent.click(screen.getByText("View kill evidence"));
+    await waitFor(() => expect(page.evidenceReads).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.queryByText("Loading reports…")).not.toBeInTheDocument()
+    );
+    expect(
+      screen.queryByRole("button", { name: "Try again" })
+    ).not.toBeInTheDocument();
+    expect(page.dossierReads).toHaveLength(1);
+    expect(page.evidenceReads.map(({ url }) => url)).toEqual([
+      `${evidencePath}?version=g.one`,
+      `${evidencePath}?version=g.two`
+    ]);
+  });
+
+  it("stops asking when the dossier it read again is refused too", async () => {
+    const page = show([stale, stale]);
+    fireEvent.click(screen.getByText("View kill evidence"));
+    expect(
+      await screen.findByRole("button", { name: "Try again" })
+    ).toBeVisible();
+    expect(page.dossierReads).toHaveLength(1);
+    expect(page.evidenceReads).toHaveLength(2);
   });
 });

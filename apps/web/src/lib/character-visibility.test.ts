@@ -147,15 +147,14 @@ describe("filterBoss", () => {
   const killBoss: Boss = {
     ...metadata,
     state: "kill",
-    firstKill: kill("2025-01-10T20:00:00.000Z", [ryalts], ["Ryalts"]),
     firstKills: [
-      kill("2025-01-10T20:00:00.000Z", [ryalts], ["Ryalts"]),
-      kill("2025-01-14T20:00:00.000Z", [ryii, ryalts], ["Ryii", "Ryalts"])
+      kill("2025-01-14T20:00:00.000Z", [ryii, ryalts], ["Ryii", "Ryalts"]),
+      kill("2025-01-10T20:00:00.000Z", [ryalts], ["Ryalts"])
     ],
     bestParses: [parses("Ryii"), parses("Ryalts")],
-    wipes: [
-      wipe("2025-01-09T20:00:00.000Z", [ryalts]),
-      wipe("2025-01-13T20:00:00.000Z", [ryii, formerRyalts])
+    latestWipes: [
+      wipe("2025-01-13T20:00:00.000Z", [ryii, formerRyalts]),
+      wipe("2025-01-09T20:00:00.000Z", [ryalts])
     ]
   };
 
@@ -167,26 +166,29 @@ describe("filterBoss", () => {
     const filtered = filterBoss(killBoss, hiding(ryalts));
     expect(filtered).toMatchObject({
       state: "kill",
-      firstKill: {
-        killedAt: "2025-01-14T20:00:00.000Z",
-        characters: [ryii],
-        parses: [{ character: "Ryii" }]
-      },
-      firstKills: [{ killedAt: "2025-01-14T20:00:00.000Z" }],
+      firstKills: [
+        {
+          killedAt: "2025-01-14T20:00:00.000Z",
+          characters: [ryii],
+          parses: [{ character: "Ryii" }]
+        }
+      ],
       bestParses: [{ character: "Ryii" }],
-      wipes: [{ attemptedAt: "2025-01-13T20:00:00.000Z", characters: [ryii] }]
+      latestWipes: [
+        { attemptedAt: "2025-01-13T20:00:00.000Z", characters: [ryii] }
+      ]
     });
     if (filtered.state !== "kill") throw new Error("expected a kill");
     expect(filtered.firstKills).toHaveLength(1);
-    expect(filtered.wipes).toHaveLength(1);
+    expect(filtered.latestWipes).toHaveLength(1);
   });
 
   it("reads as a wipe when the visible characters only wiped", () => {
     const filtered = filterBoss(
       {
         ...killBoss,
-        firstKills: [killBoss.firstKill],
-        wipes: [wipe("2025-01-13T20:00:00.000Z", [ryii, ryalts])]
+        firstKills: [kill("2025-01-10T20:00:00.000Z", [ryalts], ["Ryalts"])],
+        latestWipes: [wipe("2025-01-13T20:00:00.000Z", [ryii, ryalts])]
       },
       hiding(ryalts)
     );
@@ -194,7 +196,7 @@ describe("filterBoss", () => {
       ...metadata,
       state: "wipe",
       wipe: wipe("2025-01-13T20:00:00.000Z", [ryii]),
-      wipes: [wipe("2025-01-13T20:00:00.000Z", [ryii])]
+      latestWipes: [wipe("2025-01-13T20:00:00.000Z", [ryii])]
     });
   });
 
@@ -202,7 +204,8 @@ describe("filterBoss", () => {
     const onlyRyalts: Boss = {
       ...metadata,
       state: "kill",
-      firstKill: kill("2025-01-10T20:00:00.000Z", [ryalts], ["Ryalts"]),
+      firstKills: [kill("2025-01-10T20:00:00.000Z", [ryalts], ["Ryalts"])],
+      latestWipes: [],
       bestParses: [parses("Ryalts")]
     };
     expect(filterBoss(onlyRyalts, hiding(ryalts))).toEqual({
@@ -213,7 +216,8 @@ describe("filterBoss", () => {
     const wipedByRyalts: Boss = {
       ...metadata,
       state: "wipe",
-      wipe: wipe("2025-01-09T20:00:00.000Z", [formerRyalts])
+      wipe: wipe("2025-01-09T20:00:00.000Z", [formerRyalts]),
+      latestWipes: [wipe("2025-01-09T20:00:00.000Z", [formerRyalts])]
     };
     expect(filterBoss(wipedByRyalts, hiding(ryalts))).toEqual({
       ...metadata,
@@ -226,7 +230,7 @@ describe("filterBoss", () => {
       ...metadata,
       state: "wipe",
       wipe: wipe("2025-01-13T20:00:00.000Z", [ryalts]),
-      wipes: [
+      latestWipes: [
         wipe("2025-01-13T20:00:00.000Z", [ryalts]),
         wipe("2025-01-12T20:00:00.000Z", [ryii]),
         wipe("2025-01-11T20:00:00.000Z", [ryii])
@@ -236,7 +240,7 @@ describe("filterBoss", () => {
     expect(filtered).toMatchObject({
       state: "wipe",
       wipe: { attemptedAt: "2025-01-12T20:00:00.000Z" },
-      wipes: [
+      latestWipes: [
         { attemptedAt: "2025-01-12T20:00:00.000Z" },
         { attemptedAt: "2025-01-11T20:00:00.000Z" }
       ]
@@ -256,7 +260,8 @@ describe("visibleEvidenceKey", () => {
   const ryiiKill: Boss = {
     ...metadata,
     state: "kill",
-    firstKill: kill("2025-01-10T20:00:00.000Z", [ryii], ["Ryii"]),
+    firstKills: [kill("2025-01-10T20:00:00.000Z", [ryii], ["Ryii"])],
+    latestWipes: [],
     bestParses: [parses("Ryii")]
   };
 
@@ -272,7 +277,7 @@ describe("visibleEvidenceKey", () => {
       {
         ...ryiiKill,
         firstKills: [
-          ryiiKill.firstKill,
+          ...ryiiKill.firstKills,
           kill("2025-01-14T20:00:00.000Z", [ryii, ryalts], ["Ryii"])
         ]
       }
@@ -281,7 +286,7 @@ describe("visibleEvidenceKey", () => {
       "a wipe, under an alias",
       {
         ...ryiiKill,
-        wipes: [wipe("2025-01-09T20:00:00.000Z", [formerRyalts])]
+        latestWipes: [wipe("2025-01-09T20:00:00.000Z", [formerRyalts])]
       }
     ],
     [
@@ -293,7 +298,8 @@ describe("visibleEvidenceKey", () => {
       {
         ...metadata,
         state: "wipe",
-        wipe: wipe("2025-01-09T20:00:00.000Z", [ryii, ryalts])
+        wipe: wipe("2025-01-09T20:00:00.000Z", [ryii, ryalts]),
+        latestWipes: [wipe("2025-01-09T20:00:00.000Z", [ryii, ryalts])]
       }
     ]
   ])("changes when the hidden character is on %s", (_, boss) => {
@@ -305,7 +311,7 @@ describe("visibleEvidenceKey", () => {
   it("tells apart hiding different characters", () => {
     const both: Boss = {
       ...ryiiKill,
-      firstKill: kill("2025-01-10T20:00:00.000Z", [ryii, ryalts, pug], [])
+      firstKills: [kill("2025-01-10T20:00:00.000Z", [ryii, ryalts, pug], [])]
     };
     expect(visibleEvidenceKey(both, hiding(ryii))).not.toBe(
       visibleEvidenceKey(both, hiding(ryalts))
@@ -321,7 +327,7 @@ describe("visibleEvidenceKey", () => {
         ...ryiiKill,
         firstKills: [
           kill("2025-01-08T20:00:00.000Z", [], []),
-          ryiiKill.firstKill
+          ...ryiiKill.firstKills
         ]
       }
     ],
@@ -331,7 +337,7 @@ describe("visibleEvidenceKey", () => {
         ...metadata,
         state: "wipe",
         wipe: wipe("2025-01-09T20:00:00.000Z", [ryii]),
-        wipes: [wipe("2025-01-09T20:00:00.000Z", [ryii, pug])]
+        latestWipes: [wipe("2025-01-09T20:00:00.000Z", [ryii, pug])]
       }
     ]
   ])("sets any filter apart from none when a boss %s", (_, boss) => {

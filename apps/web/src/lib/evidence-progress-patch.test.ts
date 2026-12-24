@@ -13,6 +13,7 @@ const phase = { id: "publication", state: "pending" } as const;
 function dossier(): ApplicantDossier {
   return {
     root: key,
+    publishedVersion: "g.test",
     research: { state: "complete", message: "Complete" },
     characters: [
       {
@@ -67,21 +68,24 @@ describe("patchEvidenceProgress", () => {
             bossOrder: 1,
             imageUrl: null,
             state: "kill",
-            firstKill: {
-              killedAt: "2026-10-13T12:00:00.000Z",
-              guild: null,
-              historicWorldRank: null,
-              reportUrl: null,
-              characters: [key],
-              parses: [
-                {
-                  character: "Subject",
-                  damage: { state: "unavailable" },
-                  healing: { state: "not_applicable" },
-                  bossDamage: { state: "unavailable" }
-                }
-              ]
-            },
+            latestWipes: [],
+            firstKills: [
+              {
+                killedAt: "2026-10-13T12:00:00.000Z",
+                guild: null,
+                historicWorldRank: null,
+                reportUrl: null,
+                characters: [key],
+                parses: [
+                  {
+                    character: "Subject",
+                    damage: { state: "unavailable" },
+                    healing: { state: "not_applicable" },
+                    bossDamage: { state: "unavailable" }
+                  }
+                ]
+              }
+            ],
             bestParses: []
           }
         ]
@@ -91,7 +95,7 @@ describe("patchEvidenceProgress", () => {
     expect(after.raids).toBe(before.raids);
     const boss = after.raids[0]!.bosses[0]!;
     if (boss.state !== "kill") throw new Error("kill_missing");
-    expect(boss.firstKill.parses[0]).toEqual({
+    expect(boss.firstKills[0]!.parses[0]).toEqual({
       character: "Subject",
       damage: { state: "unavailable" },
       healing: { state: "not_applicable" },

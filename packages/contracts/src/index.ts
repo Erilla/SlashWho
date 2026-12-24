@@ -32,6 +32,7 @@ export {
   dossierStartResponseSchema,
   recentDossierSearchesResponseSchema,
   dossierBossEvidenceSchema,
+  dossierPublishedVersionSchema,
   dossierBossSchema,
   dossierCharacterSchema,
   dossierEvidenceStateSchema,

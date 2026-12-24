@@ -52,6 +52,7 @@ const ryii: CharacterKey = { region: "eu", realm: "silvermoon", name: "ryii" };
 function dossier(evidenceState: EvidenceState): ApplicantDossier {
   return {
     root: ryii,
+    publishedVersion: "g.test",
     research: { state: "complete", message: "Complete." },
     characters: [
       {
