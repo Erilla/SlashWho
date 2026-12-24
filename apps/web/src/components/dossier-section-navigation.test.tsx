@@ -176,3 +176,50 @@ it("marks the Mythic evidence heading while one of its raids is current", async 
 
   for (const target of targets) target.remove();
 });
+
+it("holds a jump in place while raids take their real heights, until the visitor scrolls", async () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+    frames.push(callback)
+  );
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {
+    frames.length = 0;
+  });
+  const nextFrame = () => frames.shift()?.(0);
+  let scrollY = 0;
+  let documentTop = 5_000;
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => scrollY);
+  vi.spyOn(window, "scrollTo").mockImplementation(((
+    options: ScrollToOptions
+  ) => {
+    scrollY = options.top!;
+  }) as typeof window.scrollTo);
+  const target = document.createElement("section");
+  target.id = "dossier-raid-last";
+  target.getBoundingClientRect = () =>
+    ({ top: documentTop - scrollY }) as DOMRect;
+  document.body.append(target);
+  render(
+    <DossierSectionNavigation
+      hasLimitations={false}
+      raids={[raid("last", [kill])]}
+    />
+  );
+  const link = screen.getByRole("link", { name: "Raid: last" });
+
+  await userEvent.click(link);
+  expect(scrollY).toBe(4_988);
+  documentTop = 4_300;
+  nextFrame();
+  expect(scrollY).toBe(4_288);
+  for (let index = 0; index < 3; index += 1) nextFrame();
+  expect(frames).toHaveLength(0);
+
+  await userEvent.click(link);
+  window.dispatchEvent(new Event("wheel"));
+  documentTop = 6_000;
+  nextFrame();
+  expect(scrollY).toBe(4_288);
+
+  target.remove();
+});

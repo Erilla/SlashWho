@@ -1811,6 +1811,52 @@ td > .collection-progress {
   padding: 1rem;
 }
 
+/* A dossier draws some thirty raids and nearly all are off screen, so the first
+   frame leaves out the layout and paint of any raid not near the viewport
+   (#832). An undrawn raid takes an estimated height, built from what it holds
+   in sizes measured on /demo. Browsers leave undrawn content out of the
+   accessibility tree, so DossierRaidList marks every raid drawn soon after.
+
+   Correcting an estimate moves whatever is below it, which only scroll
+   anchoring hides, so a browser without anchoring draws every raid at once.
+   So does print. Only the block size is estimated: an inline one would widen
+   the column on a phone. */
+@supports (content-visibility: auto) and (overflow-anchor: auto) {
+  @media screen {
+    .dossier-raid:not(.dossier-raid-no-logs, [data-drawn]) {
+      --raid-heading-height: 9.6rem;
+      --raid-kill-height: 13.5rem;
+      --raid-parse-row-height: 2.45rem;
+      --raid-other-boss-height: 7.9rem;
+
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto
+        calc(
+          var(--raid-heading-height) + var(--raid-kills) *
+            var(--raid-kill-height) + var(--raid-parse-rows) *
+            var(--raid-parse-row-height) + var(--raid-other-bosses) *
+            var(--raid-other-boss-height)
+        );
+    }
+
+    /* A contained raid clips at its border, and this tooltip can reach past
+       it. The raid is on screen while one is open, so its size is unchanged. */
+    .dossier-raid:has(.dossier-identity-hint-tooltip[data-open="true"]) {
+      content-visibility: visible;
+    }
+  }
+
+  /* Names and parses wrap onto more lines in a narrow column. */
+  @media screen and (max-width: 40rem) {
+    .dossier-raid:not(.dossier-raid-no-logs, [data-drawn]) {
+      --raid-heading-height: 7.1rem;
+      --raid-kill-height: 14.4rem;
+      --raid-parse-row-height: 3.2rem;
+      --raid-other-boss-height: 6.65rem;
+    }
+  }
+}
+
 .dossier-raid-no-logs {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
