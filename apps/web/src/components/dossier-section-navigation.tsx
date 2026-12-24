@@ -369,15 +369,16 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
       setActiveId(current);
     };
 
-    updateActive();
     window.addEventListener("scroll", updateActive, { passive: true });
     window.addEventListener("resize", updateActive);
-    const observer =
-      typeof ResizeObserver === "function"
-        ? new ResizeObserver(updateActive)
-        : null;
     const dossier = document.querySelector(".dossier-layout");
-    if (dossier) observer?.observe(dossier);
+    let observer: ResizeObserver | undefined;
+    if (dossier && typeof ResizeObserver === "function") {
+      // Reports once by itself after the next layout, when reading positions
+      // is free. Reading them here would force that layout early (#834).
+      observer = new ResizeObserver(updateActive);
+      observer.observe(dossier);
+    } else updateActive();
     return () => {
       window.removeEventListener("scroll", updateActive);
       window.removeEventListener("resize", updateActive);
@@ -389,10 +390,11 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
   // scrolled was put there by the visitor or by the browser, and one loaded
   // from the history may be about to be: the browser can still be restoring it.
   const landRef = useRef(() => {
-    if (!landOnFragment?.current || window.scrollY !== 0) return;
+    if (!landOnFragment?.current) return;
     const id = window.location.hash.slice(1);
     if (!sections.some((section) => section.id === id)) return;
-    if (!loadedFromHistory()) navigateTo(id, false);
+    // Last, because reading the scroll position can force a layout.
+    if (!loadedFromHistory() && window.scrollY === 0) navigateTo(id, false);
   });
   useEffect(() => landRef.current(), []);
 

@@ -90,6 +90,126 @@ test("reveals the dossier page scrollbar while scrolling or near the edge", asyn
   await expect.poll(scrollbarColor).toBe(hidden);
 });
 
+/** Boxes inside the page that scroll and whose colour is not the page's own. */
+function mismatchedScrollers(page: Page) {
+  return page.evaluate(() => {
+    const colour = getComputedStyle(document.documentElement).scrollbarColor;
+    const scrollers = [...document.querySelectorAll("body *")].filter(
+      (element) => {
+        const { overflowX, overflowY } = getComputedStyle(element);
+        return [overflowX, overflowY].some((overflow) =>
+          ["auto", "scroll"].includes(overflow)
+        );
+      }
+    );
+    return {
+      found: [
+        ...new Set(scrollers.map((element) => element.classList[0]))
+      ].sort(),
+      mismatched: scrollers
+        .filter(
+          (element) => getComputedStyle(element).scrollbarColor !== colour
+        )
+        .map((element) => element.className || element.tagName)
+    };
+  });
+}
+
+test("gives boxes that scroll inside the dossier the page's scrollbar", async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto("/demo");
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-dossier-scrollbar", "", {
+    timeout: 15_000
+  });
+  const colour = (selector: string) =>
+    page
+      .locator(selector)
+      .first()
+      .evaluate((element) => getComputedStyle(element).scrollbarColor);
+  const hidden = "rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)";
+
+  // Every one on the page, so that a new one cannot be missed.
+  const { found, mismatched } = await mismatchedScrollers(page);
+  expect(found).toEqual(
+    expect.arrayContaining([
+      "dossier-character-list",
+      "dossier-cutting-edge-list",
+      "dossier-evidence-list",
+      "dossier-guild-timeline-scroll"
+    ])
+  );
+  expect(mismatched).toEqual([]);
+  expect(await colour(".dossier-character-list")).toBe(hidden);
+
+  await page.mouse.move(1178, 200);
+  await expect.poll(() => colour(".dossier-character-list")).not.toBe(hidden);
+  expect((await mismatchedScrollers(page)).mismatched).toEqual([]);
+
+  // Neither applies here, near the edge or not.
+  for (const change of [
+    () => page.emulateMedia({ forcedColors: "active" }),
+    async () => {
+      await page.emulateMedia({ forcedColors: null });
+      await page.setViewportSize({ width: 1199, height: 900 });
+    }
+  ]) {
+    await change();
+    expect(await colour("html")).toBe("auto");
+    expect((await mismatchedScrollers(page)).mismatched).toEqual([]);
+  }
+});
+
+test("does not restyle the whole dossier when a scroll starts and stops", async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto("/demo");
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-dossier-scrollbar", "", {
+    timeout: 15_000
+  });
+  // Until then most of the page has no style to work out again.
+  await expect(page.locator(".dossier-raid:not([data-drawn])")).toHaveCount(0, {
+    timeout: 15_000
+  });
+
+  type TraceEvent = Readonly<{ name: string; args: { elementCount?: number } }>;
+  const session = await page.context().newCDPSession(page);
+  const events: TraceEvent[] = [];
+  session.on("Tracing.dataCollected", ({ value }) =>
+    events.push(...(value as unknown as TraceEvent[]))
+  );
+  const complete = new Promise<void>((resolve) =>
+    session.once("Tracing.tracingComplete", () => resolve())
+  );
+  await session.send("Tracing.start", {
+    categories: "devtools.timeline",
+    transferMode: "ReportEvents"
+  });
+  await page.mouse.move(600, 450);
+  await page.mouse.wheel(0, 300);
+  await expect(root).toHaveAttribute("data-dossier-scrolling", "");
+  await expect(root).not.toHaveAttribute("data-dossier-scrolling", "");
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      )
+  );
+  await session.send("Tracing.end");
+  await complete;
+
+  const restyled = events
+    .filter(({ name }) => name === "UpdateLayoutTree")
+    .map(({ args }) => args.elementCount ?? 0);
+  expect(restyled.length).toBeGreaterThan(0);
+  const elements = await page.locator("*").count();
+  expect(Math.max(...restyled)).toBeLessThan(elements / 10);
+});
+
 test("colours raid ticks and names by evidence while keeping section hover white", async ({
   page
 }) => {

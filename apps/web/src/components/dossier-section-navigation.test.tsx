@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ApplicantDossier } from "@slashwho/contracts";
 import { afterEach, expect, it, vi } from "vitest";
@@ -180,6 +180,83 @@ it("marks the Mythic evidence heading while one of its raids is current", async 
   expect(heading).not.toHaveAttribute("data-current-raid");
 
   for (const target of targets) target.remove();
+});
+
+it("leaves the first look at the page's geometry to the resize observer", () => {
+  let report = () => {};
+  const observe = vi.fn();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        report = callback;
+      }
+      observe = observe;
+      disconnect() {}
+    }
+  );
+  const measured = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(() => ({ top: 0, bottom: 0 }) as DOMRect);
+  const scrollY = vi.spyOn(window, "scrollY", "get");
+  const page = render(
+    <div className="dossier-layout">
+      <section id="dossier-raid-current" />
+    </div>
+  );
+  render(
+    <DossierSectionNavigation
+      hasLimitations={false}
+      landOnFragment={{ current: true }}
+      raids={[raid("current", [kill])]}
+    />
+  );
+
+  // Either read would make the browser style and lay out the page at once.
+  expect(measured).not.toHaveBeenCalled();
+  expect(scrollY).not.toHaveBeenCalled();
+  expect(observe).toHaveBeenCalledExactlyOnceWith(
+    page.container.querySelector(".dossier-layout")
+  );
+
+  act(() => report());
+  expect(screen.getByRole("link", { name: "Raid: current" })).toHaveAttribute(
+    "aria-current",
+    "location"
+  );
+});
+
+it.each([
+  ["the browser has no resize observer", true, false],
+  ["the page has no dossier layout", false, true]
+])("finds the current section at once when %s", (_, hasLayout, hasObserver) => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    hasObserver
+      ? class {
+          observe() {}
+          disconnect() {}
+        }
+      : undefined
+  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => ({ top: 0, bottom: 0 }) as DOMRect
+  );
+  render(
+    <div className={hasLayout ? "dossier-layout" : undefined}>
+      <section id="dossier-raid-current" />
+    </div>
+  );
+  render(
+    <DossierSectionNavigation
+      hasLimitations={false}
+      raids={[raid("current", [kill])]}
+    />
+  );
+  expect(screen.getByRole("link", { name: "Raid: current" })).toHaveAttribute(
+    "aria-current",
+    "location"
+  );
 });
 
 it("holds a jump in place while raids take their real heights, until the visitor scrolls", async () => {
