@@ -191,10 +191,9 @@ async function selectMemberRows(
   );
   const byEncounter = new Map<string, MemberRow[]>();
   for (const member of result.rows) {
-    byEncounter.set(member.logged_encounter_id, [
-      ...(byEncounter.get(member.logged_encounter_id) ?? []),
-      member
-    ]);
+    const members = byEncounter.get(member.logged_encounter_id);
+    if (members) members.push(member);
+    else byEncounter.set(member.logged_encounter_id, [member]);
   }
   return byEncounter;
 }

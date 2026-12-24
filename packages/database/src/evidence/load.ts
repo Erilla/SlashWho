@@ -99,12 +99,29 @@ export async function loadCompletedSettlementKills(
   }));
 }
 
+/**
+ * A query's rows, mapped as it returns. A dossier read loads every
+ * character's evidence at once, so raw rows held until a later query ends
+ * are a second copy of it all (#880).
+ */
+async function readMapped<Row extends object, Value>(
+  client: Queryable,
+  map: (row: Row) => Value,
+  sql: string,
+  values: unknown[]
+): Promise<Value[]> {
+  const { rows } = await client.query<Row>(sql, values);
+  return rows.map((row) => map(row));
+}
+
 export async function hydrateCompletedEvidence(
   client: Queryable,
   selection: CompletedEvidenceSelection,
   measureReadStep?: EvidenceReadStepMeasurement
 ): Promise<CompletedCharacterEvidence> {
-  const killsResult = await client.query<CharacterMythicKillRow>(
+  const kills = await readMapped(
+    client,
+    mapCharacterMythicKill,
     `SELECT id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
             boss_order, killed_at, report_url, fight_url,
             guild_name, guild_region, guild_realm, uploader, historic_world_rank, historic_rank_checked_at, spec_name, spec_icon_url,
@@ -116,7 +133,9 @@ export async function hydrateCompletedEvidence(
      ORDER BY killed_at, source_fight_key`,
     [selection.snapshotRunId]
   );
-  const wipesResult = await client.query<CharacterMythicWipeRow>(
+  const wipes = await readMapped(
+    client,
+    mapCharacterMythicWipe,
     `SELECT id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
             boss_order, attempted_at, report_url, fight_url, guild_name, guild_realm, uploader
      FROM character_mythic_wipes
@@ -124,7 +143,9 @@ export async function hydrateCompletedEvidence(
      ORDER BY raid_id, boss_order, attempted_at DESC, fight_url`,
     [selection.snapshotRunId]
   );
-  const tierBestsResult = await client.query<CharacterTierBestParseRow>(
+  const tierBests = await readMapped(
+    client,
+    mapCharacterTierBestParse,
     `SELECT ${tierBestParseColumns}
      FROM character_tier_best_parses
      WHERE evidence_run_id = $1
@@ -149,9 +170,9 @@ export async function hydrateCompletedEvidence(
   return {
     run: selection.run,
     evidenceVersion: selection.evidenceVersion,
-    kills: killsResult.rows.map(mapCharacterMythicKill),
-    wipes: wipesResult.rows.map(mapCharacterMythicWipe),
-    tierBests: tierBestsResult.rows.map(mapCharacterTierBestParse),
+    kills,
+    wipes,
+    tierBests,
     // From the snapshot run, like the kills: the first kills are part of what
     // the newest publication shows, read with today's suppressions.
     raiderIoFirstKills: await loadPublishedRaiderIoFirstKills(

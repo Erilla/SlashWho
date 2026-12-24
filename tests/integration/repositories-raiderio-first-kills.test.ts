@@ -11,10 +11,16 @@ import type {
 } from "../../packages/database/src";
 import {
   mythicKill,
+  mythicWipe,
   resetRepositoryTables,
   rootKey,
   startRepositoryDatabase
 } from "./repository-fixtures";
+import {
+  hydrateCompletedEvidence,
+  loadCompletedEvidenceSelection
+} from "../../packages/database/src/evidence/load";
+import type { Queryable } from "../../packages/database/src/sql";
 import type { TestRepositories } from "./test-repositories";
 
 // Synthetic identities throughout: this repository is public.
@@ -132,6 +138,125 @@ describe("PostgreSQL repositories: Raider.IO first kills", () => {
       completedAt: new Date("2026-09-28T12:05:00.000Z")
     });
   }
+
+  describe("hydrating a publication (#880)", () => {
+    const report = (code: string, fight: number) =>
+      `https://www.warcraftlogs.com/reports/${code}#fight=${fight}`;
+    const kill = (day: string, percentile: number) =>
+      mythicKill({
+        killedAt: `2026-08-${day}T12:00:00.000Z`,
+        fightUrl: report(`kill${day}`, 1),
+        performance: {
+          spec: { name: "Frost", iconUrl: "https://example.test/frost.jpg" },
+          damage: { state: "available", percentile },
+          healing: { state: "not_applicable" },
+          bossDamage: { state: "unavailable" }
+        }
+      });
+    const wipe = (day: string, fight: number, bossOrder: number) =>
+      mythicWipe({
+        bossId: String(1_200 + bossOrder),
+        bossOrder,
+        attemptedAt: `2026-08-${day}T11:0${fight}:00.000Z`,
+        fightUrl: report(`wipe${day}`, fight)
+      });
+
+    async function publishEvidence(): Promise<void> {
+      await save(
+        { encounters: [encounter], unavailable: [] },
+        "2026-09-28T12:00:00.000Z"
+      );
+      await repositories.evidence.publish(
+        await reserve("2026-09-28T12:00:00.000Z"),
+        {
+          state: "complete",
+          limitationCode: null,
+          parseLimitationCode: null,
+          kills: [kill("06", 0), kill("04", 99.5), kill("05", 42)],
+          wipes: [
+            wipe("03", 1, 7),
+            wipe("02", 1, 6),
+            wipe("03", 2, 7),
+            wipe("03", 3, 6)
+          ],
+          tierBests: ["1236", "1234"].map((bossId) => ({
+            raidId: "42",
+            raidName: "Nerub-ar Palace",
+            bossId,
+            bossName: `Boss ${bossId}`,
+            rankingsUrl: `https://www.warcraftlogs.com/rankings/${bossId}`,
+            performance: kill("04", 88).performance
+          })),
+          raiderIoFirstKills: {
+            kills: [firstKill()],
+            askedRaidSlugs: ["tier-mn-1"],
+            limitationCode: null
+          },
+          completedAt: new Date("2026-09-28T12:05:00.000Z")
+        }
+      );
+    }
+
+    it("keeps every row, in order, with a measured 0 apart from no value", async () => {
+      // Break caught: rows are mapped query by query, so a row dropped,
+      // reordered or paired with another query's mapper would show here.
+      await publishEvidence();
+      const completed = (await repositories.evidence.getCompleted(rootKey))!;
+
+      expect(
+        completed.kills.map((row) => [row.fightUrl, row.performance])
+      ).toEqual(
+        [kill("04", 99.5), kill("05", 42), kill("06", 0)].map((row) => [
+          row.fightUrl,
+          row.performance
+        ])
+      );
+      expect(
+        completed.wipes.map((row) => [row.bossOrder, row.fightUrl])
+      ).toEqual([
+        [6, report("wipe03", 3)],
+        [6, report("wipe02", 1)],
+        [7, report("wipe03", 2)],
+        [7, report("wipe03", 1)]
+      ]);
+      expect(completed.tierBests.map((row) => row.bossId)).toEqual([
+        "1234",
+        "1236"
+      ]);
+      expect(
+        completed.raiderIoFirstKills?.map((row) => row.encounter?.members)
+      ).toEqual([[alfa, bravo]]);
+    });
+
+    it.each([1, 2, 3])(
+      "rejects with query %i's error and asks nothing after it",
+      async (failing) => {
+        // Break caught: a read that swallowed one table's failure would show
+        // a dossier with that evidence silently missing.
+        await publishEvidence();
+        const selection = (await loadCompletedEvidenceSelection(
+          pool,
+          rootKey
+        ))!;
+        let asked = 0;
+        const client = {
+          query: (...args: unknown[]) => {
+            asked += 1;
+            return asked === failing
+              ? Promise.reject(new Error("query_failed"))
+              : (pool.query as (...values: unknown[]) => unknown).call(
+                  pool,
+                  ...args
+                );
+          }
+        } as unknown as Queryable;
+        await expect(
+          hydrateCompletedEvidence(client, selection)
+        ).rejects.toThrow("query_failed");
+        expect(asked).toBe(failing);
+      }
+    );
+  });
 
   it("keeps the kill as first read, and takes only a later read's roster and privacy", async () => {
     await save(
