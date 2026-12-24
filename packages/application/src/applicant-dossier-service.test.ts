@@ -470,6 +470,14 @@ function fixture(
   // Dossier reads resolve from the group read only (#932): the mocks answer
   // it with the group their snapshots and manual connections make.
   repositories.groupReads = groupReadFromMocks(repositories);
+  // The yes/no check answers as getCompleted's implementation would, without
+  // counting as a load (#820).
+  repositories.evidence.hasCompleted = vi.fn(async (key: CharacterKey) => {
+    const answer = vi
+      .mocked(repositories.evidence.getCompleted)
+      .getMockImplementation();
+    return ((await answer?.(key)) ?? null) !== null;
+  });
   // The set-based read answers as getCompleted's implementation would,
   // without counting as a hydration (#939).
   repositories.evidence.collectedKeys = vi.fn(
@@ -1604,7 +1612,7 @@ describe("applicant dossier service", () => {
         }
       }
     });
-    expect(repositories.evidence.getCompleted).toHaveBeenCalledWith(root);
+    expect(repositories.evidence.hasCompleted).toHaveBeenCalledWith(root);
     expect(raiderio.getCharacter).not.toHaveBeenCalled();
   });
 
@@ -3607,7 +3615,7 @@ describe("applicant dossier service", () => {
         }
       }
     });
-    expect(repositories.evidence.getCompleted).toHaveBeenCalledWith(root);
+    expect(repositories.evidence.hasCompleted).toHaveBeenCalledWith(root);
     // An ordinary read that found no snapshot is still an ordinary read, not
     // the initial one (#708).
     expect(repositories.evidence.reserve).toHaveBeenCalledWith(
@@ -5906,6 +5914,80 @@ describe("reader evidence scheduling", () => {
     }
     await reading;
     expect(hydrated).toEqual(["ryii", "ryalts"]);
+  });
+});
+
+describe("checking for stored evidence without loading it (#820)", () => {
+  // Break caught: a read that loads all of a character's evidence to learn
+  // whether there is any, then loads it again to build the page.
+  const reads = [
+    {
+      read: "initial",
+      open: (dossiers: ReturnType<typeof fixture>["dossiers"]) =>
+        dossiers.readInitial(root)
+    },
+    {
+      read: "root-only",
+      open: (dossiers: ReturnType<typeof fixture>["dossiers"]) =>
+        dossiers.read(root)
+    }
+  ];
+
+  for (const { read, open } of reads) {
+    it.each(["complete", "partial"] as const)(
+      `loads %s evidence once on the ${read} read, in the reservation`,
+      async (evidenceStatus) => {
+        const { dossiers, repositories } = fixture({
+          snapshot: null,
+          evidenceStatus
+        });
+
+        await expect(open(dossiers)).resolves.toMatchObject({ kind: "ready" });
+
+        const { evidence } = repositories;
+        expect(evidence.hasCompleted).toHaveBeenCalledTimes(1);
+        expect(evidence.reserve).toHaveBeenCalledTimes(1);
+        expect(evidence.getCompleted).not.toHaveBeenCalled();
+        expect(evidence.getDossierEvidence).not.toHaveBeenCalled();
+      }
+    );
+
+    it(`loads nothing on the ${read} read of a character with no evidence`, async () => {
+      const { dossiers, repositories } = fixture({
+        snapshot: null,
+        storedEvidence: false
+      });
+
+      await expect(open(dossiers)).resolves.toEqual({ kind: "not_ready" });
+
+      const { evidence } = repositories;
+      expect(evidence.hasCompleted).toHaveBeenCalledTimes(1);
+      expect(evidence.reserve).not.toHaveBeenCalled();
+      expect(evidence.getCompleted).not.toHaveBeenCalled();
+    });
+  }
+
+  it("loads evidence once when the bot reads a character with no snapshot", async () => {
+    const { dossiers, repositories } = fixture({ snapshot: null });
+    Object.assign(repositories, {
+      characters: { find: vi.fn().mockResolvedValue(true) }
+    });
+    Object.assign(repositories.runs, {
+      findActiveMany: vi.fn().mockResolvedValue([])
+    });
+    Object.assign(repositories.evidence, {
+      activeRuns: vi.fn().mockResolvedValue([])
+    });
+
+    await expect(dossiers.readStatus(root)).resolves.toMatchObject({
+      kind: "ok"
+    });
+
+    const { evidence } = repositories;
+    expect(evidence.hasCompleted).toHaveBeenCalledTimes(1);
+    expect(evidence.getDossierEvidence).toHaveBeenCalledTimes(1);
+    // The fixture's getDossierEvidence is itself one getCompleted.
+    expect(evidence.getCompleted).toHaveBeenCalledTimes(1);
   });
 });
 
