@@ -1,6 +1,7 @@
 import {
   discoverFingerprintMatches,
-  type CharacterKey
+  type CharacterKey,
+  type FingerprintGateway
 } from "@slashwho/domain";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -293,11 +294,19 @@ describe("a Blizzard client with request limits", () => {
       requestLimits: { maxConcurrent: 6, maxPerSecond: 20 }
     });
 
-    const sweep = discoverFingerprintMatches(root, client, {
+    // The client's third argument is a request observer, not the sweep's hint.
+    const gateway: FingerprintGateway = {
+      getGuildRoster: (key, signal) => client.getGuildRoster(key, signal),
+      getGuildRosterByIdentity: (guild, signal) =>
+        client.getGuildRosterByIdentity(guild, signal),
+      getAchievementFingerprint: (key, signal) =>
+        client.getAchievementFingerprint(key, signal)
+    };
+    const sweep = discoverFingerprintMatches(root, gateway, {
       requestCap: 1_000,
       minimumCommon: 200,
       minimumIdenticalPercent: 20,
-      isSuppressed: async () => false,
+      findSuppressed: async () => [],
       // Offers more reads than the client allows, so the client is what holds
       // the line.
       readConcurrency: 16

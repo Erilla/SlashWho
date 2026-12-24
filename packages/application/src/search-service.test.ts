@@ -352,6 +352,9 @@ function policyFixture(
       async isActive() {
         return options.suppressed ?? false;
       },
+      async listActive(keys) {
+        return options.suppressed ? keys : [];
+      },
       async cleanupExpired() {
         return 0;
       }

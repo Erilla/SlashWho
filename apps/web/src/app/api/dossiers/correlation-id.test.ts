@@ -101,6 +101,9 @@ const repositories = {
     async isActive() {
       return false;
     },
+    async listActive() {
+      return [];
+    },
     async cleanupExpired() {
       return 0;
     }

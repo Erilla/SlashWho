@@ -308,6 +308,11 @@ export interface SuppressionRepository {
     expiresAt: Date | null
   ): Promise<void>;
   isActive(key: CharacterKey, at?: Date): Promise<boolean>;
+  /** The `keys` with an active suppression, read in one query. */
+  listActive(
+    keys: readonly CharacterKey[],
+    at?: Date
+  ): Promise<readonly CharacterKey[]>;
   cleanupExpired(at?: Date): Promise<number>;
 }
 
@@ -1978,6 +1983,11 @@ export interface FingerprintSweepRepository {
      */
     continuation?: true;
   }): Promise<FingerprintAdmission>;
+  /**
+   * Charges `count` requests before any of them is sent. They leave the rolling
+   * hour one hour after `at`, so `at` must not be earlier than the latest any
+   * of them can be sent.
+   */
   recordRequest(reservationId: string, count: number, at: Date): Promise<void>;
   finish(
     reservationId: string,
