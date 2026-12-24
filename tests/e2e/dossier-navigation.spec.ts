@@ -131,14 +131,36 @@ test("gives boxes that scroll inside the dossier the page's scrollbar", async ({
       .evaluate((element) => getComputedStyle(element).scrollbarColor);
   const hidden = "rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)";
 
-  // Every one on the page, so that a new one cannot be missed.
+  await page.getByText("View kill evidence").first().click();
+  await expect(page.locator(".dossier-evidence-list").first()).toBeVisible();
+  // The demo shows none of these, and the report menu and a dialog sit apart.
+  await page.evaluate(() => {
+    for (const name of [
+      "dossier-guild-timeline-scroll",
+      "dossier-report-menu-list",
+      "dossier-roster"
+    ]) {
+      const box = document.createElement("div");
+      box.className = name;
+      document.body.append(box);
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "test-dialog";
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+
+  // Every box that scrolls, so that a new one on this page cannot be missed.
   const { found, mismatched } = await mismatchedScrollers(page);
   expect(found).toEqual(
     expect.arrayContaining([
       "dossier-character-list",
       "dossier-cutting-edge-list",
       "dossier-evidence-list",
-      "dossier-guild-timeline-scroll"
+      "dossier-guild-timeline-scroll",
+      "dossier-report-menu-list",
+      "dossier-roster",
+      "test-dialog"
     ])
   );
   expect(mismatched).toEqual([]);
