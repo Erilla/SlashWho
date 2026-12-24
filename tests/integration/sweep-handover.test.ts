@@ -97,8 +97,7 @@ describe("sweep cycle handover", () => {
       onRead: (async () => {}) as (
         name: string,
         signal?: AbortSignal
-      ) => Promise<void>,
-      afterCycle: (async () => {}) as (delivery: number) => Promise<void>
+      ) => Promise<void>
     };
     const roster = Array.from({ length: candidates }, (_unused, index) => ({
       key: { ...root, name: memberName(index) },
@@ -245,12 +244,10 @@ describe("sweep cycle handover", () => {
           return {
             async execute(runId, context, job) {
               state.deliveries.push(runId);
-              const delivery = state.deliveries.length;
               state.running += 1;
               state.mostRunning = Math.max(state.mostRunning, state.running);
               try {
                 await handler.execute(runId, context, job);
-                await state.afterCycle(delivery);
               } finally {
                 state.running -= 1;
               }
@@ -288,11 +285,18 @@ describe("sweep cycle handover", () => {
           cursor: await repositories.fingerprintSweeps.getResumeState(root),
           unfinished: (await jobsOf(runId)).filter(
             (job) => job.state !== "completed"
-          ).length
+          ).length,
+          // Says which hop a stalled chain is stuck on.
+          admission: (await admissionJob(runId))?.state
         }),
         { timeout }
       )
-      .toEqual({ limitationCode: null, cursor: null, unfinished: 0 });
+      .toEqual({
+        limitationCode: null,
+        cursor: null,
+        unfinished: 0,
+        admission: "completed"
+      });
   }
 
   async function jobsOf(runId: string) {
@@ -497,31 +501,91 @@ describe("sweep cycle handover", () => {
     await expectOneJobPerCycle(runId, 3);
   });
 
-  it("finishes a chain stopped between two cycles", async () => {
+  it("finishes a chain stopped before the next cycle is admitted", async () => {
     // A deploy lands as one cycle ends and the next is being handed over.
     const shared = world(8);
-    const handingOver = gate();
+    const first = await startRuntime(shared, {
+      pollSeconds: NO_POLL_SECONDS,
+      // The process stops before its admission worker takes the job.
+      wrapQueue: () => ({ workFingerprintAdmissions: async () => {} })
+    });
+    const runId = await search(first.queue, root);
+    await expect
+      .poll(async () => (await jobsOf(runId))[0]?.state, { timeout: 10_000 })
+      .toBe("completed");
+    await first.stop();
+    expect((await admissionJob(runId))?.state).toBe("created");
+
+    await startRuntime(shared);
+    await expectSealed(runId);
+
+    expect(shared.state.reads).toEqual(names(8));
+    expect(shared.state.mostRunning).toBe(1);
+    await expectOneJobPerCycle(runId, 3);
+  });
+
+  it("finishes a chain stopped after the next cycle is admitted but before it is dispatched", async () => {
+    // The stopped process's admission job cannot queue the cycle it admitted,
+    // so it fails into a 60 s retry. Admission jobs are unique per run, so
+    // until that retry the chain can run the admitted cycle and no more.
+    const shared = world(8);
+    const admitted = gate();
+    const release = gate();
+    cleanup.push(release.open);
+    const sweeps = repositories.fingerprintSweeps;
+    const admitWaiting = sweeps.admitWaiting.bind(sweeps);
+    sweeps.admitWaiting = async (runId, at) => {
+      const admission = await admitWaiting(runId, at);
+      admitted.open();
+      await release.opened;
+      return admission;
+    };
     const first = await startRuntime(shared, {
       pollSeconds: NO_POLL_SECONDS
     });
-    shared.state.afterCycle = async (delivery) => {
-      if (delivery === 1) handingOver.open();
-    };
     const runId = await search(first.queue, root);
-    await handingOver.opened;
-    await first.stop();
-    expect(shared.state.running).toBe(0);
-    expect(
-      await repositories.fingerprintSweeps.getResumeState(root)
-    ).not.toBeNull();
+    await admitted.opened;
+    const stopping = first.stop();
+    release.open();
+    await stopping;
+    sweeps.admitWaiting = admitWaiting;
 
-    await startRuntime(shared);
-    await expectSealed(runId, 25_000);
+    const retry = await admissionJob(runId);
+    expect(retry?.state).toBe("retry");
+    expect(retry!.delay_ms).toBeGreaterThan(30_000);
+    expect(retry!.delay_ms).toBeLessThanOrEqual(60_000);
 
-    expect(new Set(shared.state.reads)).toEqual(new Set(names(8)));
+    // The new process dispatches the admitted cycle itself, and that cycle's
+    // own admission is then refused.
+    const { recover } = await startRuntime(shared);
+    await expect
+      .poll(async () => (await jobsOf(runId)).map((job) => job.state).join(), {
+        timeout: 10_000
+      })
+      .toBe("completed,completed");
+    await expect(
+      repositories.fingerprintSweeps.listWaiting(10)
+    ).resolves.toEqual([runId]);
+    const cursor = await repositories.fingerprintSweeps.getResumeState(root);
+    expect(cursor?.resumeAfter).toContain(memberName(5));
+
+    // The five-minute recovery is refused as well: only the retry clears it.
+    await recover();
+    expect((await admissionJob(runId))?.state).toBe("retry");
+    expect(await jobsOf(runId)).toHaveLength(2);
+
+    // The 60 s pass.
+    await postgres.pool.query(
+      `UPDATE pgboss.job SET start_after = now()
+       WHERE name = 'fingerprint-admission' AND data->>'runId' = $1`,
+      [runId]
+    );
+    await expectSealed(runId);
+
+    expect(shared.state.reads).toEqual(names(8));
     expect(shared.state.mostRunning).toBe(1);
     await expectOneJobPerCycle(runId, 3);
-  }, 45_000);
+  });
 
   it("resumes a cycle cancelled part way from the last cursor", async () => {
     const shared = world(8);
