@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const queueFakes = vi.hoisted(() => {
   const workers: Array<{
@@ -18,7 +18,9 @@ const queueFakes = vi.hoisted(() => {
     stop: vi.fn(async () => {}),
     work: vi.fn(async (name, options, handler) => {
       workers.push({ name, options, handler });
+      return `${name}-worker`;
     }),
+    notifyWorker: vi.fn<(workerId: string) => void>(),
     getDb: vi.fn(() => db),
     db,
     workers,
@@ -43,6 +45,7 @@ vi.mock("pg-boss", async () => {
       schedule = queueFakes.schedule;
       send = queueFakes.send;
       work = queueFakes.work;
+      notifyWorker = queueFakes.notifyWorker;
       getDb = queueFakes.getDb;
     }
   };
@@ -784,6 +787,85 @@ describe("polling intervals (#843)", () => {
       "evidence-resume": 20,
       "maintenance-cleanup": 20
     });
+  });
+});
+
+describe("waking workers for a queued job (#840)", () => {
+  const runId = "00000000-0000-4000-8000-000000000840";
+  const key = { region: "eu", realm: "silvermoon", name: "wakeroot" } as const;
+
+  beforeEach(() => {
+    queueFakes.notifyWorker.mockReset();
+  });
+
+  async function startedQueue() {
+    const queue = createDiscoveryQueue({
+      connectionString: "postgres://local/test"
+    });
+    await queue.start();
+    return queue;
+  }
+
+  it("wakes the worker of the queue the job went to, once it is stored", async () => {
+    const queue = await startedQueue();
+    await queue.work(async () => {});
+    await queue.workFingerprintAdmissions(async () => {});
+    const sent = queueFakes.send.mock.invocationCallOrder.length;
+
+    await queue.enqueueFingerprintAdmission(runId);
+    expect(queueFakes.notifyWorker.mock.calls).toEqual([
+      [`${fingerprintAdmissionQueueName}-worker`]
+    ]);
+    await queue.enqueue({ runId, key });
+    expect(queueFakes.notifyWorker.mock.calls).toEqual([
+      [`${fingerprintAdmissionQueueName}-worker`],
+      [`${discoverCharacterQueueName}-worker`]
+    ]);
+    // Break caught: a wake before the send finds nothing and is spent.
+    const sends = queueFakes.send.mock.invocationCallOrder.slice(sent);
+    const wakes = queueFakes.notifyWorker.mock.invocationCallOrder;
+    expect(sends).toHaveLength(2);
+    expect(sends[0]).toBeLessThan(wakes[0]!);
+    expect(sends[1]).toBeLessThan(wakes[1]!);
+  });
+
+  it("wakes nothing in a process that only enqueues", async () => {
+    const queue = await startedQueue();
+    await queue.enqueueFingerprintAdmission(runId);
+    await queue.enqueue({ runId, key });
+    expect(queueFakes.notifyWorker).not.toHaveBeenCalled();
+  });
+
+  it("wakes nothing for a job that already existed", async () => {
+    const queue = await startedQueue();
+    await queue.work(async () => {});
+    await queue.workFingerprintAdmissions(async () => {});
+    queueFakes.send
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce(null as never);
+    queueFakes.db.executeSql
+      .mockResolvedValueOnce({ rows: [{ id: "existing-job" }] } as never)
+      .mockResolvedValueOnce({ rows: [{ id: "existing-job" }] } as never);
+
+    await expect(queue.enqueueFingerprintAdmission(runId)).resolves.toBe(
+      "existing-job"
+    );
+    await expect(queue.enqueue({ runId, key })).resolves.toBe("existing-job");
+    expect(queueFakes.notifyWorker).not.toHaveBeenCalled();
+  });
+
+  it("never fails a stored job because its wake failed", async () => {
+    const queue = await startedQueue();
+    await queue.work(async () => {});
+    await queue.workFingerprintAdmissions(async () => {});
+    queueFakes.notifyWorker.mockImplementation(() => {
+      throw new Error("wake_failed");
+    });
+
+    await expect(queue.enqueueFingerprintAdmission(runId)).resolves.toBe(
+      "job-id"
+    );
+    await expect(queue.enqueue({ runId, key })).resolves.toBe("job-id");
   });
 });
 
