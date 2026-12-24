@@ -701,9 +701,10 @@ describe("PostgreSQL repositories: Raider.IO first kills", () => {
 
       const dossier = await repositories.evidence.getDossierEvidence(rootKey);
       expect(dossier?.snapshotRunId).toBe(runId);
-      expect(dossier?.wipes.map((wipe) => wipe.attemptedAt).toSorted()).toEqual(
-        ["2026-08-04T21:00:00.000Z", "2026-08-05T20:00:00.000Z"]
-      );
+      expect(dossier?.wipes.map((wipe) => wipe.attemptedAt).sort()).toEqual([
+        "2026-08-04T21:00:00.000Z",
+        "2026-08-05T20:00:00.000Z"
+      ]);
       expect(JSON.stringify(dossier)).not.toContain("Uploader");
 
       const kyveza = nerubar("Nexus-Princess Ky'veza");

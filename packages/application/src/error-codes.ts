@@ -76,6 +76,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "discovery_run_not_active",
   "discovery_run_not_found",
   "discovery_run_root_mismatch",
+  "dossier_boss_detail_roster_not_loaded",
   "evidence_cache_capacity",
   "evidence_job_credential_encryption_key_required",
   "evidence_phase_plan_invalid",

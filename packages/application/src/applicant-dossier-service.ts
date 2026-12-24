@@ -2,7 +2,6 @@ import {
   parseApplicantDossier,
   type ApplicantDossier as ContractApplicantDossier,
   type CollectionPhase,
-  type DossierBossEvidence,
   type DossierTierSearch,
   type EvidenceRunProgressResponse,
   type ValidatedApplicantDossier
@@ -55,6 +54,7 @@ import {
   summarizeLimitationEncounters,
   toRaiderIoUrl,
   type CharacterKey,
+  type DossierBossDetail,
   type DossierCuttingEdgeEvidence,
   type DossierKillEvidence,
   type DossierWipeEvidence,
@@ -153,7 +153,10 @@ export type ReadDossierResult =
  * dossier has now, whether older, unknown or malformed.
  */
 export type ReadBossEvidenceResult =
-  | { kind: "ready"; evidence: DossierBossEvidence }
+  | {
+      kind: "ready";
+      evidence: DossierBossDetail & Readonly<{ publishedVersion: string }>;
+    }
   | { kind: "stale" }
   | { kind: "not_found" }
   | { kind: "not_ready" };
