@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ["demo phone", "demo desktop", "large phone", "large desktop"]
+        case: ["large desktop", "demo desktop"]
     services:
       postgres:
         image: postgres:17
@@ -25,7 +25,7 @@ jobs:
       EVIDENCE_JOB_CREDENTIAL_ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       ACCOUNT_CREDENTIAL_ENCRYPTION_KEY: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
       NEXT_TELEMETRY_DISABLED: "1"
-      MODE: probe
+      MODE: compare
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { fetch-depth: 0 }
