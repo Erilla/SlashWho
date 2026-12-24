@@ -1,7 +1,7 @@
 "use client";
 
 import type { ApplicantDossier } from "@slashwho/contracts";
-import type { CharacterKey } from "@slashwho/domain";
+import type { CharacterKey } from "@slashwho/domain/character-key";
 import { useState } from "react";
 
 import { dossierApiPath } from "../lib/dossier-api";

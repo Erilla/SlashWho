@@ -1,5 +1,5 @@
 import type { DossierCharacter } from "@slashwho/contracts";
-import { canonicalCharacterId } from "@slashwho/domain";
+import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import { memo, useEffect, useRef, useState } from "react";
 
 import type { CharacterVisibilityControls } from "../lib/use-character-visibility";

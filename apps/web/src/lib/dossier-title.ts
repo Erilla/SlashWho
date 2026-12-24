@@ -1,8 +1,8 @@
-import {
-  formatCharacterDisplayName,
-  type CharacterGuild,
-  type CharacterKey
-} from "@slashwho/domain";
+import type {
+  CharacterGuild,
+  CharacterKey
+} from "@slashwho/domain/character-key";
+import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 
 /** Renders a realm slug as the name Blizzard displays, e.g. `tarren-mill`. */
 export function formatRealmName(realm: string): string {

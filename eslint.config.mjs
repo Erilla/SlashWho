@@ -64,6 +64,34 @@ export default tseslint.config(
     }
   },
   {
+    // Code the browser runs. The domain barrel reaches every generated
+    // catalogue and the upstream HTTP client, so a value imported from it puts
+    // them all on the page (#835). Types are erased and cost nothing. This
+    // catches the import as it is written; scripts/check-client-bundle.mts
+    // checks what the build actually ships.
+    files: [
+      "apps/web/src/app/**/*-client.tsx",
+      "apps/web/src/components/**/*.{ts,tsx}",
+      "apps/web/src/lib/**/*.{ts,tsx}"
+    ],
+    ignores: testFiles,
+    rules: {
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@slashwho/domain",
+              message:
+                "Import from a subpath, such as @slashwho/domain/display-name: the barrel puts every catalogue on the page.",
+              allowTypeImports: true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     files: testFiles,
     rules: {
       // Tests stub repositories through loosely typed `vi.fn()` casts, whose

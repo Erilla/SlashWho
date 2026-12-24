@@ -1,4 +1,5 @@
-import type { GuildTimelineSpan, RaidTier } from "@slashwho/domain";
+import type { GuildTimelineSpan } from "@slashwho/domain/guild-history";
+import type { RaidTier } from "@slashwho/domain/raid-catalogue";
 
 export type GuildTimelineBar = GuildTimelineSpan &
   Readonly<{

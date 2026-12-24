@@ -1,5 +1,5 @@
 import type { ApplicantDossier } from "@slashwho/contracts";
-import { buildCuttingEdgeSequence } from "@slashwho/domain";
+import { buildCuttingEdgeSequence } from "@slashwho/domain/cutting-edge-catalogue";
 import { useEffect, useRef, useState } from "react";
 
 import { formatUtcDate } from "../lib/date-format";

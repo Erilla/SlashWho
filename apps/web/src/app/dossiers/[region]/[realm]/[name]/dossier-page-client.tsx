@@ -12,10 +12,8 @@ import {
   type CharacterKey,
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
-import {
-  canonicalCharacterId,
-  formatCharacterDisplayName
-} from "@slashwho/domain";
+import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
+import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 import {
   useCallback,
   useDeferredValue,

@@ -4,9 +4,9 @@ import {
   type RaidLinkContext,
   raiderIoCharacterUrl,
   raiderIoGuildUrl,
-  warcraftLogsCharacterUrl,
   warcraftLogsGuildUrl
 } from "../lib/dossier-path";
+import { warcraftLogsRaidUrl } from "../lib/warcraftlogs-raid-url";
 import { UpstreamIconLink } from "./upstream-icon-link";
 
 type ProfileCharacter = Readonly<{
@@ -41,7 +41,7 @@ export function CharacterProfileLinks({
         source="raiderio"
       />
       <UpstreamIconLink
-        href={warcraftLogsCharacterUrl(key, context)}
+        href={warcraftLogsRaidUrl(key, context)}
         label={`View ${displayName} on Warcraft Logs`}
         source="warcraft_logs"
       />

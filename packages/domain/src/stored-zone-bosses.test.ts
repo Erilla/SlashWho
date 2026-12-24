@@ -5,10 +5,10 @@ import { isNonRaidZone } from "./dungeon-catalogue";
 import {
   lookupRaidByName,
   lookupRaidEncounterForEvidence,
-  lookupRaiderIoBoss,
   lookupRaidForEvidence,
   raidTierConclusionForEvidence
 } from "./raid-catalogue";
+import { lookupRaiderIoBoss } from "./raiderio-boss";
 
 // Every zone and boss pair stored on `test` on 2026-12-24, with the raid it is
 // placed in. Pinned by name, so a catalogue change that moves a real kill to

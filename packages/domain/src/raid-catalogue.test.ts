@@ -4,7 +4,6 @@ import {
   lookupJournalEncounter,
   lookupRaidBossByLegacyName,
   lookupRaidBossByName,
-  lookupRaiderIoBoss,
   lookupRaidByName,
   lookupRaidEncounterByRaiderIoSlugs,
   lookupRaidEncounterForEvidence,
@@ -20,6 +19,7 @@ import {
   raiderIoRaidContentWindowEnd,
   supportedRaidCatalogue
 } from "./raid-catalogue";
+import { lookupRaiderIoBoss } from "./raiderio-boss";
 import currentContentWindowSnapshot from "./raid-current-content-windows.generated.json";
 
 it("reuses pure Raider.IO name resolutions, including misses, without normalising again", () => {
