@@ -32,6 +32,10 @@ ENV NODE_ENV=production
 ENV PORT=3001
 ENV WORKER_HEALTH_HOST=0.0.0.0
 ENV SLASHWHO_MIGRATIONS_FOLDER=/app/migrate/drizzle
+# Caps a memory spike or leak near 1 GB; Node would otherwise take about 4 GB
+# from the container's limit (#880). A Railway variable of this name overrides
+# it: see "Memory" in docs/deployment/railway.md.
+ENV NODE_OPTIONS=--max-old-space-size=1024
 WORKDIR /app/worker
 
 COPY --from=build --chown=node:node /out/worker /app/worker

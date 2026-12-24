@@ -39,6 +39,20 @@ describe("toolchain versions", () => {
     }
   });
 
+  it("caps the heap of the running images, not of their builds (#880)", () => {
+    // Break caught: Node sizes its default heap from the container's memory
+    // limit, so a bigger Railway plan raised it to 4 GB with nobody asking.
+    for (const path of dockerfiles) {
+      const text = readFileSync(path, "utf8");
+      const runtime = text.slice(text.lastIndexOf("\nFROM "));
+
+      expect(text.match(/NODE_OPTIONS/g), path).toHaveLength(1);
+      expect(runtime, path).toMatch(
+        /^ENV NODE_OPTIONS=--max-old-space-size=1024$/m
+      );
+    }
+  });
+
   it("leaves the pnpm version to packageManager in the images", () => {
     for (const path of dockerfiles) {
       expect(readFileSync(path, "utf8"), path).not.toMatch(/pnpm@/);
