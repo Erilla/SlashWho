@@ -1,0 +1,47 @@
+name: bench832
+on:
+  push:
+    branches: [perf/832-contain-raid-sections]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ["demo phone", "demo desktop", "large phone", "large desktop", "browsers"]
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: bench, POSTGRES_DB: bench }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:bench@127.0.0.1:5432/bench
+      BOT_API_KEY: bench-bot-key-that-is-longer-than-32-characters
+      RATE_LIMIT_HASH_SECRET: bench-rate-secret-that-is-longer-than-32-characters
+      EVIDENCE_JOB_CREDENTIAL_ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      ACCOUNT_CREDENTIAL_ENCRYPTION_KEY: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0 }
+      - uses: ./.github/actions/setup-workspace
+      - run: corepack pnpm playwright install --with-deps ${{ matrix.case == 'browsers' && 'chromium firefox webkit' || '--only-shell chromium' }}
+      - run: |
+          git worktree add ../before origin/main
+          (cd ../before && corepack pnpm install --frozen-lockfile --prefer-offline)
+          (cd ../before && corepack pnpm --filter @slashwho/web exec next build > /tmp/b.log 2>&1) & b=$!
+          (corepack pnpm --filter @slashwho/web exec next build > /tmp/a.log 2>&1) & a=$!
+          wait $b || { tail -40 /tmp/b.log; exit 1; }
+          wait $a || { tail -40 /tmp/a.log; exit 1; }
+          corepack pnpm tsx tests/e2e/support/migrate.ts
+      - run: |
+          export NODE_ENV=development
+          export OPERATOR_SESSION_HASH_SECRET=bench-operator-session-secret-that-is-longer-than-32
+          (cd ../before && OPERATOR_ORIGIN=http://127.0.0.1:4001 corepack pnpm --filter @slashwho/web exec next start --hostname 127.0.0.1 --port 4001 > /tmp/s1.log 2>&1) &
+          (OPERATOR_ORIGIN=http://127.0.0.1:4002 corepack pnpm --filter @slashwho/web exec next start --hostname 127.0.0.1 --port 4002 > /tmp/s2.log 2>&1) &
+          for p in 4001 4002; do for i in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:$p/demo && break; sleep 1; done; done
+          node bench832/bench.mjs ${{ matrix.case }} || { tail -30 /tmp/s1.log /tmp/s2.log; exit 1; }
