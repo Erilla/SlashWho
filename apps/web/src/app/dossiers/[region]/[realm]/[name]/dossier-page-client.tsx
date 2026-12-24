@@ -24,7 +24,6 @@ import {
   useRef,
   useState
 } from "react";
-import { createPortal } from "react-dom";
 
 import {
   dossierApiPath,
@@ -58,14 +57,21 @@ import {
   type TierSearchLimit
 } from "../../../../../lib/tier-search-hold";
 import { useCharacterVisibility } from "../../../../../lib/use-character-visibility";
+import type { AddedConnectedCharacter } from "../../../../../components/add-connected-character-dialog";
 import { DossierCharacterList } from "../../../../../components/dossier-character-list";
+import type { ConnectedCharacterChange } from "../../../../../components/dossier-character-menu";
 import { DossierRejectedList } from "../../../../../components/dossier-rejected-list";
 import {
   DossierCharacterName,
   DossierCharacterProvider
 } from "../../../../../components/dossier-character-name";
 import { DossierCuttingEdgeList } from "../../../../../components/dossier-cutting-edge-list";
+import {
+  DossierEvidenceAnnouncer,
+  type DossierEvidenceAnnouncerHandle
+} from "../../../../../components/dossier-evidence-announcer";
 import { DossierGuildHistory } from "../../../../../components/dossier-guild-history";
+import { DossierHeaderIdentity } from "../../../../../components/dossier-header-identity";
 import { DossierLimitations } from "../../../../../components/dossier-limitations";
 import { DossierRaidList } from "../../../../../components/dossier-raid-list";
 import { DossierRateLimitCountdown } from "../../../../../components/dossier-rate-limit-countdown";
@@ -73,7 +79,6 @@ import { DossierRefreshControl } from "../../../../../components/dossier-refresh
 import { DossierResearchState } from "../../../../../components/dossier-research-state";
 import { DossierSectionNavigation } from "../../../../../components/dossier-section-navigation";
 import { CharacterProfileLinks } from "../../../../../components/profile-links";
-import { headerIdentitySlotId } from "../../../../../components/site-header";
 
 type DossierPageClientProps = Readonly<{
   identity: CharacterKey;
@@ -207,49 +212,6 @@ function isAbortError(caught: unknown): boolean {
   return caught instanceof Error && caught.name === "AbortError";
 }
 
-function evidenceStatesByCharacter(value: ApplicantDossier | null) {
-  return new Map(
-    (value?.characters ?? [])
-      .filter((character) => !character.excluded)
-      .map((character) => [
-        canonicalCharacterId(character.key),
-        { name: character.displayName, state: character.evidenceState }
-      ])
-  );
-}
-
-function evidenceAnnouncement(
-  previous: ApplicantDossier | null,
-  next: ApplicantDossier | null
-): string | null {
-  const before = evidenceStatesByCharacter(previous);
-  const announcements: string[] = [];
-  for (const [key, current] of evidenceStatesByCharacter(next)) {
-    if (
-      (current.state !== "partial" && current.state !== "complete") ||
-      before.get(key)?.state === current.state
-    )
-      continue;
-    announcements.push(
-      `${current.name} evidence collection is ${current.state}.`
-    );
-  }
-  return announcements.length === 0 ? null : announcements.join(" ");
-}
-
-function evidenceStatesChanged(
-  previous: ApplicantDossier | null,
-  next: ApplicantDossier | null
-): boolean {
-  const before = evidenceStatesByCharacter(previous);
-  const after = evidenceStatesByCharacter(next);
-  if (before.size !== after.size) return true;
-  for (const [key, current] of after) {
-    if (before.get(key)?.state !== current.state) return true;
-  }
-  return false;
-}
-
 function apiError(response: Response, body: unknown): string {
   const parsed = safeApiErrorSchema.safeParse(body);
   if (parsed.success && parsed.data.error.code === "character_not_found") {
@@ -295,18 +257,15 @@ function DossierPageState({
   const [initialError, setInitialError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState("");
+  const announcer = useRef<DossierEvidenceAnnouncerHandle>(null);
   const [pollUnavailable, setPollUnavailable] = useState(false);
   const [pollStopped, setPollStopped] = useState(false);
   // Advanced only when some partial evidence reaches its retry time, which is
   // the one moment evidence that is otherwise final can change (#663).
   const [evidenceClock, setEvidenceClock] = useState(() => Date.now());
   const terminalPollError = useRef(unexpectedDossierMessage);
-  const previousDossier = useRef(initialDossier);
   const [researchFailed, setResearchFailed] = useState(false);
   const silentGroupStart = useRef(false);
-  const [identityHidden, setIdentityHidden] = useState(false);
-  const [identitySlot, setIdentitySlot] = useState<HTMLElement | null>(null);
   const identityRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState(
     initialDossier
@@ -355,16 +314,6 @@ function DossierPageState({
       );
   }, [dossier, runWatch]);
 
-  useEffect(() => {
-    const nextAnnouncement = evidenceAnnouncement(
-      previousDossier.current,
-      dossier
-    );
-    if (nextAnnouncement) setAnnouncement(nextAnnouncement);
-    else if (evidenceStatesChanged(previousDossier.current, dossier))
-      setAnnouncement("");
-    previousDossier.current = dossier;
-  }, [dossier]);
   const dossierApi = useMemo(() => dossierApiPath(identity), [identity]);
 
   /**
@@ -1030,6 +979,86 @@ function DossierPageState({
     [dossier]
   );
 
+  // Stable while nothing they show has changed, so that a notice, a failed poll
+  // or a passing retry time does not render the memoised sections again (#831).
+  const tierSearchContext = useMemo(
+    () => ({
+      collecting,
+      // Polling that stopped sees nothing finish, so it must not hold a button
+      // only it could release.
+      holdFor: (raidId: string) =>
+        pollStopped || !dossier ? null : tierSearchHold(dossier, raidId),
+      limit: tierLimit
+    }),
+    [collecting, dossier, pollStopped, tierLimit]
+  );
+  const searchTier = useCallback(
+    async (raidId: string) => {
+      // 409 (busy, or nothing to search from) and 503 (no search could be
+      // queued) are answers, with each character's outcome; anything else
+      // unexpected is not.
+      const result = await fetchDossierApi(
+        dossierApiPath(identity, "tiers", raidId, "search"),
+        dossierTierSearchResponseSchema,
+        { method: "POST" },
+        { answers: [409, 503] }
+      );
+      if (result.kind === "refused" && result.response.status === 429) {
+        setTierLimit({
+          retryAt: retryAtFrom(result.response),
+          over: false
+        });
+        return null;
+      }
+      if (result.kind !== "ok") {
+        throw new Error("tier_search_failed");
+      }
+      setTierLimit(null);
+      // Re-read so the tier shows the search in flight, or what the characters
+      // are busy with, and the page's polling follows it.
+      if (result.data.state === "queued" || result.data.state === "running")
+        await refreshDossier("tier-search");
+      // A busy answer already gives its reason, so a failed re-read must not
+      // replace it with a failure.
+      if (result.data.state === "busy")
+        await refreshDossier("tier-search").catch(() => {});
+      return result.data;
+    },
+    [identity, refreshDossier]
+  );
+  const characterAdded = useCallback(
+    (added: AddedConnectedCharacter) => {
+      const name = formatCharacterDisplayName(added.key.name);
+      setNotice(
+        added.queued
+          ? `${name} has been added and is being researched.`
+          : `${name} has been added to this dossier.`
+      );
+      void refreshDossier();
+    },
+    [refreshDossier]
+  );
+  const charactersChanged = useCallback(
+    (change: ConnectedCharacterChange) => {
+      const name = formatCharacterDisplayName(change.displayName);
+      setNotice(
+        change.kind === "removed"
+          ? `${name} has been removed from this dossier.`
+          : change.kind === "rejected"
+            ? `${name} has been separated from this dossier as not the same person.`
+            : change.kind === "excluded"
+              ? `${name} is excluded from this dossier.`
+              : change.kind === "alias_added"
+                ? `Historic alias linked to ${name}. Evidence is being re-collected.`
+                : change.kind === "alias_removed"
+                  ? `Historic alias removed from ${name}. Evidence is being re-collected.`
+                  : `${name} is included in this dossier again.`
+      );
+      void refreshDossier();
+    },
+    [refreshDossier]
+  );
+
   const visibleError = error ?? initialError;
   const research = dossier?.research;
   const rootOnly = isRootOnly(dossier);
@@ -1046,20 +1075,6 @@ function DossierPageState({
             "Linked-character research failed; this evidence covers only the submitted character."
         }
       : research;
-
-  useEffect(() => {
-    const target = identityRef.current;
-    if (!target || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => {
-      setIdentityHidden(!(entry?.isIntersecting ?? true));
-    });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    setIdentitySlot(document.getElementById(headerIdentitySlotId));
-  }, []);
 
   // generateMetadata titles the tab from the route alone, because the guild is
   // only known once the dossier lands.
@@ -1088,37 +1103,13 @@ function DossierPageState({
     return () => observer.disconnect();
   }, [guildTitle]);
 
-  // The header owns this slot, so the identity is laid out by the header grid
-  // instead of floating over whatever the header happens to hold. A group, not
-  // a live region: it appears on scroll, which is nothing to announce.
-  const identityBadge = (
-    <div
-      className="dossier-header-identity"
-      role="group"
-      aria-label="Current character"
-    >
-      <span className="dossier-character-name-line">
-        <DossierCharacterName character={identity} showGuild />
-      </span>
-      <span>
-        {identity.region.toUpperCase()} · {identity.realm}
-      </span>
-    </div>
-  );
   return (
     <DossierCharacterProvider
       characters={dossier?.characters ?? []}
       current={identity}
     >
       <main className="page-shell dossier-page">
-        <p
-          className="visually-hidden"
-          role="status"
-          aria-live="polite"
-          aria-label={announcement || "Evidence collection updates"}
-        >
-          {announcement}
-        </p>
+        <DossierEvidenceAnnouncer dossier={dossier} ref={announcer} />
         <header className="dossier-heading">
           <div ref={identityRef}>
             <p className="eyebrow">Applicant dossier</p>
@@ -1149,7 +1140,7 @@ function DossierPageState({
                 busy={liveEvidence && !pollUnavailable}
                 lastCollectedAt={dossier?.lastCollectedAt ?? null}
                 onRefresh={async () => {
-                  setAnnouncement("");
+                  announcer.current?.clear();
                   const result = await fetchDossierApi(
                     dossierApiPath(identity, "refresh"),
                     dossierRefreshResponseSchema,
@@ -1163,9 +1154,7 @@ function DossierPageState({
             ) : null}
           </div>
         </header>
-        {identityHidden && identitySlot
-          ? createPortal(identityBadge, identitySlot)
-          : null}
+        <DossierHeaderIdentity headingRef={identityRef} identity={identity} />
 
         {visibleResearch ? (
           <DossierResearchState research={visibleResearch} />
@@ -1204,32 +1193,8 @@ function DossierPageState({
               <DossierCharacterList
                 canAddCharacters={canAddCharacters}
                 characters={dossier.characters}
-                onCharacterAdded={(added) => {
-                  const name = formatCharacterDisplayName(added.key.name);
-                  setNotice(
-                    added.queued
-                      ? `${name} has been added and is being researched.`
-                      : `${name} has been added to this dossier.`
-                  );
-                  void refreshDossier();
-                }}
-                onCharactersChanged={(change) => {
-                  const name = formatCharacterDisplayName(change.displayName);
-                  setNotice(
-                    change.kind === "removed"
-                      ? `${name} has been removed from this dossier.`
-                      : change.kind === "rejected"
-                        ? `${name} has been separated from this dossier as not the same person.`
-                        : change.kind === "excluded"
-                          ? `${name} is excluded from this dossier.`
-                          : change.kind === "alias_added"
-                            ? `Historic alias linked to ${name}. Evidence is being re-collected.`
-                            : change.kind === "alias_removed"
-                              ? `Historic alias removed from ${name}. Evidence is being re-collected.`
-                              : `${name} is included in this dossier again.`
-                  );
-                  void refreshDossier();
-                }}
+                onCharacterAdded={characterAdded}
+                onCharactersChanged={charactersChanged}
                 root={dossier.root}
                 visibility={visibility}
               />
@@ -1266,54 +1231,7 @@ function DossierPageState({
                 loading={liveEvidence}
                 limitations={dossier.limitations}
                 {...(canAddCharacters
-                  ? {
-                      tierSearchContext: {
-                        collecting,
-                        // Polling that stopped sees nothing finish, so it
-                        // must not hold a button only it could release.
-                        holdFor: (raidId: string) =>
-                          pollStopped ? null : tierSearchHold(dossier, raidId),
-                        limit: tierLimit
-                      },
-                      onSearchTier: async (raidId: string) => {
-                        // 409 (busy, or nothing to search from) and 503 (no
-                        // search could be queued) are answers, with each
-                        // character's outcome; anything else unexpected is not.
-                        const result = await fetchDossierApi(
-                          dossierApiPath(identity, "tiers", raidId, "search"),
-                          dossierTierSearchResponseSchema,
-                          { method: "POST" },
-                          { answers: [409, 503] }
-                        );
-                        if (
-                          result.kind === "refused" &&
-                          result.response.status === 429
-                        ) {
-                          setTierLimit({
-                            retryAt: retryAtFrom(result.response),
-                            over: false
-                          });
-                          return null;
-                        }
-                        if (result.kind !== "ok") {
-                          throw new Error("tier_search_failed");
-                        }
-                        setTierLimit(null);
-                        // Re-read so the tier shows the search in flight, or
-                        // what the characters are busy with, and the page's
-                        // polling follows it.
-                        if (
-                          result.data.state === "queued" ||
-                          result.data.state === "running"
-                        )
-                          await refreshDossier("tier-search");
-                        // A busy answer already gives its reason, so a failed
-                        // re-read must not replace it with a failure.
-                        if (result.data.state === "busy")
-                          await refreshDossier("tier-search").catch(() => {});
-                        return result.data;
-                      }
-                    }
+                  ? { tierSearchContext, onSearchTier: searchTier }
                   : {})}
               />
               <DossierLimitations limitations={dossier.limitations} />
