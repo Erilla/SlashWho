@@ -11,8 +11,13 @@ import type {
   WarcraftLogsLimitation,
   WarcraftLogsReportResult
 } from "../types";
+import type { GraphqlResult } from "../transport";
 import type { CollectionRun } from "./context";
-import { readHistoryPage } from "./history-page";
+import {
+  attachHistoryActors,
+  readHistoryPage,
+  requestHistoryListing
+} from "./history-page";
 import { RECENT_REPORTS_MAX_PAGE } from "../queries";
 
 /** What the character's own report history yielded, and where it stopped. */
@@ -43,12 +48,96 @@ export type HistoryScan = {
 };
 
 /**
+ * Whether a page lies wholly below the floor, which is below every terminal
+ * tier, so any further page can only re-find evidence already stored. A page
+ * with nothing dated says nothing about how far back the scan has reached, so
+ * it must not end it.
+ */
+function belowFloor(value: unknown, floor: string | undefined): boolean {
+  if (floor === undefined) return false;
+  const reached = reportPageReach(value);
+  return reached.length > 0 && reached.every((at) => at < floor);
+}
+
+type HistoryPages = Readonly<{
+  read: (page: number) => Promise<GraphqlResult>;
+  /** Whether the next page's listing has already been asked for. */
+  nextRequested: () => boolean;
+  /** Waits out a listing nobody read. */
+  settle: () => Promise<void>;
+}>;
+
+/**
+ * Reads history pages in order, overlapping each with the next (#849).
+ *
+ * A page is a listing and then, usually, a request for its actors. The next
+ * listing needs nothing from those actors, so it is asked for while they
+ * load: two requests in flight at most. The floor, the end of the history and
+ * the page ceiling can all be read from a listing, so the next is asked for
+ * early only when the scan would go on to it and the cap covers it. It goes
+ * unused only when the page before it cannot be read or decoded. It is then
+ * thrown away, having been counted like any other.
+ */
+function overlappedPages(run: CollectionRun): HistoryPages {
+  const { lookup, options } = run;
+  let next: Promise<() => GraphqlResult> | undefined;
+  // Counted as it is sent, so an early listing is never one the cap does not
+  // cover. The outcome is held rather than thrown: nobody may be waiting when
+  // it fails, and it matters only if its page is reached.
+  const request = (page: number): Promise<() => GraphqlResult> => {
+    run.historyRequests += 1;
+    return requestHistoryListing(run, lookup, page, true).then(
+      (result) => () => result,
+      (error: unknown) => () => {
+        throw error;
+      }
+    );
+  };
+  return {
+    async read(page) {
+      const requested = next ?? request(page);
+      next = undefined;
+      const listing = (await requested)();
+      if (listing.kind !== "success") return listing;
+      return attachHistoryActors(run, listing.value, true, () => {
+        if (
+          run.historyRequests < options.requestCap &&
+          page < RECENT_REPORTS_MAX_PAGE &&
+          hasMoreReportPages(listing.value) === true &&
+          !belowFloor(listing.value, options.killScanFloor)
+        ) {
+          next = request(page + 1);
+        }
+      });
+    },
+    nextRequested: () => next !== undefined,
+    async settle() {
+      await next;
+    }
+  };
+}
+
+/**
  * Pages through the character's report history, newest first, adding every
  * kill and wipe it decodes to the run. Returns a result instead of a scan only
  * when the resume probe itself fails, which ends the whole read.
  */
 export async function scanHistory(
   run: CollectionRun
+): Promise<HistoryScan | WarcraftLogsReportResult> {
+  const pages = overlappedPages(run);
+  try {
+    return await scanPages(run, pages);
+  } finally {
+    // An unused listing is paid for all the same, so it is waited for: no
+    // request outlives the run that is charged for it.
+    await pages.settle();
+  }
+}
+
+async function scanPages(
+  run: CollectionRun,
+  pages: HistoryPages
 ): Promise<HistoryScan | WarcraftLogsReportResult> {
   const { key, lookup, options, kills, wipes, scannedReportCodes } = run;
   const spans: ReportSpan[] = [];
@@ -119,9 +208,12 @@ export async function scanHistory(
   const resumedFromCursor = startPage > 1 || unsupportedCursor;
   let historyLimitReached = false;
   let finished = false;
-  for (let page = startPage; run.historyRequests < options.requestCap; page++) {
-    const result = await readHistoryPage(run, lookup, page, true);
-    run.historyRequests += 1;
+  for (
+    let page = startPage;
+    pages.nextRequested() || run.historyRequests < options.requestCap;
+    page++
+  ) {
+    const result = await pages.read(page);
     if (result.kind !== "success") {
       limitation = result;
       break;
@@ -159,18 +251,11 @@ export async function scanHistory(
       )
     );
 
-    // Below every terminal tier, so any further page can only re-find
-    // evidence already stored. This is a clean stop: it sets no limitation,
-    // because a partial run would block the marks that allowed it.
-    const floor = options.killScanFloor;
-    if (floor !== undefined) {
-      const reached = reportPageReach(result.value);
-      // A page with nothing dated says nothing about how far back the scan
-      // has reached, so it must not end it.
-      if (reached.length > 0 && reached.every((at) => at < floor)) {
-        finished = true;
-        break;
-      }
+    // This is a clean stop: it sets no limitation, because a partial run
+    // would block the marks that allowed it.
+    if (belowFloor(result.value, options.killScanFloor)) {
+      finished = true;
+      break;
     }
 
     const hasMorePages = hasMoreReportPages(result.value);
@@ -200,7 +285,7 @@ export async function scanHistory(
       options.onLimitation?.("history_scan", limitation.code);
       break;
     }
-    if (run.historyRequests === options.requestCap) {
+    if (!pages.nextRequested() && run.historyRequests === options.requestCap) {
       limitation = { kind: "limitation", code: "request_cap" };
     }
   }

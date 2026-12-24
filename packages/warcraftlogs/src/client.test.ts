@@ -7005,9 +7005,12 @@ describe("Warcraft Logs gateway", () => {
     ).pages[0];
     const controller = new AbortController();
     let page = 0;
-    const { client } = clientFor((url) => {
+    const { client } = clientFor(async (url) => {
       if (url.pathname === "/oauth/token") return token();
       if (page++ === 0) return jsonResponse(firstPage);
+      // The second listing is asked for while the first page's actors load
+      // (#849), so the deadline falls once those have answered.
+      await new Promise((resolve) => setTimeout(resolve, 10));
       controller.abort(new DOMException("History deadline", "TimeoutError"));
       throw controller.signal.reason;
     });

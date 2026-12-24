@@ -54,25 +54,57 @@ export async function readHistoryPage(
   page: number,
   catchTimeout: boolean
 ): Promise<GraphqlResult> {
-  const { options } = run;
-  const guard = <T>(request: Promise<T>) =>
-    catchTimeout
-      ? request.catch(unavailableOnTimeout(options.signal))
-      : request;
-  const result = await run.counted("history_scan", () =>
-    guard(
+  const listing = await requestHistoryListing(run, lookup, page, catchTimeout);
+  return listing.kind === "success"
+    ? attachHistoryActors(run, listing.value, catchTimeout)
+    : listing;
+}
+
+/** Whether a run's own deadline answers as a limitation or throws. */
+function guarded<T>(
+  run: CollectionRun,
+  request: Promise<T>,
+  catchTimeout: boolean
+) {
+  return catchTimeout
+    ? request.catch(unavailableOnTimeout(run.options.signal))
+    : request;
+}
+
+/** A page's reports and fights, before anyone in them is named. */
+export function requestHistoryListing(
+  run: CollectionRun,
+  lookup: CharacterLookup,
+  page: number,
+  catchTimeout: boolean
+): Promise<GraphqlResult> {
+  return run.counted("history_scan", () =>
+    guarded(
+      run,
       run.ctx.graphql(
         recentReportsQuery(lookup),
         { ...characterVariables(lookup), page },
-        options.signal
-      )
+        run.options.signal
+      ),
+      catchTimeout
     )
   );
-  if (result.kind !== "success") return result;
-  const reports = recentReportsData(result.value);
+}
+
+/**
+ * Turns a listing into the page the decoder reads. `whileLoading` is called
+ * once the actors have been asked for and before their answer is waited on,
+ * and not at all when the page needs none, since there is then no wait to use.
+ */
+export async function attachHistoryActors(
+  run: CollectionRun,
+  listing: unknown,
+  catchTimeout: boolean,
+  whileLoading?: () => void
+): Promise<GraphqlResult> {
   const wanted = [
     ...new Set(
-      reports.flatMap((reportValue) => {
+      recentReportsData(listing).flatMap((reportValue) => {
         const code = nonEmptyString(record(reportValue)?.code);
         return code && holdsMythicEncounter(reportValue) ? [code] : [];
       })
@@ -80,17 +112,21 @@ export async function readHistoryPage(
   ];
   const actorsByCode = new Map<string, unknown>();
   if (wanted.length > 0) {
-    const actors = await run.counted("history_actors", () =>
-      guard(
+    const request = run.counted("history_actors", () =>
+      guarded(
+        run,
         run.ctx.graphql(
           reportActorsQuery(wanted.length),
           Object.fromEntries(
             wanted.map((code, index) => [`code${index}`, code])
           ),
-          options.signal
-        )
+          run.options.signal
+        ),
+        catchTimeout
       )
     );
+    whileLoading?.();
+    const actors = await request;
     if (actors.kind !== "success") return actors;
     const reportData = record(record(record(actors.value)?.data)?.reportData);
     for (const [index, code] of wanted.entries()) {
@@ -106,7 +142,7 @@ export async function readHistoryPage(
       }
     }
   }
-  return { kind: "success", value: withActors(result.value, actorsByCode) };
+  return { kind: "success", value: withActors(listing, actorsByCode) };
 }
 
 function withActors(
