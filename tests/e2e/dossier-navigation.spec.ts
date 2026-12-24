@@ -164,7 +164,9 @@ test("gives boxes that scroll inside the dossier the page's scrollbar", async ({
     ])
   );
   expect(mismatched).toEqual([]);
-  expect(await colour(".dossier-character-list")).toBe(hidden);
+  // Opening the panel scrolled the page, which shows the scrollbar for a while.
+  await expect.poll(() => colour(".dossier-character-list")).toBe(hidden);
+  expect((await mismatchedScrollers(page)).mismatched).toEqual([]);
 
   await page.mouse.move(1178, 200);
   await expect.poll(() => colour(".dossier-character-list")).not.toBe(hidden);

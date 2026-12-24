@@ -242,8 +242,15 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.dossierScrollbar = "";
+    // The scrollbar hides only where globals.css has room for the timeline.
+    // Elsewhere the marks change nothing, and WebKit still pays for them.
+    const wide =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(min-width: 75rem)")
+        : null;
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
     const onScroll = () => {
+      if (!wide?.matches) return;
       root.dataset.dossierScrolling = "";
       clearTimeout(scrollTimer);
       scrollTimer = setTimeout(
@@ -253,7 +260,7 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
     };
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType !== "mouse") return;
-      if (event.clientX >= window.innerWidth - 28)
+      if (wide?.matches && event.clientX >= window.innerWidth - 28)
         root.dataset.dossierScrollbarHover = "";
       else delete root.dataset.dossierScrollbarHover;
     };

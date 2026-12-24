@@ -259,6 +259,35 @@ it.each([
   );
 });
 
+it("marks the page as scrolling only where its scrollbar hides", () => {
+  let matches = false;
+  const matchMedia = vi.fn(() => ({
+    get matches() {
+      return matches;
+    }
+  }));
+  vi.stubGlobal("matchMedia", matchMedia);
+  const root = document.documentElement;
+  const edge = () => {
+    const event = new MouseEvent("pointermove", { clientX: window.innerWidth });
+    Object.defineProperty(event, "pointerType", { value: "mouse" });
+    window.dispatchEvent(event);
+  };
+  render(<DossierSectionNavigation hasLimitations={false} raids={[]} />);
+  expect(matchMedia).toHaveBeenCalledWith("(min-width: 75rem)");
+
+  window.dispatchEvent(new Event("scroll"));
+  edge();
+  expect(root).not.toHaveAttribute("data-dossier-scrolling");
+  expect(root).not.toHaveAttribute("data-dossier-scrollbar-hover");
+
+  matches = true;
+  window.dispatchEvent(new Event("scroll"));
+  edge();
+  expect(root).toHaveAttribute("data-dossier-scrolling");
+  expect(root).toHaveAttribute("data-dossier-scrollbar-hover");
+});
+
 it("holds a jump in place while raids take their real heights, until the visitor scrolls", async () => {
   const frames: FrameRequestCallback[] = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
