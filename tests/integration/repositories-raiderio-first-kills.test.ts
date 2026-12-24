@@ -583,13 +583,14 @@ describe("PostgreSQL repositories: Raider.IO first kills", () => {
       observe
     );
     expect(labels).toEqual(["evidence.raiderIoRoster"]);
-    // The dossier read holds the same evidence, but whether there is a roster
-    // to show in place of the raiders themselves (#827).
+    // The dossier read holds the same evidence, but only whether there is a
+    // roster to show in place of the raiders and their roles (#827).
     expect(hydrated).toEqual({
       ...plain,
       snapshotRunId: plain!.run.id,
       raiderIoFirstKills: plain!.raiderIoFirstKills!.map((kill) => {
-        const { members, ...summary } = kill.encounter!;
+        const { members, roleCounts, ...summary } = kill.encounter!;
+        expect(roleCounts).toBeDefined();
         return {
           ...kill,
           encounter: { ...summary, rosterShown: members.length > 0 }

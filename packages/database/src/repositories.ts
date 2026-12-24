@@ -786,7 +786,7 @@ export interface StoredCharacterRaiderIoFirstKill extends CharacterRaiderIoFirst
 /** A stored encounter without its raiders: only whether any may be shown (#827). */
 export type SummarisedRaiderIoLoggedEncounter = Omit<
   StoredRaiderIoLoggedEncounter,
-  "members"
+  "members" | "roleCounts"
 > &
   Readonly<{ rosterShown: boolean }>;
 
