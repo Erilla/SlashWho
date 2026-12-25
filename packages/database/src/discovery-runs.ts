@@ -15,6 +15,8 @@ import {
 } from "./group-reads";
 import { lockRebuildShared, lockGroups } from "./character-connections";
 import { lockFingerprintSweeps } from "./locks";
+import { CAPPED_SWEEP_LIMITATION } from "./fingerprint-sweeps";
+import { type SweepFacts, sweepProgress } from "./sweep-progress";
 
 export const activeRunSql = "('queued', 'running', 'retrying')";
 
@@ -421,39 +423,119 @@ export function createDiscoveryRunRepositories(
       },
 
       async listRecent(limit) {
-        // Each run's latest reserved admission says why its reservation was
-        // released; one pass over the admissions of the listed runs, not one
-        // per run. An inner join: a failed continuation queues its next
-        // cycle's admission, unreserved, straight after the release, and the
-        // newest admission of a retrying chain would otherwise always be that.
+        // One statement, so a chain that moves between two reads cannot be
+        // shown in a state it was never in. Every lateral is keyed by the
+        // run's root as well as its id: admissions are indexed by root only.
+        //
+        // `cycles` is why the latest reservation was released, and what the
+        // run's own cycles add up to. Rows without a reservation do not count:
+        // a failed continuation queues its next admission, unreserved, straight
+        // after the release.
+        //
+        // The budget count runs only for a run whose next cycle is waiting. It
+        // is the sum admission makes, in `admitFingerprintWaitingRun`.
         const result = await pool.query<
-          RunRow & {
-            fingerprint_release_reason: FingerprintReleaseReason | null;
-          }
+          RunRow &
+            SweepFacts & {
+              fingerprint_release_reason: FingerprintReleaseReason | null;
+            }
         >(
           `WITH recent AS (
              SELECT * FROM discovery_runs
              ORDER BY created_at DESC, id DESC
              LIMIT $1
-           ),
-           latest AS (
-             SELECT DISTINCT ON (admission.discovery_run_id)
-               admission.discovery_run_id, reservation.release_reason
+           )
+           SELECT recent.*, now() AS read_at,
+                  cycles.release_reason AS fingerprint_release_reason,
+                  cycles.published AS published_cycles,
+                  cycles.charged AS charged_requests,
+                  cycles.last_limitation AS last_published_limitation,
+                  latest.status AS admission_status,
+                  latest.consumed_at AS admission_consumed_at,
+                  latest.requested_at AS admission_requested_at,
+                  latest.admitted_at AS reservation_admitted_at,
+                  latest.expires_at AS reservation_expires_at,
+                  latest.released_at AS reservation_released_at,
+                  live.continuation_failures AS live_cursor_failures,
+                  CASE WHEN latest.status = 'waiting'
+                    THEN latest.request_cap + (
+                      SELECT count(*) FROM fingerprint_sweep_request_events
+                      WHERE requested_at > now() - interval '1 hour'
+                    ) + (
+                      SELECT coalesce(sum(request_cap - used_count), 0)
+                      FROM fingerprint_sweep_reservations
+                      WHERE released_at IS NULL AND expires_at > now()
+                    ) > latest.hourly_budget
+                  END AS over_budget,
+                  CASE WHEN recent.sweep_sealed_at IS NULL
+                    AND cycles.last_limitation = $2
+                    THEN EXISTS (
+                      SELECT 1 FROM fingerprint_sweep_admissions newer
+                      JOIN fingerprint_sweep_reservations reservation
+                        ON reservation.admission_id = newer.id
+                      WHERE newer.region = recent.root_region
+                        AND newer.realm_slug = recent.root_realm_slug
+                        AND newer.normalized_name = recent.root_normalized_name
+                        AND newer.discovery_run_id <> recent.id
+                        AND reservation.published
+                        AND reservation.finished_at > cycles.last_published_at
+                    )
+                  END AS newer_sweep_published
+           FROM recent
+           CROSS JOIN LATERAL (
+             SELECT count(*) FILTER (WHERE reservation.published)::integer
+                      AS published,
+                    sum(reservation.used_count)::integer AS charged,
+                    max(reservation.finished_at)
+                      FILTER (WHERE reservation.published)
+                      AS last_published_at,
+                    (array_agg(reservation.limitation_code
+                       ORDER BY admission.queue_order DESC)
+                       FILTER (WHERE reservation.published))[1]
+                      AS last_limitation,
+                    (array_agg(reservation.release_reason
+                       ORDER BY admission.queue_order DESC))[1]
+                      AS release_reason
              FROM fingerprint_sweep_admissions admission
              JOIN fingerprint_sweep_reservations reservation
                ON reservation.admission_id = admission.id
-             WHERE admission.discovery_run_id IN (SELECT id FROM recent)
-             ORDER BY admission.discovery_run_id, admission.queue_order DESC
-           )
-           SELECT recent.*, latest.release_reason AS fingerprint_release_reason
-           FROM recent
-           LEFT JOIN latest ON latest.discovery_run_id = recent.id
+             WHERE admission.region = recent.root_region
+               AND admission.realm_slug = recent.root_realm_slug
+               AND admission.normalized_name = recent.root_normalized_name
+               AND admission.discovery_run_id = recent.id
+           ) cycles
+           LEFT JOIN LATERAL (
+             SELECT admission.status, admission.consumed_at,
+                    admission.requested_at, admission.request_cap,
+                    admission.hourly_budget, reservation.admitted_at,
+                    reservation.expires_at, reservation.released_at
+             FROM fingerprint_sweep_admissions admission
+             LEFT JOIN fingerprint_sweep_reservations reservation
+               ON reservation.admission_id = admission.id
+             WHERE admission.region = recent.root_region
+               AND admission.realm_slug = recent.root_realm_slug
+               AND admission.normalized_name = recent.root_normalized_name
+               AND admission.discovery_run_id = recent.id
+             ORDER BY admission.queue_order DESC
+             LIMIT 1
+           ) latest ON true
+           LEFT JOIN LATERAL (
+             SELECT state.continuation_failures
+             FROM fingerprint_sweep_states state
+             JOIN snapshots snapshot ON snapshot.id = state.resume_snapshot_id
+             WHERE state.region = recent.root_region
+               AND state.realm_slug = recent.root_realm_slug
+               AND state.normalized_name = recent.root_normalized_name
+               AND state.resume_after IS NOT NULL
+               AND snapshot.discovery_run_id = recent.id
+           ) live ON true
            ORDER BY recent.created_at DESC, recent.id DESC`,
-          [limit]
+          [limit, CAPPED_SWEEP_LIMITATION]
         );
         return result.rows.map((row) => ({
           ...mapRun(row),
-          fingerprintReleaseReason: row.fingerprint_release_reason
+          fingerprintReleaseReason: row.fingerprint_release_reason,
+          sweep: sweepProgress(row)
         }));
       }
     }

@@ -194,7 +194,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-56).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-57).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -251,7 +251,8 @@ describe("database migrations", () => {
       { idx: 84, tag: "0085_evidence_run_slot_wait" },
       { idx: 85, tag: "0086_evidence_run_cost_opening" },
       { idx: 86, tag: "0087_evidence_run_cost_reasons" },
-      { idx: 87, tag: "0088_evidence_run_service_fallback" }
+      { idx: 87, tag: "0088_evidence_run_service_fallback" },
+      { idx: 88, tag: "0089_discovery_run_sweep_sealed_at" }
     ]);
   });
 

@@ -617,6 +617,13 @@
       "when": 1793394000000,
       "tag": "0088_evidence_run_service_fallback",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1793480400000,
+      "tag": "0089_discovery_run_sweep_sealed_at",
+      "breakpoints": true
     }
   ]
 }

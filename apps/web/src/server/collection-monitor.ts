@@ -8,12 +8,51 @@ import {
   collectionMonitorResponseSchema,
   type CollectionMonitorResponse
 } from "@slashwho/contracts";
-import type { EvidenceRepository, Repositories } from "@slashwho/database";
+import type {
+  EvidenceRepository,
+  RecentDiscoveryRun,
+  Repositories
+} from "@slashwho/database";
 
 /** How many discovery runs the monitor shows; the table is newest first. */
 export const monitorDiscoveryRunLimit = 50;
 
 const activeStatuses = new Set(["queued", "running", "retrying"]);
+
+/**
+ * How long an unfinished sweep chain keeps the monitor polling without moving
+ * (#884). A reservation lasts an hour and recovery runs every five minutes, so
+ * a chain that has stood still for longer may never resume, and must not keep
+ * an open page polling for ever.
+ */
+export const monitorSweepStillMs = 60 * 60_000;
+
+/** Whether this run is expected to change soon, so the page should poll. */
+function isMoving(run: RecentDiscoveryRun, at: Date): boolean {
+  const { state, since } = run.sweep;
+  const recent =
+    since !== null && at.getTime() - since.getTime() < monitorSweepStillMs;
+  switch (state) {
+    case "interrupted":
+      return recent;
+    case "retrying":
+      return true;
+    case "sweeping":
+    case "waiting_budget":
+    case "waiting_turn":
+      // Cycle 1 completes the run, so its status stops saying it is active.
+      return recent || activeStatuses.has(run.status);
+    case "none":
+    case "not_started":
+    case "sealed":
+    case "sealed_time_unknown":
+    case "abandoned":
+    case "replaced":
+    case "ended_early":
+    case "failed":
+      return activeStatuses.has(run.status);
+  }
+}
 
 export type CollectionMonitorService = Readonly<{
   /** `scope` charges both list queries to the request's `db*` totals. */
@@ -48,7 +87,7 @@ export function createCollectionMonitorService(options: {
       ]);
       const hasActiveRuns =
         rows.some((row) => activeStatuses.has(row.status)) ||
-        discoveryRuns.some((run) => activeStatuses.has(run.status));
+        discoveryRuns.some((run) => isMoving(run, generatedAt));
       const response: CollectionMonitorResponse = {
         generatedAt: generatedAt.toISOString(),
         hasActiveRuns,
@@ -65,7 +104,15 @@ export function createCollectionMonitorService(options: {
           startedAt: run.startedAt?.toISOString() ?? null,
           completedAt: run.completedAt?.toISOString() ?? null,
           errorCode: run.errorCode,
-          fingerprintReleaseReason: run.fingerprintReleaseReason
+          fingerprintReleaseReason: run.fingerprintReleaseReason,
+          sweep: {
+            state: run.sweep.state,
+            since: run.sweep.since?.toISOString() ?? null,
+            retryAt: run.sweep.retryAt?.toISOString() ?? null,
+            sealedAt: run.sweep.sealedAt?.toISOString() ?? null,
+            publishedCycles: run.sweep.publishedCycles,
+            chargedRequests: run.sweep.chargedRequests
+          }
         }))
       };
 
