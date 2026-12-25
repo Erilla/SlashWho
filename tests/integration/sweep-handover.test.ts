@@ -92,6 +92,8 @@ describe("sweep cycle handover", () => {
       /** The run each discovery delivery was for, in order. */
       deliveries: [] as string[],
       records: [] as Record<string, unknown>[],
+      /** Characters with a guild to sweep; the rest publish in one cycle. */
+      sweeping: new Set([root.name]),
       running: 0,
       mostRunning: 0,
       onRead: (async () => {}) as (
@@ -222,7 +224,7 @@ describe("sweep cycle handover", () => {
           blizzardGateway: {
             async getGuildRoster(key, _signal, onProfileRequest) {
               await onProfileRequest?.();
-              return key.name === root.name ? roster : [];
+              return state.sweeping.has(key.name) ? roster : [];
             },
             async getGuildRosterByIdentity() {
               return [];
@@ -276,13 +278,13 @@ describe("sweep cycle handover", () => {
   }
 
   /** The chain published its last cycle and every one of its jobs ended. */
-  async function expectSealed(runId: string, timeout = 15_000) {
+  async function expectSealed(runId: string, timeout = 15_000, key = root) {
     await expect
       .poll(
         async () => ({
-          limitationCode: (await repositories.snapshots.getCurrent(root))
+          limitationCode: (await repositories.snapshots.getCurrent(key))
             ?.limitationCode,
-          cursor: await repositories.fingerprintSweeps.getResumeState(root),
+          cursor: await repositories.fingerprintSweeps.getResumeState(key),
           unfinished: (await jobsOf(runId)).filter(
             (job) => job.state !== "completed"
           ).length,
@@ -335,8 +337,8 @@ describe("sweep cycle handover", () => {
     return Array.from({ length: count }, (_unused, index) => memberName(index));
   }
 
-  async function members() {
-    const snapshot = await repositories.snapshots.getCurrent(root);
+  async function members(key = root) {
+    const snapshot = await repositories.snapshots.getCurrent(key);
     return snapshot?.characters.map(({ key }) => key.name).sort();
   }
 
@@ -446,8 +448,9 @@ describe("sweep cycle handover", () => {
     expect(shared.state.reads).toEqual(names(5));
   });
 
-  it("runs another character that queued during a cycle before the next cycle", async () => {
-    // Break caught: a chain that holds the discovery worker to its end.
+  it("runs another character beside a cycle, not after it", async () => {
+    // Break caught: one slot, where the second of two characters refreshing
+    // together waits for the first one's cycle to end (#842).
     const shared = world(8);
     const reading = gate();
     const release = gate();
@@ -457,20 +460,114 @@ describe("sweep cycle handover", () => {
       reading.open();
       await release.opened;
     };
-    // At the shipped poll: one wake covers one look, and both the other
-    // character and the next cycle can be queued before the worker's next one.
-    const { queue } = await startRuntime(shared);
+    // Only a wake can start the other character here, so it must reach the
+    // free slot, not just the busy one.
+    const { queue } = await startRuntime(shared, {
+      pollSeconds: NO_POLL_SECONDS
+    });
 
     const runId = await search(queue, root);
     await reading.opened;
     const otherRunId = await search(queue, other);
+    await expect
+      .poll(async () => (await repositories.runs.find(otherRunId))?.status, {
+        timeout: 10_000
+      })
+      .toBe("complete");
+    expect((await jobsOf(runId)).map((job) => job.state)).toEqual(["active"]);
     release.open();
     await expectSealed(runId);
 
     expect(shared.state.deliveries).toEqual([runId, otherRunId, runId, runId]);
-    await expect(repositories.runs.find(otherRunId)).resolves.toMatchObject({
-      status: "complete"
-    });
+    expect(shared.state.mostRunning).toBe(2);
+  });
+
+  it("seals two chains that sweep the same characters side by side", async () => {
+    // Break caught: chains that deadlock or lose members when both publish
+    // the same characters, or that spend past what either was admitted.
+    const matching = [memberName(1), memberName(7)];
+    const shared = world(11, matching);
+    shared.state.sweeping.add(other.name);
+    // Holds each chain's first read until both are reading.
+    const bothReading = gate();
+    cleanup.push(bothReading.open);
+    let first = 0;
+    shared.state.onRead = async (name) => {
+      if (name !== memberName(0)) return;
+      first += 1;
+      if (first === 2) bothReading.open();
+      await bothReading.opened;
+    };
+    const { queue } = await startRuntime(shared);
+
+    const runId = await search(queue, root);
+    const otherRunId = await search(queue, other);
+    await expectSealed(runId, 20_000);
+    await expectSealed(otherRunId, 20_000, other);
+
+    expect(shared.state.mostRunning).toBe(2);
+    await expectOneJobPerCycle(runId, 4);
+    await expectOneJobPerCycle(otherRunId, 4);
+    await expect(members()).resolves.toEqual([root.name, ...matching].sort());
+    await expect(members(other)).resolves.toEqual(
+      [other.name, ...matching].sort()
+    );
+    // Every candidate once a chain, and nothing charged beyond the caps.
+    expect([...shared.state.reads].sort()).toEqual(
+      names(11)
+        .flatMap((name) => [name, name])
+        .sort()
+    );
+    const overspent = await postgres.pool.query(
+      `SELECT 1 FROM fingerprint_sweep_reservations
+       WHERE used_count > request_cap OR released_at IS NULL`
+    );
+    expect(overspent.rowCount).toBe(0);
+  }, 45_000);
+
+  it("holds a chain's next cycle until the last one has wholly ended", async () => {
+    // Break caught: a second slot that starts the next cycle as soon as it is
+    // queued, while the last is still writing its connections. Their jobs
+    // have different singleton keys, so only the group keeps them apart.
+    const shared = world(8);
+    const writing = gate();
+    const release = gate();
+    cleanup.push(release.open);
+    const connections = repositories.characterConnections!;
+    const writeObservations = connections.writeObservations.bind(connections);
+    let writes = 0;
+    connections.writeObservations = async (input) => {
+      writes += 1;
+      if (writes === 1) {
+        writing.open();
+        await release.opened;
+      }
+      return writeObservations(input);
+    };
+    const { queue } = await startRuntime(shared);
+
+    const runId = await search(queue, root);
+    await writing.opened;
+    await expect
+      .poll(async () => (await jobsOf(runId)).length, { timeout: 10_000 })
+      .toBe(2);
+    // The other slot is free and looking: it takes the next job of anyone else.
+    const otherRunId = await search(queue, other);
+    await expect
+      .poll(async () => (await repositories.runs.find(otherRunId))?.status, {
+        timeout: 10_000
+      })
+      .toBe("complete");
+    expect((await jobsOf(runId)).map((job) => job.state)).toEqual([
+      "active",
+      "created"
+    ]);
+    expect(shared.state.deliveries).toEqual([runId, otherRunId]);
+
+    release.open();
+    await expectSealed(runId);
+    await expectOneJobPerCycle(runId, 3);
+    expect(shared.state.reads).toEqual(names(8));
   });
 
   it("finishes a chain whose process died before queueing the next cycle", async () => {

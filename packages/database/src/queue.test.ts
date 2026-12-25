@@ -57,6 +57,7 @@ import {
   DiscoveryQueueStopTimeoutError,
   collectCharacterEvidenceQueueName,
   discoverCharacterQueueName,
+  DISCOVERY_CYCLES_AT_ONCE,
   fingerprintAdmissionQueueName,
   evidenceRunPriority,
   updateActiveRetryDelay
@@ -120,7 +121,10 @@ describe("fingerprint admission queue", () => {
     expect(queueFakes.send).toHaveBeenCalledWith(
       discoverCharacterQueueName,
       expect.objectContaining({ runId }),
-      { singletonKey: runId }
+      {
+        singletonKey: runId,
+        group: { id: JSON.stringify(["eu", "silvermoon", "root"]) }
+      }
     );
     expect(delivered).toEqual([runId]);
 
@@ -421,7 +425,8 @@ describe("job telemetry", () => {
               ? "private-payload-run:admission:private-admission"
               : continuation
                 ? "private-payload-run:continuation"
-                : "private-payload-run"
+                : "private-payload-run",
+            group: { id: JSON.stringify(["eu", "silvermoon", "root"]) }
           }
         ]
       ]);
@@ -754,6 +759,61 @@ describe("applicant sheet tick queue", () => {
   });
 });
 
+describe("discovery cycles at once (#842)", () => {
+  const key = { region: "eu", realm: "silvermoon", name: "slots" } as const;
+
+  it("gives discovery two slots and never two cycles of one character", async () => {
+    // Break caught: one slot makes two characters refreshing together take
+    // turns; two without the group limit run a chain's next cycle beside the
+    // tail of the last. Both limits are per registration, the group count is
+    // the queue's.
+    queueFakes.workers.length = 0;
+    const queue = createDiscoveryQueue({ connectionString: "postgres://db/x" });
+    await queue.start();
+    await queue.work(async () => {});
+
+    expect(DISCOVERY_CYCLES_AT_ONCE).toBe(2);
+    expect(
+      queueFakes.workers.map(({ name, options }) => ({ name, options }))
+    ).toEqual(
+      Array.from({ length: DISCOVERY_CYCLES_AT_ONCE }, () => ({
+        name: discoverCharacterQueueName,
+        options: {
+          pollingIntervalSeconds: 0.5,
+          includeMetadata: true,
+          localConcurrency: 1,
+          localGroupConcurrency: 1
+        }
+      }))
+    );
+  });
+
+  it("groups every cycle by its character, whichever run it belongs to", async () => {
+    // Break caught: grouping by run would let a new refresh sweep beside the
+    // chain it may replace, on the one cursor they share.
+    const queue = createDiscoveryQueue({ connectionString: "postgres://db/x" });
+    await queue.start();
+    queueFakes.send.mockClear();
+    await queue.enqueue({ runId: "first-run", key });
+    await queue.enqueue({ runId: "first-run", key, admissionId: "cycle-2" });
+    await queue.enqueue({ runId: "first-run", key, continuation: true });
+    await queue.enqueue({ runId: "second-run", key });
+    await queue.enqueue({ runId: "third-run", key: { ...key, name: "other" } });
+
+    const sent = queueFakes.send.mock.calls.map(
+      ([, , options]) =>
+        options as { singletonKey: string; group: { id: string } }
+    );
+    expect(new Set(sent.map(({ singletonKey }) => singletonKey)).size).toBe(5);
+    expect(sent.map(({ group }) => group.id)).toEqual([
+      ...Array.from({ length: 4 }, () =>
+        JSON.stringify(["eu", "silvermoon", "slots"])
+      ),
+      JSON.stringify(["eu", "silvermoon", "other"])
+    ]);
+  });
+});
+
 describe("polling intervals (#843)", () => {
   it("polls only the queues nobody waits on slowly", async () => {
     // Break caught: a slow poll copied onto discovery, admission or evidence
@@ -807,6 +867,11 @@ describe("waking workers for a queued job (#840)", () => {
   }
 
   it("wakes the worker of the queue the job went to, once it is stored", async () => {
+    // Break caught (#842): pg-boss wakes only the worker it is named, so
+    // waking one of discovery's two slots wakes nobody when it is the busy one.
+    queueFakes.work
+      .mockResolvedValueOnce("discovery-slot-1")
+      .mockResolvedValueOnce("discovery-slot-2");
     const queue = await startedQueue();
     await queue.work(async () => {});
     await queue.workFingerprintAdmissions(async () => {});
@@ -819,7 +884,8 @@ describe("waking workers for a queued job (#840)", () => {
     await queue.enqueue({ runId, key });
     expect(queueFakes.notifyWorker.mock.calls).toEqual([
       [`${fingerprintAdmissionQueueName}-worker`],
-      [`${discoverCharacterQueueName}-worker`]
+      ["discovery-slot-1"],
+      ["discovery-slot-2"]
     ]);
     // Break caught: a wake before the send finds nothing and is spent.
     const sends = queueFakes.send.mock.invocationCallOrder.slice(sent);

@@ -2,6 +2,7 @@ import {
   BLIZZARD_WEB_REQUEST_LIMITS,
   encryptAccountMail,
   encryptCredential,
+  PREPAID_SEND_MARGIN_MS,
   upstreamThrottleRecord
 } from "@slashwho/application";
 import { hkdfSync } from "node:crypto";
@@ -15,9 +16,11 @@ import type {
   ProcessStatsSampler
 } from "@slashwho/application";
 import {
+  DISCOVERY_CYCLES_AT_ONCE,
   DiscoveryQueueStopTimeoutError,
   WORKER_POOL_MAX
 } from "@slashwho/database";
+import { BLIZZARD_REQUEST_DEADLINE_MS } from "@slashwho/blizzard";
 import type { CharacterKey } from "@slashwho/domain";
 import type {
   SupersededEvidencePrune,
@@ -821,6 +824,25 @@ describe("worker runtime", () => {
       BLIZZARD_WORKER_REQUEST_LIMITS.maxPerSecond +
         BLIZZARD_WEB_REQUEST_LIMITS.maxPerSecond
     ).toBeLessThanOrEqual(blizzardPerSecond * 0.8);
+  });
+
+  it("sends every prepaid request before its charge is dated, with every sweep at once", () => {
+    // Break caught (#842): sweeps share one limiter that admits in arrival
+    // order, so each further cycle at once is ten more requests a prepaid one
+    // can wait behind. Past the margin it would leave the hourly count less
+    // than an hour after it was sent, and the budget could be overspent.
+    const { maxConcurrent } = BLIZZARD_WORKER_REQUEST_LIMITS;
+    const readConcurrency =
+      createFingerprintIntegration(config).fingerprint!.readConcurrency!;
+    // Evidence runs one at a time, and reads one character's achievements.
+    const evidenceReads = 1;
+    const outstanding =
+      DISCOVERY_CYCLES_AT_ONCE * readConcurrency + evidenceReads;
+    const roundsAhead = Math.floor((outstanding - 1) / maxConcurrent);
+
+    expect(roundsAhead * BLIZZARD_REQUEST_DEADLINE_MS).toBeLessThanOrEqual(
+      PREPAID_SEND_MARGIN_MS
+    );
   });
 
   it("bounds the worker's shared Blizzard client, not each caller", async () => {
