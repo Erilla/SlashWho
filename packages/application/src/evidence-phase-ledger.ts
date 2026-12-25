@@ -152,6 +152,14 @@ export function createEvidencePhaseLedger(options: {
   initialPhases?: readonly PersistedEvidencePhase[] | undefined;
   now: () => Date;
   persist: Persist;
+  /**
+   * What storage holds now. Writes do not wait for the disk (#1029), so a
+   * database crash can forget one that was accepted. Without this, storage
+   * would refuse every later move of that phase, and all saved beside it.
+   */
+  reload?: () => Promise<
+    readonly Readonly<{ id: string; state: EvidencePhaseState }>[]
+  >;
 }) {
   const initialById = new Map<EvidencePhaseId, EvidencePhase>();
   for (const initial of options.initialPhases ?? []) {
@@ -184,10 +192,13 @@ export function createEvidencePhaseLedger(options: {
     options.plan.map((id) => [id, phases.get(id)!.state] as const)
   );
   const unsaved = new Map<EvidencePhaseId, EvidencePhase[]>();
+  // Every move made, saved or not, so one that storage lost can be sent again.
+  const history = new Map<EvidencePhaseId, EvidencePhase[]>();
   let seeded = options.initialPhases !== undefined;
 
   function move(next: EvidencePhase): void {
     phases.set(next.id, next);
+    history.set(next.id, [...(history.get(next.id) ?? []), next]);
     const queue = unsaved.get(next.id);
     if (queue) queue.push(next);
     else unsaved.set(next.id, [next]);
@@ -204,15 +215,45 @@ export function createEvidencePhaseLedger(options: {
     return [];
   }
 
+  /** Queues again whatever storage has lost. False when it has lost nothing. */
+  async function requeueLost(): Promise<boolean> {
+    const stored = await options.reload?.().catch(() => undefined);
+    let lost = false;
+    for (const { id: storedId, state } of stored ?? []) {
+      const id = options.plan.find((planned) => planned === storedId);
+      const moves = id && history.get(id);
+      if (!moves || saved.get(id) === state) continue;
+      saved.set(id, state);
+      unsaved.set(id, [...moves]);
+      lost = true;
+    }
+    return lost;
+  }
+
   /**
    * One write, holding only what storage lacks. A second follows only after a
    * failed one, for a phase whose latest state storage would refuse without
-   * the state it missed: `pending` straight to `completed`.
+   * the state it missed: `pending` straight to `completed`. Storage is read
+   * again at most once, so a write that keeps failing still fails.
    */
   async function saveUnsaved(): Promise<void> {
+    let reloaded = false;
     while (unsaved.size > 0) {
       const batch = options.plan.flatMap(nextToSave);
-      await options.persist(batch);
+      // Nothing storage would accept: a phase it holds in no state this knows.
+      if (batch.length === 0)
+        throw new Error("evidence_phase_storage_diverged");
+      try {
+        await options.persist(batch);
+      } catch (error) {
+        // Only a refusal says that storage holds something else.
+        const refused =
+          error instanceof Error &&
+          error.message === "character_evidence_phase_not_found";
+        if (!refused || reloaded || !(await requeueLost())) throw error;
+        reloaded = true;
+        continue;
+      }
       for (const written of batch) {
         saved.set(written.id, written.state);
         const queue = unsaved.get(written.id)!;

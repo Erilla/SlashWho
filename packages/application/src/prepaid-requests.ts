@@ -23,9 +23,10 @@ export const PREPAID_SEND_MARGIN_MS = 30_000;
 
 /**
  * Hands out requests against a sweep's reservation, charging them in blocks.
- * Every request is durably charged before it is handed out, so a crash can
- * only leave requests charged and unsent, never sent and uncharged. Those left
- * over when a sweep ends are not refunded.
+ * Every request is charged before it is handed out, so a worker's crash can
+ * only leave requests charged and unsent, never sent and uncharged. A database
+ * crash can forget the last charges, whose commit does not wait for the disk
+ * (#1029). Those left over when a sweep ends are not refunded.
  *
  * Each charge is stamped with the latest time its requests can be sent, not
  * the time it was made, so none leaves the rolling hour before a full hour has

@@ -848,7 +848,8 @@ export function createEvidenceRepositories(
         // `allowed` locks the rows it judges, and so judges their latest
         // committed state; the update then takes all of them or none.
         // Lost in a database crash, progress shows an earlier step until the
-        // retry, which reads the stored steps afresh, moves it on (#1029).
+        // ledger's next write is refused; it then reads the stored steps and
+        // sends the lost ones again. A retry reads them afresh too (#1029).
         const result = await pool.query(
           `WITH allowed AS MATERIALIZED (
              SELECT stored.phase_id, item.state, item.started_at,
