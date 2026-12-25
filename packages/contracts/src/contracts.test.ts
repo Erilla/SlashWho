@@ -638,7 +638,15 @@ it("defines a strict operator collection monitor without internal run fields", (
         startedAt: "2026-09-20T09:00:01.000Z",
         completedAt: "2026-09-20T09:05:00.000Z",
         errorCode: "upstream_unavailable",
-        fingerprintReleaseReason: "sweep_failed"
+        fingerprintReleaseReason: "sweep_failed",
+        sweep: {
+          state: "failed",
+          since: null,
+          retryAt: null,
+          sealedAt: null,
+          publishedCycles: 0,
+          chargedRequests: 12
+        }
       }
     ]
   };

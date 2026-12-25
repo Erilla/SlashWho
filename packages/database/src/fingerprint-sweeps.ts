@@ -8,6 +8,9 @@ import type {
 } from "./repositories";
 import { type Queryable, one, withTransaction } from "./sql";
 
+/** The limitation a cycle that stopped at its request cap publishes with. */
+export const CAPPED_SWEEP_LIMITATION = "fingerprint_sweep_capped";
+
 function assertFingerprintAdmissionInput(input: {
   requestCap: number;
   hourlyBudget: number;
@@ -296,6 +299,19 @@ export async function finishFingerprintSweep(
         : JSON.stringify(cursor.excludedTournamentCharacterIds ?? [])
     ]
   );
+  // The chain seals here, in the transaction that publishes its last cycle and
+  // clears the cursor (#884). A capped cycle with no cursor stopped before it
+  // read a candidate, so it ended the chain without finishing the roster.
+  // `now()` rather than the worker's clock, to compare with `completed_at`.
+  if (
+    cursor.resumeAfter === null &&
+    input.limitationCode !== CAPPED_SWEEP_LIMITATION
+  ) {
+    await client.query(
+      "UPDATE discovery_runs SET sweep_sealed_at = now() WHERE id = $1",
+      [row.discovery_run_id]
+    );
+  }
   if (cursor.resumeAfter !== null && input.continuationAdmission) {
     const continuation = input.continuationAdmission;
     await client.query(

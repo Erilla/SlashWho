@@ -188,7 +188,15 @@ describe("CollectionMonitorClient", () => {
               startedAt: "2026-09-20T12:02:01.000Z",
               completedAt: null,
               errorCode: null,
-              fingerprintReleaseReason: null
+              fingerprintReleaseReason: null,
+              sweep: {
+                state: "not_started",
+                since: null,
+                retryAt: null,
+                sealedAt: null,
+                publishedCycles: 0,
+                chargedRequests: null
+              }
             },
             {
               character: { region: "us", realm: "illidan", name: "oldest" },
@@ -198,7 +206,15 @@ describe("CollectionMonitorClient", () => {
               startedAt: "2026-09-20T11:00:02.000Z",
               completedAt: "2026-09-20T11:04:00.000Z",
               errorCode: "upstream_unavailable",
-              fingerprintReleaseReason: "lifetime_exceeded"
+              fingerprintReleaseReason: "lifetime_exceeded",
+              sweep: {
+                state: "failed",
+                since: null,
+                retryAt: null,
+                sealedAt: null,
+                publishedCycles: 0,
+                chargedRequests: 40
+              }
             }
           ]
         }}
@@ -224,6 +240,95 @@ describe("CollectionMonitorClient", () => {
     expect(
       within(table).getByRole("link", { name: /newest — draenor/i })
     ).toHaveAttribute("href", "/dossiers/eu/draenor/newest");
+  });
+
+  it("says where each discovery run's sweep chain stands (#884)", () => {
+    type Sweep = CollectionMonitorResponse["discoveryRuns"][number]["sweep"];
+    const chain = (
+      name: string,
+      sweep: Partial<Sweep> & Pick<Sweep, "state">
+    ): CollectionMonitorResponse["discoveryRuns"][number] => ({
+      character: { region: "eu", realm: "draenor", name },
+      status: "complete",
+      attempt: 1,
+      requestedAt: "2026-09-20T12:00:00.000Z",
+      startedAt: "2026-09-20T12:00:01.000Z",
+      completedAt: "2026-09-20T12:00:25.000Z",
+      errorCode: null,
+      fingerprintReleaseReason: null,
+      sweep: {
+        since: null,
+        retryAt: null,
+        sealedAt: null,
+        publishedCycles: 2,
+        chargedRequests: 600,
+        ...sweep
+      }
+    });
+    render(
+      <CollectionMonitorClient
+        initialMonitor={{
+          ...completeMonitor,
+          discoveryRuns: [
+            chain("sealed", {
+              state: "sealed",
+              sealedAt: "2026-09-20T12:05:00.000Z"
+            }),
+            chain("sweeping", {
+              state: "sweeping",
+              since: "2026-09-20T12:01:00.000Z"
+            }),
+            chain("budget", {
+              state: "waiting_budget",
+              since: "2026-09-20T12:02:00.000Z"
+            }),
+            chain("retrying", {
+              state: "retrying",
+              retryAt: "2026-09-20T12:20:00.000Z"
+            }),
+            chain("unknown", { state: "sealed_time_unknown" }),
+            chain("nosweep", {
+              state: "none",
+              publishedCycles: 0,
+              chargedRequests: null
+            })
+          ]
+        }}
+      />
+    );
+
+    const table = screen.getByRole("table", { name: "Discovery runs" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent);
+    // The first result is not when the chain finished.
+    expect(headers).toContain("First result");
+    expect(headers).not.toContain("Finished");
+    const cells = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => {
+        const values = within(row)
+          .getAllByRole("cell")
+          .map((cell) => cell.textContent);
+        // The character is a row header, so cells start one column later.
+        return ["Sweep", "Sealed", "Cycles", "Requests charged"].map(
+          (name) => values[headers.indexOf(name) - 1]
+        );
+      });
+    expect(cells).toEqual([
+      ["Sealed", "20 Sept 2026, 12:05:00", "2", "600"],
+      ["Sweeping, cycle 3 since 20 Sept 2026, 12:01:00", "—", "2", "600"],
+      [
+        "Waiting for the hourly budget since 20 Sept 2026, 12:02:00",
+        "—",
+        "2",
+        "600"
+      ],
+      ["Retrying at 20 Sept 2026, 12:20:00", "—", "2", "600"],
+      ["Sealed", "Time not recorded", "2", "600"],
+      ["No sweep", "—", "—", "—"]
+    ]);
   });
 
   it("says why each evidence run was queued", () => {

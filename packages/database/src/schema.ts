@@ -119,7 +119,10 @@ export const discoveryRuns = pgTable(
     guildReadsDropped: integer("guild_reads_dropped").default(0).notNull(),
     // The web request that reserved this run (#866): its `x-request-id`, a
     // random id with no identity in it. Null outside a request.
-    correlationId: uuid("correlation_id")
+    correlationId: uuid("correlation_id"),
+    // When the run's sweep chain sealed (#884). `completed_at` is when cycle 1
+    // published. Null until it seals, and on a run that sealed before this.
+    sweepSealedAt: timestamp("sweep_sealed_at", { withTimezone: true })
   },
   (table) => [
     uniqueIndex("discovery_runs_one_active_root_idx")

@@ -15,6 +15,7 @@ import type {
 } from "@slashwho/domain";
 import type { RosterProfileResolutionRepository } from "./roster-profile-resolutions";
 import type { GroupReadRepository } from "./group-reads";
+import type { SweepProgress } from "./sweep-progress";
 
 export type CallerClass = "anonymous" | "bot";
 export type EvidenceRunStatus =
@@ -45,6 +46,7 @@ export interface DiscoveryRun {
  */
 export type RecentDiscoveryRun = DiscoveryRun & {
   fingerprintReleaseReason: FingerprintReleaseReason | null;
+  sweep: SweepProgress;
 };
 
 export interface SnapshotCharacterInput {
