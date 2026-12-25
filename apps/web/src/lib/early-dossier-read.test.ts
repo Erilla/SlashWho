@@ -9,6 +9,7 @@ import {
 } from "./api-credentials";
 import {
   earlyDossierReadScript,
+  earlyReadSlot,
   fetchFirstDossierRead,
   takeEarlyDossierRead
 } from "./early-dossier-read";
@@ -30,7 +31,7 @@ function runScript(script = earlyDossierReadScript(path)) {
 }
 
 afterEach(() => {
-  void takeEarlyDossierRead(path);
+  Reflect.deleteProperty(window, earlyReadSlot);
   clearStoredCredentials();
   vi.unstubAllGlobals();
 });
@@ -150,6 +151,20 @@ it("reads from the network when the shell started nothing", async () => {
     cache: "no-store",
     headers: {}
   });
+});
+
+it("sends no second read when the client asked before the script ran", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ name: "Ryii" }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  const result = await fetchFirstDossierRead(path, schema, {
+    cache: "no-store"
+  });
+  runScript();
+
+  expect(result).toMatchObject({ kind: "ok", data: { name: "Ryii" } });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(takeEarlyDossierRead(path)).toBeNull();
 });
 
 it("keeps an early refusal a refusal", async () => {

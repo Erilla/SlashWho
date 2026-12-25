@@ -26,7 +26,7 @@ vi.mock("next/navigation", () => ({
 import { headerIdentitySlotId } from "../../../../../components/site-header";
 import {
   earlyDossierReadScript,
-  takeEarlyDossierRead
+  earlyReadSlot
 } from "../../../../../lib/early-dossier-read";
 
 import { DossierPageClient } from "./dossier-page-client";
@@ -152,7 +152,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   push.mockReset();
   clearStoredCredentials();
-  void takeEarlyDossierRead(dossierPath);
+  Reflect.deleteProperty(window, earlyReadSlot);
 });
 
 /** Runs the shell's inline read script, as the browser does before hydration. */
