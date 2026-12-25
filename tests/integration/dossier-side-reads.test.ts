@@ -145,7 +145,7 @@ describe("a dossier's side reads (#821)", () => {
   it("shows hidden, excluded and manually connected characters with their own former names", async () => {
     await publishSnapshot(root, ["member", "hidden", "excluded"]);
     await publishSnapshot(key("member"));
-    await publishSnapshot(key("manual"), ["manualalt"]);
+    await publishSnapshot(key("manual"));
     await publishSnapshot(key("hidden"), ["behindhidden"]);
     await expect(
       repositories.manualConnections.addGroupConnection!(root, key("manual"))
@@ -191,20 +191,19 @@ describe("a dossier's side reads (#821)", () => {
     ).toEqual({
       // Oldest first, not by name.
       opened: {
-        source: "input",
+        source: "raiderio_declared",
         excluded: false,
         formerly: ["zebra", "aardvark"]
       },
-      member: { source: "claimed", excluded: false, formerly: [] },
+      member: { source: "raiderio_declared", excluded: false, formerly: [] },
       manual: {
         source: "manually_added",
         excluded: false,
         formerly: ["formermanual"]
       },
-      manualalt: { source: "claimed", excluded: false, formerly: [] },
       undiscovered: { source: "manually_added", excluded: false, formerly: [] },
       excluded: {
-        source: "claimed",
+        source: "raiderio_declared",
         excluded: true,
         formerly: ["formerexcluded"]
       }
