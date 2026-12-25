@@ -860,6 +860,106 @@ it("stamps last_polled_at with the time the poll was given", async () => {
   expect(state.rows[0]?.last_polled_at).toEqual(startedAt);
 });
 
+describe("unchanged counts (#1029)", () => {
+  const identityOf = (name: string) => `character:["eu","example","${name}"]`;
+  /** Each count row with the transaction that last wrote it. */
+  async function countRows() {
+    const result = await pool.query<{
+      identity: string;
+      occurrence_count: number;
+      deferred: number;
+      writer: string;
+    }>(
+      `SELECT identity, occurrence_count,
+              jsonb_array_length(deferred_observed_ats) AS deferred,
+              xmin::text AS writer
+         FROM applicant_source_counts`
+    );
+    return new Map(result.rows.map((row) => [row.identity, row]));
+  }
+
+  it("writes only the rows a poll changed", async () => {
+    // Break caught: every poll rewrote every applicant ever seen, once a
+    // minute, in one transaction held open for a round trip each.
+    await resetApplicantSource();
+    await poll([a, b]);
+    const baseline = await countRows();
+
+    await poll([b, a]);
+    expect(await countRows()).toEqual(baseline);
+
+    // One repeated, one seen for the first time, one untouched.
+    await poll([a, b, b, c]);
+    const changed = await countRows();
+    expect(changed.get(identityOf("aria"))).toEqual(
+      baseline.get(identityOf("aria"))
+    );
+    expect(changed.get(identityOf("bela"))).toMatchObject({
+      occurrence_count: 2
+    });
+    expect(changed.get(identityOf("cara"))).toMatchObject({
+      occurrence_count: 1
+    });
+  });
+
+  it("still lowers a removed applicant's count, once", async () => {
+    await resetApplicantSource();
+    await poll([a, b]);
+    await poll([a]);
+    const removed = await countRows();
+    expect(removed.get(identityOf("bela"))).toMatchObject({
+      occurrence_count: 0
+    });
+
+    await poll([a]);
+    expect(await countRows()).toEqual(removed);
+    // The lowered count is what makes a return a new submission.
+    expect(await poll([a, b])).toMatchObject({ created: 1 });
+  });
+
+  it("writes a deferral when it starts and when it ends, not between", async () => {
+    await resetApplicantSource();
+    let deferring = true;
+    const pollDeferring = (cells: unknown[]) =>
+      pollApplicantSheet({
+        pool,
+        readColumn: async () => cells,
+        backlogLimit: 20,
+        isSuppressed: async () => (deferring ? "defer" : false)
+      });
+    await pollDeferring([a]);
+    await pollDeferring([a, b]);
+    const deferred = await countRows();
+    expect(deferred.get(identityOf("bela"))).toMatchObject({
+      occurrence_count: 0,
+      deferred: 1
+    });
+
+    await pollDeferring([a, b]);
+    expect(await countRows()).toEqual(deferred);
+
+    deferring = false;
+    expect(await pollDeferring([a, b])).toMatchObject({ created: 1 });
+    expect((await countRows()).get(identityOf("bela"))).toMatchObject({
+      occurrence_count: 1,
+      deferred: 0
+    });
+  });
+
+  it("still records the counts a new parser version reads", async () => {
+    await resetApplicantSource();
+    await poll([a]);
+    await pool.query("UPDATE applicant_source_state SET parser_version = 1");
+    expect(await poll([a, a, b])).toMatchObject({
+      rebaselined: true,
+      created: 0
+    });
+    const rows = await countRows();
+    expect(rows.get(identityOf("aria"))).toMatchObject({ occurrence_count: 2 });
+    expect(rows.get(identityOf("bela"))).toMatchObject({ occurrence_count: 1 });
+  });
+});
+
 async function resetApplicantSource() {
   await pool.query(
     "TRUNCATE applicant_source_application_members, applicant_source_applications, applicant_source_intents, applicant_source_counts, applicant_source_state CASCADE"

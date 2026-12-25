@@ -246,6 +246,7 @@ export async function reconcileApplicantCounts(
     const risen = new Set<string>();
     const recoveredIdentities = new Set<string>();
     let recovered = 0;
+    const known: { identity: string; recorded: number; stored: string }[] = [];
     for (const identity of new Set([...previous.keys(), ...counts.keys()])) {
       const current = counts.get(identity) ?? 0;
       const deferred = deferredAt.get(identity) ?? [];
@@ -382,10 +383,7 @@ export async function reconcileApplicantCounts(
         mark === "unmarked" ? { at, index } : { at, index, mark }
       );
       if (previous.has(identity))
-        await client.query(
-          "UPDATE applicant_source_counts SET occurrence_count = $3, deferred_observed_ats = $4::jsonb WHERE source = $1 AND identity = $2",
-          [source, identity, recorded, JSON.stringify(stored)]
-        );
+        known.push({ identity, recorded, stored: JSON.stringify(stored) });
       else
         await client.query(
           "INSERT INTO applicant_source_counts (source, identity, occurrence_count, deferred_observed_ats) VALUES ($1, $2, $3, $4::jsonb)",
@@ -393,6 +391,26 @@ export async function reconcileApplicantCounts(
         );
       created += admitted;
     }
+    // Only the rows this poll changed (#1029): nearly every poll changes none,
+    // and rewriting them all held this transaction open for a round trip each.
+    await client.query(
+      `UPDATE applicant_source_counts AS counted
+          SET occurrence_count = polled.occurrence_count,
+              deferred_observed_ats = polled.deferred_observed_ats::jsonb
+         FROM unnest($2::text[], $3::integer[], $4::text[])
+              AS polled(identity, occurrence_count, deferred_observed_ats)
+        WHERE counted.source = $1
+          AND counted.identity = polled.identity
+          AND (counted.occurrence_count, counted.deferred_observed_ats)
+              IS DISTINCT FROM
+              (polled.occurrence_count, polled.deferred_observed_ats::jsonb)`,
+      [
+        source,
+        known.map((row) => row.identity),
+        known.map((row) => row.recorded),
+        known.map((row) => row.stored)
+      ]
+    );
     await client.query(
       "UPDATE applicant_source_state SET last_polled_at = $2, parser_version = $3, submitted_serial_mark = GREATEST(submitted_serial_mark, $4::double precision), parser_recovered_version = CASE WHEN $5::boolean THEN $3 ELSE parser_recovered_version END WHERE source = $1",
       [
