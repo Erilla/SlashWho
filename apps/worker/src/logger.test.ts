@@ -558,6 +558,8 @@ describe("worker logger", () => {
         fingerprintReservedRequests: 0,
         fingerprintUsedRequests: 0,
         fingerprintChargedRequests: 3,
+        fingerprintSetupMs: 0,
+        fingerprintSetupRequests: 0,
         fingerprintDurationMs: 0,
         raiderIoMs: 1,
         raiderIoCallMs: 1,

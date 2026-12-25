@@ -1961,6 +1961,8 @@ describe("discovery job handler", () => {
         fingerprintUsedRequests: 0,
         fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0,
+        fingerprintSetupMs: 0,
+        fingerprintSetupRequests: 0,
         dbMs: 0,
         dbCallMs: 0,
         // A redelivery resets the guild-read count an earlier attempt stored.
@@ -2256,6 +2258,8 @@ describe("discovery job handler", () => {
     // 100 ms request, not its 20 ms wait on top. The root reads the same way.
     expect(value("blizzardLimiterWaitMs")).toBe(20 * (members.length + 1));
     expect(value("blizzardCallMs")).toBe(100 * (members.length + 1));
+    // Setup is two 5 ms budget writes, then the root's wait and request.
+    expect(value("fingerprintSetupMs")).toBe(2 * 5 + 20 + 100);
     // The fast end is the call's own time too: the roster, which the fake
     // answers at once and successfully, is the only call under 100 ms. Its shared split would
     // have made every overlapping read look fast.
@@ -2302,6 +2306,8 @@ describe("discovery job handler", () => {
         fingerprintUsedRequests: 0,
         fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0,
+        fingerprintSetupMs: 0,
+        fingerprintSetupRequests: 0,
         dbMs: 0,
         dbCallMs: 0,
         dbCalls: 5,
@@ -3427,7 +3433,10 @@ describe("discovery job handler", () => {
       expect(read.attempts).toBe(2);
       // Profile, roster and root, ten candidates, and the failed one twice.
       expect(events).toContainEqual(
-        expect.objectContaining({ fingerprintUsedRequests: 15 })
+        expect.objectContaining({
+          fingerprintUsedRequests: 15,
+          fingerprintSetupRequests: 3
+        })
       );
       // Three requests before the candidates, and one block for them.
       expect(charged.mock.calls.map(([, count]) => count)).toEqual([

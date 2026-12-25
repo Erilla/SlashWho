@@ -226,6 +226,10 @@ export function createBlizzardClient(
     CharacterKey["region"],
     CachedPlayableClassNames
   >();
+  const classNameReads = new Map<
+    CharacterKey["region"],
+    Promise<ReadonlyMap<number, string>>
+  >();
   const limiter = options.requestLimits
     ? createRequestLimiter(options.requestLimits)
     : undefined;
@@ -368,15 +372,49 @@ export function createBlizzardClient(
     return url;
   }
 
+  /**
+   * Rosters read at the same time share one read of the class names, made and
+   * charged by the first to ask (#839). They share its upstream failure too.
+   * Any other failure, such as its cancellation or a refused charge, is that
+   * caller's alone, and the next one waiting asks for itself.
+   */
   async function playableClassNames(
     region: CharacterKey["region"],
     signal?: AbortSignal,
     onProfileRequest?: BlizzardProfileRequestObserver,
     waitForSlot?: BlizzardSlotWait
   ): Promise<ReadonlyMap<number, string>> {
-    const cached = cachedClassNames.get(region);
-    if (cached && cached.expiresAt > Date.now()) return cached.names;
+    for (;;) {
+      const cached = cachedClassNames.get(region);
+      if (cached && cached.expiresAt > Date.now()) return cached.names;
 
+      const shared = classNameReads.get(region);
+      if (!shared) break;
+      try {
+        await shared;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (isUpstreamFailure(error)) throw error;
+      }
+      signal?.throwIfAborted();
+    }
+
+    const read = readPlayableClassNames(
+      region,
+      signal,
+      onProfileRequest,
+      waitForSlot
+    ).finally(() => classNameReads.delete(region));
+    classNameReads.set(region, read);
+    return read;
+  }
+
+  async function readPlayableClassNames(
+    region: CharacterKey["region"],
+    signal?: AbortSignal,
+    onProfileRequest?: BlizzardProfileRequestObserver,
+    waitForSlot?: BlizzardSlotWait
+  ): Promise<ReadonlyMap<number, string>> {
     // Names are static only within a region. Each first read is requested with
     // the sweep observer, so it remains accounted for like every other
     // upstream call. The daily expiry bounds staleness across a live patch.

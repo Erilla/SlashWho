@@ -101,6 +101,8 @@ const allowlist = new Set([
   "fingerprintReservedRequests",
   "fingerprintUsedRequests",
   "fingerprintChargedRequests",
+  "fingerprintSetupMs",
+  "fingerprintSetupRequests",
   "fingerprintDurationMs",
   // discovery_run: the backoff a failed continuation cycle waits before the
   // next, beside its closed `failure` and `status` (#882).

@@ -7,6 +7,13 @@ import { isUpstreamFailure } from "@slashwho/upstream-http";
 
 import { createPrepaidRequests } from "./prepaid-requests";
 
+/**
+ * The most requests one setup call can make: a root roster reads the profile,
+ * the class names and the roster, and a guild's reads the last two.
+ */
+const ROOT_ROSTER_REQUESTS = 3;
+const GUILD_ROSTER_REQUESTS = 2;
+
 function capReached(): Error {
   return Object.assign(new Error("fingerprint_cap_reached"), {
     kind: "fingerprint_cap_reached"
@@ -28,8 +35,8 @@ export function createBlizzardFingerprintAdapter(
   // Counted when a request is reserved, not when its write lands, so reads in
   // flight together can never reserve more than the cap between them.
   let requestsReserved = 0;
-  // Candidate reads called for but not yet drawn, and those the sweep may still
-  // call for: together, what a block is worth charging for.
+  // Reads called for but not yet drawn, and the candidate reads the sweep may
+  // still call for: together, what a block is worth charging for.
   let undrawnReads = 0;
   let readsToCome = 0;
   const prepaid = createPrepaidRequests({
@@ -52,10 +59,11 @@ export function createBlizzardFingerprintAdapter(
 
   /**
    * Reserves the first of a call's requests when the call is made rather than
-   * when the client gets round to it. Concurrent candidate reads are made in
-   * candidate order, so a cap reached mid-window refuses one candidate and
-   * every one after it, never an earlier one: the sweep's resume cursor
-   * depends on that. Any further request in the same call reserves as usual.
+   * when the client gets round to it. Setup reads made together so share one
+   * charge (#839), and concurrent candidate reads are made in candidate order,
+   * so a cap reached mid-window refuses one candidate and every one after it,
+   * never an earlier one: the sweep's resume cursor depends on that. Any
+   * further request in the same call reserves as usual.
    *
    * An abandoned block is the exception: it uses up cap that these
    * reservations did not foresee, so any one of them can then be refused. That
@@ -105,23 +113,36 @@ export function createBlizzardFingerprintAdapter(
     }
   }
 
+  function reservedRequest<T>(
+    operation: (observer: BlizzardProfileRequestObserver) => Promise<T>,
+    readsAhead = 1
+  ): Promise<T> {
+    let read: ReturnType<typeof reservedRead>;
+    try {
+      read = reservedRead(readsAhead);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return request(() => operation(read.observer)).finally(read.settle);
+  }
+
   return {
     getGuildRoster: (root, signal) =>
-      request(() => gateway.getGuildRoster(root, signal, recordProfileRequest)),
-    getGuildRosterByIdentity: (guild, signal) =>
-      request(() =>
-        gateway.getGuildRosterByIdentity(guild, signal, recordProfileRequest)
+      reservedRequest((observer) =>
+        gateway.getGuildRoster(root, signal, observer)
       ),
-    getAchievementFingerprint: (key, signal, readsAhead = 1) => {
-      let read: ReturnType<typeof reservedRead>;
-      try {
-        read = reservedRead(readsAhead);
-      } catch (error) {
-        return Promise.reject(error);
-      }
-      return request(() =>
-        gateway.getAchievementFingerprint(key, signal, read.observer)
-      ).finally(read.settle);
-    }
+    getGuildRosterByIdentity: (guild, signal) =>
+      reservedRequest((observer) =>
+        gateway.getGuildRosterByIdentity(guild, signal, observer)
+      ),
+    getAchievementFingerprint: (key, signal, readsAhead) =>
+      reservedRequest(
+        (observer) => gateway.getAchievementFingerprint(key, signal, observer),
+        readsAhead
+      ),
+    // Doubled for the one retry each call may have.
+    coversSetup: (historicalGuilds) =>
+      options.requestCap - requestsReserved >=
+      2 * (ROOT_ROSTER_REQUESTS + 1 + historicalGuilds * GUILD_ROSTER_REQUESTS)
   };
 }

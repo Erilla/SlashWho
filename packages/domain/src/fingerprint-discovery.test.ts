@@ -1267,4 +1267,245 @@ describe("discoverFingerprintMatches", () => {
       expect(fingerprintRead).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe("reading its setup at once (#839)", () => {
+    const names = ["a-one", "b-both", "c-old", "d-older"];
+    const key = (name: string): CharacterKey => ({
+      region: "eu",
+      realm: "silvermoon",
+      name
+    });
+    const guilds = ["Old", "Older"].map((name) => ({
+      name,
+      region: "eu" as const,
+      realm: "silvermoon"
+    }));
+    const reads = ["roster", "root", "Old", "Older"] as const;
+    type Read = (typeof reads)[number];
+    type Ending = "read" | "missing" | "malformed" | "throttled" | "flaky";
+    const endings: readonly Ending[] = [
+      "read",
+      "missing",
+      "malformed",
+      "throttled",
+      "flaky"
+    ];
+    const throttle = {
+      kind: "failure",
+      code: "upstream_unavailable",
+      retryable: true,
+      retryAfterMs: 30_000,
+      failure: "transient",
+      status: "4xx"
+    };
+
+    /** Each setup read ends as asked, `turns` microtasks after it is made. */
+    function setupGateway(
+      ends: Readonly<Partial<Record<Read, Ending>>>,
+      turns: (read: Read) => number = () => 1
+    ) {
+      const made: Read[] = [];
+      const seen = { outstanding: 0, peak: 0 };
+      async function answer<T>(read: Read, value: T): Promise<T> {
+        made.push(read);
+        const attempt = made.filter((other) => other === read).length;
+        seen.outstanding += 1;
+        seen.peak = Math.max(seen.peak, seen.outstanding);
+        for (let turn = turns(read); turn > 0; turn -= 1) {
+          await Promise.resolve();
+        }
+        seen.outstanding -= 1;
+        const ending = ends[read] ?? "read";
+        if (ending === "missing") throw { kind: "not_found" };
+        if (ending === "malformed") throw { kind: "schema_drift" };
+        if (ending === "throttled") {
+          throw { kind: "transient", status: 429, retryAfterMs: 30_000 };
+        }
+        if (ending === "flaky" && attempt === 1) {
+          throw { kind: "transient", status: 503 };
+        }
+        return value;
+      }
+      const gateway: FingerprintGateway = {
+        getGuildRoster: () =>
+          answer("roster", [
+            candidate(key(names[1]!)),
+            candidate(key(names[0]!))
+          ]),
+        getGuildRosterByIdentity: (guild) =>
+          answer(
+            guild.name as Read,
+            guild.name === "Old"
+              ? [candidate(key(names[1]!)), candidate(key(names[2]!))]
+              : [candidate(key(names[3]!)), candidate(key(names[2]!))]
+          ),
+        getAchievementFingerprint: (target) =>
+          target.name === root.name
+            ? answer("root", fingerprint(200))
+            : Promise.resolve(fingerprint(200))
+      };
+      return { gateway, made, seen };
+    }
+
+    function sweep(
+      gateway: FingerprintGateway,
+      overrides: Partial<Parameters<typeof discoverFingerprintMatches>[2]> = {}
+    ) {
+      return discoverFingerprintMatches(root, gateway, {
+        ...options,
+        requestCap: 1_000,
+        // Unsorted and repeated, as nothing promises the caller's order.
+        historicalGuilds: [guilds[1]!, guilds[0]!, guilds[1]!],
+        readConcurrency: 10,
+        retryDelayMs: () => 0,
+        ...overrides
+      });
+    }
+
+    const orders: Readonly<Record<string, readonly Read[]>> = {
+      "in order": reads,
+      "in reverse": [...reads].reverse(),
+      "the middle first": ["root", "Old", "Older", "roster"],
+      "the ends first": ["Older", "roster", "Old", "root"]
+    };
+
+    it.each(Object.entries(orders))(
+      "ends every combination as a serial sweep does, settling %s",
+      async (_label, order) => {
+        // Break caught: whichever read answered first deciding the outcome, or
+        // the order the candidate lists are merged in.
+        const combinations = reads.reduce<Partial<Record<Read, Ending>>[]>(
+          (all, read) =>
+            all.flatMap((ends) =>
+              endings.map((ending) => ({ ...ends, [read]: ending }))
+            ),
+          [{}]
+        );
+        expect(combinations).toHaveLength(625);
+
+        await Promise.all(
+          combinations.map(async (ends) => {
+            const { gateway, seen } = setupGateway(
+              ends,
+              (read) => 1 + 10 * order.indexOf(read)
+            );
+            const outcome = { ...(await sweep(gateway)), requestsUsed: 0 };
+            const serial = {
+              ...(await sweep(setupGateway(ends).gateway, {
+                readConcurrency: 1
+              })),
+              requestsUsed: 0
+            };
+            expect(seen.outstanding).toBe(0);
+            // A throttle among the reads made together outranks another
+            // failure, and stops the retry an earlier read might have had.
+            const mayBackOff =
+              Object.values(ends).includes("throttled") &&
+              (serial.kind === "failure" ||
+                ends.roster === "flaky" ||
+                ends.root === "flaky");
+            if (mayBackOff && outcome.kind === "failure") {
+              expect(outcome).toEqual({ ...throttle, requestsUsed: 0 });
+            } else {
+              expect(outcome, JSON.stringify(ends)).toEqual(serial);
+            }
+          })
+        );
+      }
+    );
+
+    it("reports the throttle when an earlier read failed for another reason", async () => {
+      // Break caught: the next cycle going straight back into the rate limit.
+      const { gateway } = setupGateway({
+        roster: "malformed",
+        Older: "throttled"
+      });
+      await expect(sweep(gateway)).resolves.toEqual(throttle);
+    });
+
+    it("keeps the root's own guild for a character in an old one too", async () => {
+      const { gateway } = setupGateway({}, (read) => (read === "Old" ? 1 : 30));
+      const outcome = await sweep(gateway);
+      expect(
+        outcome.kind === "matched" &&
+          outcome.characters.map(({ key: { name }, guild }) => [
+            name,
+            guild?.name
+          ])
+      ).toEqual([
+        ["a-one", undefined],
+        ["b-both", undefined],
+        ["c-old", "Old"],
+        ["d-older", "Older"]
+      ]);
+    });
+
+    it("makes them together, but no more than the read concurrency", async () => {
+      const together = setupGateway({}, () => 5);
+      await sweep(together.gateway);
+      expect(together.seen.peak).toBe(4);
+      expect(together.made).toEqual(reads);
+
+      const pairs = setupGateway({}, () => 5);
+      await sweep(pairs.gateway, { readConcurrency: 2 });
+      expect(pairs.seen.peak).toBe(2);
+    });
+
+    it("counts every read it made, and starts none once one ended the sweep", async () => {
+      const { gateway, made } = setupGateway({ roster: "missing" }, (read) =>
+        read === "roster" ? 1 : 20
+      );
+      await expect(sweep(gateway, { readConcurrency: 3 })).resolves.toEqual({
+        kind: "matched",
+        characters: [],
+        requestsUsed: 3,
+        unreadRoot: true
+      });
+      expect(made).toEqual(["roster", "root", "Old"]);
+    });
+
+    it("retries no read that comes after one that ended the sweep", async () => {
+      const { gateway, made } = setupGateway(
+        { root: "missing", Old: "flaky" },
+        (read) => (read === "Old" ? 20 : 1)
+      );
+      await expect(sweep(gateway)).resolves.toMatchObject({ unreadRoot: true });
+      expect(made).toEqual(reads);
+    });
+
+    it("rejects with the abort reason only once every read has settled", async () => {
+      const controller = new AbortController();
+      const reason = new DOMException("drain timeout", "AbortError");
+      const { gateway, seen } = setupGateway({ roster: "missing" }, (read) =>
+        read === "Older" ? 40 : 1
+      );
+      const sweeping = sweep(gateway, { signal: controller.signal });
+      expect(seen.outstanding).toBe(4);
+      controller.abort(reason);
+      await expect(sweeping).rejects.toBe(reason);
+      expect(seen.outstanding).toBe(0);
+    });
+
+    it("makes them one at a time when the budget may not cover them", async () => {
+      const uncovered = setupGateway({}, () => 5);
+      uncovered.gateway.coversSetup = (guildCount) => guildCount > 2;
+      await sweep(uncovered.gateway);
+      expect(uncovered.seen.peak).toBe(1);
+
+      const own = setupGateway({}, () => 5);
+      await sweep(own.gateway, { requestCap: 7 });
+      expect(own.seen.peak).toBe(1);
+    });
+
+    it("says when setup has settled, however it ended", async () => {
+      for (const roster of endings) {
+        const { gateway, seen } = setupGateway({ roster }, () => 5);
+        const outstanding: number[] = [];
+        await sweep(gateway, {
+          onSetupSettled: () => outstanding.push(seen.outstanding)
+        });
+        expect(outstanding).toEqual([0]);
+      }
+    });
+  });
 });

@@ -196,6 +196,101 @@ describe("Blizzard gateway", () => {
     expect(observed).toHaveBeenCalledTimes(8);
   });
 
+  describe("class names for rosters read at the same time (#839)", () => {
+    const guild = { name: "Old Guild", region: "eu", realm: "argent-dawn" };
+    const readRoster = (
+      gateway: ReturnType<typeof fixtureClient>["gateway"],
+      signal?: AbortSignal,
+      observer?: () => Promise<void> | void
+    ) =>
+      gateway.getGuildRosterByIdentity(
+        guild as Parameters<typeof gateway.getGuildRosterByIdentity>[0],
+        signal,
+        observer
+      );
+
+    it("are read and charged once", async () => {
+      let reads = 0;
+      const { gateway } = fixtureClient({
+        ...guildedRoster,
+        classIndex: () => {
+          reads += 1;
+          return "playable-class-index";
+        }
+      });
+      const observed = vi.fn();
+      const rosters = await Promise.all(
+        [1, 2, 3].map(() => readRoster(gateway, undefined, observed))
+      );
+      for (const roster of rosters) {
+        expect(roster).toMatchObject([
+          { className: "Mage" },
+          { className: "Paladin" }
+        ]);
+      }
+      expect(reads).toBe(1);
+      expect(observed).toHaveBeenCalledTimes(4);
+    });
+
+    it("fail together, and are asked for again by the next roster", async () => {
+      // Break caught: a failed read kept, so that no later roster could be
+      // read; or one more request for each roster waiting on a throttle.
+      let reads = 0;
+      const { gateway } = fixtureClient({
+        ...guildedRoster,
+        classIndex: () => {
+          reads += 1;
+          return reads === 1
+            ? "playable-class-index-forbidden"
+            : "playable-class-index";
+        }
+      });
+      const rosters = await Promise.allSettled(
+        [1, 2, 3].map(() => readRoster(gateway))
+      );
+      expect(rosters.map(({ status }) => status)).toEqual([
+        "rejected",
+        "rejected",
+        "rejected"
+      ]);
+      expect(reads).toBe(1);
+
+      await expect(readRoster(gateway)).resolves.toHaveLength(2);
+      expect(reads).toBe(2);
+    });
+
+    it("are asked for by the next waiting when the first was cancelled or refused", async () => {
+      // Break caught: one job's cancellation, or its spent budget, failing
+      // another job's roster.
+      const cancelled = new AbortController();
+      const reason = new DOMException("drain timeout", "AbortError");
+      const refused = new Error("refused");
+      let reads = 0;
+      const { gateway } = fixtureClient({
+        ...guildedRoster,
+        classIndex: () => {
+          reads += 1;
+          return "playable-class-index";
+        }
+      });
+      const rosters = await Promise.allSettled([
+        readRoster(gateway, cancelled.signal, () => cancelled.abort(reason)),
+        readRoster(gateway, undefined, () => {
+          throw refused;
+        }),
+        readRoster(gateway),
+        readRoster(gateway)
+      ]);
+      expect(rosters).toMatchObject([
+        { status: "rejected", reason },
+        { status: "rejected", reason: refused },
+        { status: "fulfilled" },
+        { status: "fulfilled" }
+      ]);
+      expect(reads).toBe(1);
+    });
+  });
+
   it("refreshes a region's static class names after the patch-bounded lifetime", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-21T00:00:00.000Z"));

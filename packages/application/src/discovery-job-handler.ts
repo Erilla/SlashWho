@@ -294,6 +294,12 @@ type DiscoveryRunRecord = {
   fingerprintChargedRequests: number;
   fingerprintDurationMs: number;
   /**
+   * How long the cycle spent on the reads it needs before any candidate, their
+   * budget writes included, and the requests it had used by then (#839).
+   */
+  fingerprintSetupMs: number;
+  fingerprintSetupRequests: number;
+  /**
    * What an unexpected error was, on the attempt that hit one: class plus a
    * code-authored identifier, never the message (#870).
    */
@@ -742,7 +748,9 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         fingerprintReservedRequests: 0,
         fingerprintUsedRequests: 0,
         fingerprintChargedRequests: 0,
-        fingerprintDurationMs: 0
+        fingerprintDurationMs: 0,
+        fingerprintSetupMs: 0,
+        fingerprintSetupRequests: 0
       };
 
       /**
@@ -1049,6 +1057,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                         )
                       )
                     );
+                const setupStartedAt = monotonic();
                 const sweep = await discoverFingerprintMatches(
                   run.rootKey,
                   adaptedGateway,
@@ -1061,6 +1070,14 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                       repositories.suppressions.listActive(keys),
                     signal: context.signal,
                     historicalGuilds,
+                    onSetupSettled: () => {
+                      record.fingerprintSetupMs = Math.max(
+                        0,
+                        Math.round(monotonic() - setupStartedAt)
+                      );
+                      record.fingerprintSetupRequests =
+                        record.fingerprintUsedRequests;
+                    },
                     ...(fingerprint.readConcurrency === undefined
                       ? {}
                       : { readConcurrency: fingerprint.readConcurrency }),
