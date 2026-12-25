@@ -49,6 +49,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "character_evidence_error_invalid",
   "character_evidence_guild_invalid",
   "character_evidence_limitation_invalid",
+  "character_evidence_phase_duplicate",
   "character_evidence_phase_not_found",
   "character_evidence_phase_plan_conflict",
   "character_evidence_progress_time_invalid",
