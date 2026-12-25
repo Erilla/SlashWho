@@ -1,9 +1,12 @@
+import { randomBytes } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import {
   type ClientBundle,
   clientBundleProblems,
   dossierPages,
+  dossierScriptLimit,
   excludedModules,
   pageScriptSize
 } from "./client-bundle.mts";
@@ -39,36 +42,51 @@ function bundle(
 }
 
 describe("clientBundleProblems", () => {
-  it("accepts a build with the raid data on the dossier pages alone", () => {
-    const raidData = excludedModules
+  it("accepts a build with Cutting Edge on the dossier pages alone", () => {
+    const dossierData = excludedModules
       .filter((item) => item.allowedPages.length > 0)
       .map((item) => item.marker)
       .join();
-    expect(clientBundleProblems(bundle({ dossier: raidData }))).toEqual([]);
+    expect(clientBundleProblems(bundle({ dossier: dossierData }))).toEqual([]);
   });
 
-  it.each(["dungeon catalogue", "specialisation icon map", "Buffer polyfill"])(
-    "refuses the %s in any client chunk",
-    (name) => {
-      expect(clientBundleProblems(bundle({ dossier: marker(name) }))).toEqual([
-        `The ${name} is in client chunk dossier.js.`
-      ]);
-      // A chunk loaded on demand is on no page's list, and still downloaded.
-      expect(clientBundleProblems(bundle({ unlisted: marker(name) }))).toEqual([
-        `The ${name} is in client chunk unlisted.js.`
-      ]);
-    }
-  );
-
   it.each([
+    "dungeon catalogue",
+    "specialisation icon map",
+    "Buffer polyfill",
     "raid catalogue",
     "raid content windows",
-    "Warcraft Logs zones",
-    "Cutting Edge catalogue"
-  ])("refuses the %s on a page that shows no raids", (name) => {
+    "Warcraft Logs zones"
+  ])("refuses the %s in any client chunk", (name) => {
+    expect(clientBundleProblems(bundle({ dossier: marker(name) }))).toEqual([
+      `The ${name} is in client chunk dossier.js.`
+    ]);
+    // A chunk loaded on demand is on no page's list, and still downloaded.
+    expect(clientBundleProblems(bundle({ unlisted: marker(name) }))).toEqual([
+      `The ${name} is in client chunk unlisted.js.`
+    ]);
+  });
+
+  it("refuses the Cutting Edge catalogue on a page that shows none", () => {
+    const name = "Cutting Edge catalogue";
     expect(clientBundleProblems(bundle({ shared: marker(name) }))).toEqual([
       `The ${name}, in shared.js, is loaded by: /page.`
     ]);
+  });
+
+  it("refuses a dossier page whose scripts have grown past the limit", () => {
+    // Hex of random bytes halves under gzip, so this is about the limit over.
+    const grown = randomBytes(dossierScriptLimit * 1.1).toString("hex");
+    const problems = clientBundleProblems(bundle({ dossier: grown }));
+    expect(problems).toHaveLength(dossierPages.length);
+    for (const [index, page] of dossierPages.entries()) {
+      expect(problems[index]).toContain(`${page} loads `);
+      expect(problems[index]).toContain(
+        `over its limit of ${dossierScriptLimit} B`
+      );
+    }
+    // Another page may load it: only a dossier is held to the limit.
+    expect(clientBundleProblems(bundle({ unlisted: grown }))).toEqual([]);
   });
 
   // Break caught: a renamed JSON key would make a marker match nothing, and

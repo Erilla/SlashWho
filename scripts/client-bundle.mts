@@ -13,11 +13,19 @@ import { gzipSync } from "node:zlib";
  * only the build output can show it.
  */
 
-/** The only pages that place raids, tiers and Cutting Edge in the browser. */
+/** The only pages that place Cutting Edge in the browser. */
 export const dossierPages: readonly string[] = [
   "/demo/page",
   "/dossiers/[region]/[realm]/[name]/page"
 ];
+
+/**
+ * The most JavaScript a dossier page may load before it is shown, in bytes of
+ * gzip (#1030). On a phone the page waits for all of it, at about 5 ms a
+ * kilobyte, so growth past this should be a decision rather than an accident:
+ * find what was added, and raise it only if the page needs that at once.
+ */
+export const dossierScriptLimit = 222_000;
 
 type ExcludedModule = Readonly<{
   name: string;
@@ -50,17 +58,17 @@ export const excludedModules: readonly ExcludedModule[] = [
   {
     name: "raid catalogue",
     marker: "journalRaidId",
-    allowedPages: dossierPages
+    allowedPages: []
   },
   {
     name: "raid content windows",
     marker: "raiderio-raiding-static-data",
-    allowedPages: dossierPages
+    allowedPages: []
   },
   {
     name: "Warcraft Logs zones",
     marker: "warcraftlogs-world-data-zones",
-    allowedPages: dossierPages
+    allowedPages: []
   },
   {
     name: "Cutting Edge catalogue",
@@ -118,11 +126,9 @@ export function readClientBundle(webRoot: string): ClientBundle {
     for (const [route, manifest] of Object.entries(
       context.__RSC_MANIFEST ?? {}
     )) {
-      // A page's own scripts and its layouts', but not the error pages', which
-      // load only when they are shown.
-      const files = Object.entries(manifest.entryJSFiles)
-        .filter(([entry]) => /\/(?:page|layout)$/.test(entry))
-        .flatMap(([, entryFiles]) => entryFiles);
+      // Every entry, the error pages' included: the HTML of any page asks for
+      // their scripts too, whether or not they are ever shown.
+      const files = Object.values(manifest.entryJSFiles).flat();
       pages.set(route, [...new Set([...rootMainFiles, ...files])].sort());
     }
   }
@@ -157,6 +163,13 @@ export function clientBundleProblems(bundle: ClientBundle): readonly string[] {
     if (!bundle.pages.get(page)?.length)
       problems.push(
         `The build lists no scripts for ${page}, so it cannot be checked.`
+      );
+  }
+  for (const page of dossierPages) {
+    const { gzip } = pageScriptSize(bundle, page);
+    if (gzip > dossierScriptLimit)
+      problems.push(
+        `${page} loads ${gzip} B of gzipped scripts, over its limit of ${dossierScriptLimit} B. Load what is not needed at once on demand, or raise dossierScriptLimit in scripts/client-bundle.mts and say why.`
       );
   }
   for (const { name, marker, allowedPages } of excludedModules) {
