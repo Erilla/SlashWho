@@ -5,23 +5,29 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { notifyAccountSessionChanged } from "../../../lib/account-session-events";
 
+const wrongCredentials = "Sign in failed. Check your email and password.";
+/* The page is open on an address that cannot sign in. Reloading moves it to
+   the right one. */
+const wrongAddress =
+  "Sign-in is not available from this address. Reload the page and try again.";
+
 export function OperatorLoginForm() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [credential, setCredential] = useState("");
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState("");
   const feedbackRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (failed) feedbackRef.current?.focus();
-  }, [failed]);
+    if (failure) feedbackRef.current?.focus();
+  }, [failure]);
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
 
     setPending(true);
-    setFailed(false);
+    setFailure("");
     const presentedCredential = credential;
     setCredential("");
 
@@ -32,7 +38,7 @@ export function OperatorLoginForm() {
         body: JSON.stringify({ email, password: presentedCredential })
       });
       if (!response.ok) {
-        setFailed(true);
+        setFailure(response.status === 403 ? wrongAddress : wrongCredentials);
         return;
       }
       notifyAccountSessionChanged();
@@ -43,7 +49,7 @@ export function OperatorLoginForm() {
       );
       router.refresh();
     } catch {
-      setFailed(true);
+      setFailure(wrongCredentials);
     } finally {
       setPending(false);
     }
@@ -75,9 +81,9 @@ export function OperatorLoginForm() {
       <button className="search-button" type="submit" disabled={pending}>
         {pending ? "Signing in…" : "Sign in"}
       </button>
-      {failed ? (
+      {failure ? (
         <p role="alert" tabIndex={-1} ref={feedbackRef}>
-          Sign in failed. Check your email and password.
+          {failure}
         </p>
       ) : null}
       <p>

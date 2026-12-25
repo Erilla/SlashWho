@@ -117,6 +117,24 @@ describe("account routes", () => {
     expect(state.registerPending).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["register", register],
+    ["recovery", recovery],
+    ["verify", verify],
+    ["password", password]
+  ])("still refuses %s from the www origin", async (_, route) => {
+    const response = await route(
+      operatorMutation(
+        { email: "r@example.test", password: "secret", token: "token" },
+        { origin: "https://www.slashwho.example" }
+      )
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get("set-cookie")).toBeNull();
+    for (const call of Object.values(state))
+      expect(call).not.toHaveBeenCalled();
+  });
+
   it("accepts a six-character registration password and rejects five characters", async () => {
     const email = "short@example.test";
     expect(

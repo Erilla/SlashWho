@@ -269,6 +269,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     // plain-HTTP loopback operator origin only then; `next start` warns about
     // the pairing and selects its development server runtime, but serves the
     // prebuilt bundle without compiling on request.
+    // It listens on 0.0.0.0, as the production image does. Next makes a
+    // redirect to its own listening address relative, so on 127.0.0.1 it would
+    // rewrite the www redirect (#1013) into one that production never sends.
     const web = startPnpm(
       [
         "--filter",
@@ -277,7 +280,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         "next",
         "start",
         "--hostname",
-        "127.0.0.1",
+        "0.0.0.0",
         "--port",
         `${webPort}`
       ],
