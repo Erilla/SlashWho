@@ -10,6 +10,7 @@
     "./dossier-wipes": "./src/dossier-wipes.ts",
     "./guild-history": "./src/guild-history.ts",
     "./raid-catalogue": "./src/raid-catalogue.ts",
+    "./raid-lookup": "./src/raid-lookup.ts",
     "./warcraftlogs-raid-filters": "./src/warcraftlogs-raid-filters.ts"
   },
   "scripts": {

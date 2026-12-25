@@ -5,7 +5,7 @@ import {
   guildIdentity,
   guildTimelineSpans
 } from "@slashwho/domain/guild-history";
-import { raidTiers } from "@slashwho/domain/raid-catalogue";
+import { raidTiers } from "@slashwho/domain/raid-lookup";
 import {
   type KeyboardEvent,
   memo,

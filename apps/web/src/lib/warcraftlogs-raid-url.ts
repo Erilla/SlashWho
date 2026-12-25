@@ -1,4 +1,4 @@
-import { warcraftLogsRaidFilter } from "@slashwho/domain/warcraftlogs-raid-filters";
+import { warcraftLogsRaidFilter } from "@slashwho/domain/raid-lookup";
 
 import {
   type RaidDifficulty,

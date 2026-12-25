@@ -1,0 +1,438 @@
+{
+  "tiers": [
+    { "raidNames": ["Siege of Orgrimmar"], "startsOn": "2013-09-10" },
+    { "raidNames": ["Highmaul"], "startsOn": "2014-12-02" },
+    { "raidNames": ["Blackrock Foundry"], "startsOn": "2015-02-03" },
+    { "raidNames": ["Hellfire Citadel"], "startsOn": "2015-06-23" },
+    {
+      "raidNames": ["The Emerald Nightmare", "Trial of Valor"],
+      "startsOn": "2016-09-20"
+    },
+    { "raidNames": ["The Nighthold"], "startsOn": "2017-01-17" },
+    { "raidNames": ["Tomb of Sargeras"], "startsOn": "2017-06-20" },
+    { "raidNames": ["Antorus, the Burning Throne"], "startsOn": "2017-11-28" },
+    { "raidNames": ["Uldir"], "startsOn": "2018-09-04" },
+    {
+      "raidNames": ["Battle of Dazar'alor", "Crucible of Storms"],
+      "startsOn": "2019-01-22"
+    },
+    { "raidNames": ["The Eternal Palace"], "startsOn": "2019-07-09" },
+    { "raidNames": ["Ny'alotha, the Waking City"], "startsOn": "2020-01-21" },
+    { "raidNames": ["Castle Nathria"], "startsOn": "2020-12-08" },
+    { "raidNames": ["Sanctum of Domination"], "startsOn": "2021-07-06" },
+    { "raidNames": ["Sepulcher of the First Ones"], "startsOn": "2022-03-01" },
+    { "raidNames": ["Vault of the Incarnates"], "startsOn": "2022-12-13" },
+    {
+      "raidNames": ["Aberrus, the Shadowed Crucible"],
+      "startsOn": "2023-05-09"
+    },
+    {
+      "raidNames": ["Amirdrassil, the Dream's Hope"],
+      "startsOn": "2023-11-14"
+    },
+    { "raidNames": ["Nerub-ar Palace"], "startsOn": "2024-09-10" },
+    { "raidNames": ["Liberation of Undermine"], "startsOn": "2025-03-04" },
+    { "raidNames": ["Manaforge Omega"], "startsOn": "2025-08-12" },
+    {
+      "raidNames": [
+        "March on Quel'Danas",
+        "The Dreamrift",
+        "The Voidspire",
+        "Sporefall"
+      ],
+      "startsOn": "2026-03-17"
+    },
+    {
+      "raidNames": ["The Tidebound Grotto", "The Venomous Abyss"],
+      "startsOn": "2026-08-18"
+    }
+  ],
+  "raids": [
+    {
+      "raidId": "369",
+      "zoneId": 5,
+      "bosses": [
+        { "bossId": "852", "zoneId": 5, "encounterId": 1602 },
+        { "bossId": "866", "zoneId": 5, "encounterId": 1624 },
+        { "bossId": "867", "zoneId": 5, "encounterId": 1604 },
+        { "bossId": "868", "zoneId": 5, "encounterId": 1622 },
+        { "bossId": "881", "zoneId": 5, "encounterId": 1622 },
+        { "bossId": "864", "zoneId": 5, "encounterId": 1600 },
+        { "bossId": "856", "zoneId": 5, "encounterId": 1606 },
+        { "bossId": "850", "zoneId": 5, "encounterId": 1603 },
+        { "bossId": "846", "zoneId": 5, "encounterId": 1595 },
+        { "bossId": "870", "zoneId": 5, "encounterId": 1594 },
+        { "bossId": "851", "zoneId": 5, "encounterId": 1599 },
+        { "bossId": "865", "zoneId": 5, "encounterId": 1601 },
+        { "bossId": "853", "zoneId": 5, "encounterId": 1593 },
+        { "bossId": "869", "zoneId": 5, "encounterId": 1623 }
+      ]
+    },
+    {
+      "raidId": "457",
+      "zoneId": 7,
+      "bosses": [
+        { "bossId": "1122", "zoneId": 7, "encounterId": 1694 },
+        { "bossId": "1161", "zoneId": 7, "encounterId": 1691 },
+        { "bossId": "1123", "zoneId": 7, "encounterId": 1689 },
+        { "bossId": "1147", "zoneId": 7, "encounterId": 1692 },
+        { "bossId": "1203", "zoneId": 7, "encounterId": 1695 },
+        { "bossId": "959", "zoneId": 7, "encounterId": 1704 }
+      ]
+    },
+    {
+      "raidId": "477",
+      "zoneId": 6,
+      "bosses": [
+        { "bossId": "1128", "zoneId": 6, "encounterId": 1721 },
+        { "bossId": "971", "zoneId": 6, "encounterId": 1706 },
+        { "bossId": "1196", "zoneId": 6, "encounterId": 1720 },
+        { "bossId": "1148", "zoneId": 6, "encounterId": 1719 },
+        { "bossId": "1153", "zoneId": 6, "encounterId": 1723 },
+        { "bossId": "1197", "zoneId": 6, "encounterId": 1705 }
+      ]
+    },
+    {
+      "raidId": "669",
+      "zoneId": 8,
+      "bosses": [
+        { "bossId": "1426", "zoneId": 8, "encounterId": 1778 },
+        { "bossId": "1425", "zoneId": 8, "encounterId": 1785 },
+        { "bossId": "1392", "zoneId": 8, "encounterId": 1787 },
+        { "bossId": "1432", "zoneId": 8, "encounterId": 1798 },
+        { "bossId": "1396", "zoneId": 8, "encounterId": 1786 },
+        { "bossId": "1372", "zoneId": 8, "encounterId": 1783 },
+        { "bossId": "1433", "zoneId": 8, "encounterId": 1788 },
+        { "bossId": "1427", "zoneId": 8, "encounterId": 1794 },
+        { "bossId": "1391", "zoneId": 8, "encounterId": 1777 },
+        { "bossId": "1447", "zoneId": 8, "encounterId": 1800 },
+        { "bossId": "1394", "zoneId": 8, "encounterId": 1784 },
+        { "bossId": "1395", "zoneId": 8, "encounterId": 1795 },
+        { "bossId": "1438", "zoneId": 8, "encounterId": 1799 }
+      ]
+    },
+    {
+      "raidId": "768",
+      "zoneId": null,
+      "bosses": [
+        { "bossId": "1703", "zoneId": 10, "encounterId": 1853 },
+        { "bossId": "1744", "zoneId": 10, "encounterId": 1876 },
+        { "bossId": "1667", "zoneId": 10, "encounterId": 1841 },
+        { "bossId": "1704", "zoneId": 10, "encounterId": 1854 },
+        { "bossId": "1750", "zoneId": 10, "encounterId": 1877 },
+        { "bossId": "1726", "zoneId": 10, "encounterId": 1864 }
+      ]
+    },
+    {
+      "raidId": "786",
+      "zoneId": 11,
+      "bosses": [
+        { "bossId": "1706", "zoneId": 11, "encounterId": 1849 },
+        { "bossId": "1725", "zoneId": 11, "encounterId": 1865 },
+        { "bossId": "1731", "zoneId": 11, "encounterId": 1867 },
+        { "bossId": "1751", "zoneId": 11, "encounterId": 1871 },
+        { "bossId": "1762", "zoneId": 11, "encounterId": 1862 },
+        { "bossId": "1713", "zoneId": 11, "encounterId": 1842 },
+        { "bossId": "1761", "zoneId": 11, "encounterId": 1886 },
+        { "bossId": "1732", "zoneId": 11, "encounterId": 1863 },
+        { "bossId": "1743", "zoneId": 11, "encounterId": 1872 },
+        { "bossId": "1737", "zoneId": 11, "encounterId": 1866 }
+      ]
+    },
+    {
+      "raidId": "861",
+      "zoneId": 12,
+      "bosses": [
+        { "bossId": "1819", "zoneId": 12, "encounterId": 1958 },
+        { "bossId": "1830", "zoneId": 12, "encounterId": 1962 },
+        { "bossId": "1829", "zoneId": 12, "encounterId": 2008 }
+      ]
+    },
+    {
+      "raidId": "875",
+      "zoneId": 13,
+      "bosses": [
+        { "bossId": "1862", "zoneId": 13, "encounterId": 2032 },
+        { "bossId": "1867", "zoneId": 13, "encounterId": 2048 },
+        { "bossId": "1856", "zoneId": 13, "encounterId": 2036 },
+        { "bossId": "1903", "zoneId": 13, "encounterId": 2050 },
+        { "bossId": "1861", "zoneId": 13, "encounterId": 2037 },
+        { "bossId": "1896", "zoneId": 13, "encounterId": 2054 },
+        { "bossId": "1897", "zoneId": 13, "encounterId": 2052 },
+        { "bossId": "1873", "zoneId": 13, "encounterId": 2038 },
+        { "bossId": "1898", "zoneId": 13, "encounterId": 2051 }
+      ]
+    },
+    {
+      "raidId": "946",
+      "zoneId": 17,
+      "bosses": [
+        { "bossId": "1992", "zoneId": 17, "encounterId": 2076 },
+        { "bossId": "1987", "zoneId": 17, "encounterId": 2074 },
+        { "bossId": "1997", "zoneId": 17, "encounterId": 2070 },
+        { "bossId": "1985", "zoneId": 17, "encounterId": 2064 },
+        { "bossId": "2025", "zoneId": 17, "encounterId": 2075 },
+        { "bossId": "2009", "zoneId": 17, "encounterId": 2082 },
+        { "bossId": "2004", "zoneId": 17, "encounterId": 2088 },
+        { "bossId": "1986", "zoneId": 17, "encounterId": 2073 },
+        { "bossId": "1983", "zoneId": 17, "encounterId": 2069 },
+        { "bossId": "1984", "zoneId": 17, "encounterId": 2063 },
+        { "bossId": "2031", "zoneId": 17, "encounterId": 2092 }
+      ]
+    },
+    {
+      "raidId": "1031",
+      "zoneId": 19,
+      "bosses": [
+        { "bossId": "2168", "zoneId": 19, "encounterId": 2144 },
+        { "bossId": "2167", "zoneId": 19, "encounterId": 2141 },
+        { "bossId": "2146", "zoneId": 19, "encounterId": 2128 },
+        { "bossId": "2169", "zoneId": 19, "encounterId": 2136 },
+        { "bossId": "2166", "zoneId": 19, "encounterId": 2134 },
+        { "bossId": "2195", "zoneId": 19, "encounterId": 2145 },
+        { "bossId": "2194", "zoneId": 19, "encounterId": 2135 },
+        { "bossId": "2147", "zoneId": 19, "encounterId": 2122 }
+      ]
+    },
+    {
+      "raidId": "1176",
+      "zoneId": 21,
+      "bosses": [
+        { "bossId": "2333", "zoneId": 21, "encounterId": 2265 },
+        { "bossId": "2344", "zoneId": 21, "encounterId": 2265 },
+        { "bossId": "2323", "zoneId": 21, "encounterId": 2266 },
+        { "bossId": "2341", "zoneId": 21, "encounterId": 2266 },
+        { "bossId": "2342", "zoneId": 21, "encounterId": 2271 },
+        { "bossId": "2330", "zoneId": 21, "encounterId": 2268 },
+        { "bossId": "2335", "zoneId": 21, "encounterId": 2272 },
+        { "bossId": "2334", "zoneId": 21, "encounterId": 2276 },
+        { "bossId": "2337", "zoneId": 21, "encounterId": 2280 },
+        { "bossId": "2343", "zoneId": 21, "encounterId": 2281 }
+      ]
+    },
+    {
+      "raidId": "1177",
+      "zoneId": 22,
+      "bosses": [
+        { "bossId": "2328", "zoneId": 22, "encounterId": 2269 },
+        { "bossId": "2332", "zoneId": 22, "encounterId": 2273 }
+      ]
+    },
+    {
+      "raidId": "1179",
+      "zoneId": 23,
+      "bosses": [
+        { "bossId": "2352", "zoneId": 23, "encounterId": 2298 },
+        { "bossId": "2347", "zoneId": 23, "encounterId": 2289 },
+        { "bossId": "2353", "zoneId": 23, "encounterId": 2305 },
+        { "bossId": "2354", "zoneId": 23, "encounterId": 2304 },
+        { "bossId": "2351", "zoneId": 23, "encounterId": 2303 },
+        { "bossId": "2359", "zoneId": 23, "encounterId": 2311 },
+        { "bossId": "2349", "zoneId": 23, "encounterId": 2293 },
+        { "bossId": "2361", "zoneId": 23, "encounterId": 2299 }
+      ]
+    },
+    {
+      "raidId": "1180",
+      "zoneId": null,
+      "bosses": [
+        { "bossId": "2368", "zoneId": 24, "encounterId": 2329 },
+        { "bossId": "2365", "zoneId": 24, "encounterId": 2327 },
+        { "bossId": "2369", "zoneId": 24, "encounterId": 2334 },
+        { "bossId": "2377", "zoneId": 24, "encounterId": 2328 },
+        { "bossId": "2372", "zoneId": 24, "encounterId": 2333 },
+        { "bossId": "2367", "zoneId": 24, "encounterId": 2335 },
+        { "bossId": "2373", "zoneId": 24, "encounterId": 2343 },
+        { "bossId": "2374", "zoneId": 24, "encounterId": 2345 },
+        { "bossId": "2370", "zoneId": 24, "encounterId": 2336 },
+        { "bossId": "2364", "zoneId": 24, "encounterId": 2331 },
+        { "bossId": "2366", "zoneId": 24, "encounterId": 2337 },
+        { "bossId": "2375", "zoneId": 24, "encounterId": 2344 }
+      ]
+    },
+    {
+      "raidId": "1190",
+      "zoneId": 26,
+      "bosses": [
+        { "bossId": "2393", "zoneId": 26, "encounterId": 2398 },
+        { "bossId": "2429", "zoneId": 26, "encounterId": 2418 },
+        { "bossId": "2422", "zoneId": 26, "encounterId": 2402 },
+        { "bossId": "2418", "zoneId": 26, "encounterId": 2405 },
+        { "bossId": "2428", "zoneId": 26, "encounterId": 2383 },
+        { "bossId": "2420", "zoneId": 26, "encounterId": 2406 },
+        { "bossId": "2426", "zoneId": 26, "encounterId": 2412 },
+        { "bossId": "2394", "zoneId": 26, "encounterId": 2399 },
+        { "bossId": "2425", "zoneId": 26, "encounterId": 2417 },
+        { "bossId": "2424", "zoneId": 26, "encounterId": 2407 }
+      ]
+    },
+    {
+      "raidId": "1193",
+      "zoneId": 28,
+      "bosses": [
+        { "bossId": "2435", "zoneId": 28, "encounterId": 2423 },
+        { "bossId": "2442", "zoneId": 28, "encounterId": 2433 },
+        { "bossId": "2439", "zoneId": 28, "encounterId": 2429 },
+        { "bossId": "2444", "zoneId": 28, "encounterId": 2432 },
+        { "bossId": "2445", "zoneId": 28, "encounterId": 2434 },
+        { "bossId": "2443", "zoneId": 28, "encounterId": 2430 },
+        { "bossId": "2446", "zoneId": 28, "encounterId": 2436 },
+        { "bossId": "2447", "zoneId": 28, "encounterId": 2431 },
+        { "bossId": "2440", "zoneId": 28, "encounterId": 2422 },
+        { "bossId": "2441", "zoneId": 28, "encounterId": 2435 }
+      ]
+    },
+    {
+      "raidId": "1195",
+      "zoneId": 29,
+      "bosses": [
+        { "bossId": "2458", "zoneId": 29, "encounterId": 2512 },
+        { "bossId": "2465", "zoneId": 29, "encounterId": 2542 },
+        { "bossId": "2470", "zoneId": 29, "encounterId": 2553 },
+        { "bossId": "2459", "zoneId": 29, "encounterId": 2540 },
+        { "bossId": "2460", "zoneId": 29, "encounterId": 2544 },
+        { "bossId": "2461", "zoneId": 29, "encounterId": 2539 },
+        { "bossId": "2463", "zoneId": 29, "encounterId": 2529 },
+        { "bossId": "2469", "zoneId": 29, "encounterId": 2546 },
+        { "bossId": "2457", "zoneId": 29, "encounterId": 2543 },
+        { "bossId": "2467", "zoneId": 29, "encounterId": 2549 },
+        { "bossId": "2464", "zoneId": 29, "encounterId": 2537 }
+      ]
+    },
+    {
+      "raidId": "1200",
+      "zoneId": 31,
+      "bosses": [
+        { "bossId": "2480", "zoneId": 31, "encounterId": 2587 },
+        { "bossId": "2500", "zoneId": 31, "encounterId": 2639 },
+        { "bossId": "2486", "zoneId": 31, "encounterId": 2590 },
+        { "bossId": "2482", "zoneId": 31, "encounterId": 2592 },
+        { "bossId": "2502", "zoneId": 31, "encounterId": 2635 },
+        { "bossId": "2491", "zoneId": 31, "encounterId": 2605 },
+        { "bossId": "2493", "zoneId": 31, "encounterId": 2614 },
+        { "bossId": "2499", "zoneId": 31, "encounterId": 2607 }
+      ]
+    },
+    {
+      "raidId": "1207",
+      "zoneId": 35,
+      "bosses": [
+        { "bossId": "2564", "zoneId": 35, "encounterId": 2820 },
+        { "bossId": "2554", "zoneId": 35, "encounterId": 2709 },
+        { "bossId": "2557", "zoneId": 35, "encounterId": 2737 },
+        { "bossId": "2555", "zoneId": 35, "encounterId": 2728 },
+        { "bossId": "2553", "zoneId": 35, "encounterId": 2731 },
+        { "bossId": "2556", "zoneId": 35, "encounterId": 2708 },
+        { "bossId": "2563", "zoneId": 35, "encounterId": 2824 },
+        { "bossId": "2565", "zoneId": 35, "encounterId": 2786 },
+        { "bossId": "2519", "zoneId": 35, "encounterId": 2677 }
+      ]
+    },
+    {
+      "raidId": "1208",
+      "zoneId": 33,
+      "bosses": [
+        { "bossId": "2522", "zoneId": 33, "encounterId": 2688 },
+        { "bossId": "2529", "zoneId": 33, "encounterId": 2687 },
+        { "bossId": "2530", "zoneId": 33, "encounterId": 2693 },
+        { "bossId": "2524", "zoneId": 33, "encounterId": 2682 },
+        { "bossId": "2525", "zoneId": 33, "encounterId": 2680 },
+        { "bossId": "2532", "zoneId": 33, "encounterId": 2689 },
+        { "bossId": "2527", "zoneId": 33, "encounterId": 2683 },
+        { "bossId": "2523", "zoneId": 33, "encounterId": 2684 },
+        { "bossId": "2520", "zoneId": 33, "encounterId": 2685 }
+      ]
+    },
+    {
+      "raidId": "1273",
+      "zoneId": 38,
+      "bosses": [
+        { "bossId": "2607", "zoneId": 38, "encounterId": 2902 },
+        { "bossId": "2611", "zoneId": 38, "encounterId": 2917 },
+        { "bossId": "2599", "zoneId": 38, "encounterId": 2898 },
+        { "bossId": "2609", "zoneId": 38, "encounterId": 2918 },
+        { "bossId": "2612", "zoneId": 38, "encounterId": 2919 },
+        { "bossId": "2601", "zoneId": 38, "encounterId": 2920 },
+        { "bossId": "2608", "zoneId": 38, "encounterId": 2921 },
+        { "bossId": "2602", "zoneId": 38, "encounterId": 2922 }
+      ]
+    },
+    {
+      "raidId": "1296",
+      "zoneId": 42,
+      "bosses": [
+        { "bossId": "2639", "zoneId": 42, "encounterId": 3009 },
+        { "bossId": "2640", "zoneId": 42, "encounterId": 3010 },
+        { "bossId": "2641", "zoneId": 42, "encounterId": 3011 },
+        { "bossId": "2642", "zoneId": 42, "encounterId": 3012 },
+        { "bossId": "2653", "zoneId": 42, "encounterId": 3013 },
+        { "bossId": "2644", "zoneId": 42, "encounterId": 3014 },
+        { "bossId": "2645", "zoneId": 42, "encounterId": 3015 },
+        { "bossId": "2646", "zoneId": 42, "encounterId": 3016 }
+      ]
+    },
+    {
+      "raidId": "1302",
+      "zoneId": 44,
+      "bosses": [
+        { "bossId": "2684", "zoneId": 44, "encounterId": 3129 },
+        { "bossId": "2686", "zoneId": 44, "encounterId": 3131 },
+        { "bossId": "2685", "zoneId": 44, "encounterId": 3130 },
+        { "bossId": "2687", "zoneId": 44, "encounterId": 3132 },
+        { "bossId": "2688", "zoneId": 44, "encounterId": 3122 },
+        { "bossId": "2747", "zoneId": 44, "encounterId": 3133 },
+        { "bossId": "2690", "zoneId": 44, "encounterId": 3134 },
+        { "bossId": "2691", "zoneId": 44, "encounterId": 3135 }
+      ]
+    },
+    {
+      "raidId": "1305",
+      "zoneId": 50,
+      "bosses": [{ "bossId": "2711", "zoneId": 50, "encounterId": 3159 }]
+    },
+    {
+      "raidId": "1307",
+      "zoneId": null,
+      "bosses": [
+        { "bossId": "2733", "zoneId": 46, "encounterId": 3176 },
+        { "bossId": "2734", "zoneId": 46, "encounterId": 3177 },
+        { "bossId": "2736", "zoneId": 46, "encounterId": 3179 },
+        { "bossId": "2735", "zoneId": 46, "encounterId": 3178 },
+        { "bossId": "2737", "zoneId": 46, "encounterId": 3180 },
+        { "bossId": "2738", "zoneId": 46, "encounterId": 3181 }
+      ]
+    },
+    {
+      "raidId": "1308",
+      "zoneId": null,
+      "bosses": [
+        { "bossId": "2739", "zoneId": 46, "encounterId": 3182 },
+        { "bossId": "2740", "zoneId": 46, "encounterId": 3183 }
+      ]
+    },
+    {
+      "raidId": "1314",
+      "zoneId": null,
+      "bosses": [{ "bossId": "2795", "zoneId": 46, "encounterId": 3306 }]
+    },
+    {
+      "raidId": "1317",
+      "zoneId": null,
+      "bosses": [{ "bossId": "2849", "zoneId": 53, "encounterId": 3379 }]
+    },
+    {
+      "raidId": "1320",
+      "zoneId": null,
+      "bosses": [
+        { "bossId": "2888", "zoneId": 53, "encounterId": 3470 },
+        { "bossId": "2874", "zoneId": 53, "encounterId": 3445 },
+        { "bossId": "2894", "zoneId": 53, "encounterId": 3497 },
+        { "bossId": "2882", "zoneId": 53, "encounterId": 3455 },
+        { "bossId": "2871", "zoneId": 53, "encounterId": 3420 },
+        { "bossId": "2887", "zoneId": 53, "encounterId": 3421 },
+        { "bossId": "2883", "zoneId": 53, "encounterId": 3429 },
+        { "bossId": "2895", "zoneId": 53, "encounterId": 3492 }
+      ]
+    }
+  ]
+}
