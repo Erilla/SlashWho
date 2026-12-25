@@ -2,7 +2,11 @@ import { createHmac, randomBytes } from "node:crypto";
 import { encryptAccountMail } from "@slashwho/application";
 import type { AccountTokenPurpose, Repositories } from "@slashwho/database";
 import { canonicalizeEmail } from "./account-email";
-import { hashOperatorCredential, verifyCredential } from "./operator-auth";
+import {
+  hashOperatorCredential,
+  verifyCredential,
+  type AccountActor
+} from "./operator-auth";
 
 const day = 86_400_000;
 const halfHour = 1_800_000;
@@ -191,13 +195,13 @@ export function createAccountTokens(config: {
         : "invalid";
     },
     async requestEmailChange(
-      accountId: string,
+      actor: AccountActor,
       password: string,
       newEmail: string,
       at: Date
     ): Promise<void> {
       const canonical = canonicalizeEmail(newEmail);
-      const account = await repository.findAccountById(accountId);
+      const account = await repository.findAccountById(actor.accountId);
       if (
         !canonical ||
         !account?.active ||
@@ -209,7 +213,8 @@ export function createAccountTokens(config: {
       const currentToken = randomBytes(32).toString("base64url");
       const nextToken = randomBytes(32).toString("base64url");
       await repository.issueEmailChange({
-        accountId,
+        accountId: actor.accountId,
+        sessionId: actor.sessionId,
         destinationSubjectHash: addressSubject("email-change", canonical),
         expectedPasswordHash: account.passwordHash,
         expectedCurrentCanonicalEmail: account.canonicalEmail,

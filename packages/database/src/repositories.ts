@@ -2216,20 +2216,27 @@ export interface AccountAuthRepository {
     scryptCost: number;
     at: Date;
   }): Promise<Account>;
+  /**
+   * Admin changes apply only while the actor's session is still usable;
+   * otherwise they are refused as `forbidden`.
+   */
   setRole(input: {
     actorId: string;
+    actorSessionId: string;
     targetId: string;
     role: Account["role"];
     at: Date;
   }): Promise<"updated" | "last_admin" | "forbidden" | "missing">;
   setActive(input: {
     actorId: string;
+    actorSessionId: string;
     targetId: string;
     active: boolean;
     at: Date;
   }): Promise<"updated" | "last_admin" | "forbidden" | "missing">;
   requirePasswordChange(input: {
     actorId: string;
+    actorSessionId: string;
     targetId: string;
     at: Date;
   }): Promise<boolean>;
@@ -2309,8 +2316,10 @@ export interface AccountTokenRepository {
     at: Date;
   }): Promise<boolean>;
   /** Atomically admits bounded mail requests and issues both mailbox proofs. */
+  /** Issues nothing unless the requesting session is still usable. */
   issueEmailChange(input: {
     accountId: string;
+    sessionId: string;
     destinationSubjectHash: string;
     expectedPasswordHash: string;
     expectedCurrentCanonicalEmail: string;
@@ -2343,19 +2352,23 @@ export interface AccountCredentialRepository {
     accountId: string,
     provider: AccountCredentialProvider
   ): Promise<AccountCredentialRecord | null>;
+  /** Changes nothing (`conflict`) unless the session is still usable. */
   replace(input: {
     accountId: string;
+    sessionId: string;
     provider: AccountCredentialProvider;
     encryptedPayload: string;
     expectedVersion: number;
     at: Date;
   }): Promise<"saved" | "conflict">;
-  remove(
-    accountId: string,
-    provider: AccountCredentialProvider,
-    at: Date,
-    expectedVersion?: number
-  ): Promise<boolean>;
+  /** Changes nothing (`false`) unless the session is still usable. */
+  remove(input: {
+    accountId: string;
+    sessionId: string;
+    provider: AccountCredentialProvider;
+    at: Date;
+    expectedVersion?: number | undefined;
+  }): Promise<boolean>;
 }
 
 /**

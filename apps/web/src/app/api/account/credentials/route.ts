@@ -9,22 +9,30 @@ import {
   validProvider,
   validValues
 } from "../../../../server/account-credentials";
-import { authorizes } from "../../../../server/operator-auth";
+import {
+  authorizes,
+  type AccountActor
+} from "../../../../server/operator-auth";
 import { withHttpRequest } from "../../../../server/http";
 
-async function principalFor(request: Request, scope: MeasurementScope) {
-  const container = await getContainer();
+async function principalFor(
+  request: Request,
+  container: Awaited<ReturnType<typeof getContainer>>,
+  scope: MeasurementScope
+) {
   const authentication = await container.accountAuth.authenticate(
     request,
     scope
   );
-  const principal = authentication.principal;
+  const { principal, sessionId } = authentication;
+  const actor: AccountActor | null =
+    authorizes(principal, "account") &&
+    principal?.kind === "account" &&
+    sessionId
+      ? { accountId: principal.accountId, sessionId }
+      : null;
   return {
-    container,
-    accountId:
-      authorizes(principal, "account") && principal?.kind === "account"
-        ? principal.accountId
-        : null,
+    actor,
     accountEmail: principal?.kind === "account" ? principal.email : null,
     cookie: authentication.cookie
   };
@@ -32,13 +40,17 @@ async function principalFor(request: Request, scope: MeasurementScope) {
 
 export async function GET(request: Request): Promise<Response> {
   return withHttpRequest("account_credentials_get", async (scope) => {
-    const { container, accountId, cookie } = await principalFor(request, scope);
-    if (!accountId) return accountFailure("Sign in required.", 401);
+    const container = await getContainer();
+    const { actor, cookie } = await principalFor(request, container, scope);
+    if (!actor) return accountFailure("Sign in required.", 401);
     if (!container.accountCredentials)
       return accountFailure("Account credentials are unavailable.", 503);
     const response = Response.json(
       {
-        providers: await container.accountCredentials.summary(accountId, scope)
+        providers: await container.accountCredentials.summary(
+          actor.accountId,
+          scope
+        )
       },
       { headers: { "cache-control": "no-store" } }
     );
@@ -49,12 +61,15 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function PUT(request: Request): Promise<Response> {
   return withHttpRequest("account_credentials_put", async (scope) => {
-    const { container, accountId, accountEmail } = await principalFor(
+    const container = await getContainer();
+    // Read before the session check, so a slow body cannot age its answer.
+    const body = await accountMutation(request, container.accountOrigin, "PUT");
+    const { actor, accountEmail } = await principalFor(
       request,
+      container,
       scope
     );
-    if (!accountId) return accountFailure("Sign in required.", 401);
-    const body = await accountMutation(request, container.accountOrigin, "PUT");
+    if (!actor) return accountFailure("Sign in required.", 401);
     if (
       !body ||
       !validProvider(body.provider) ||
@@ -70,7 +85,7 @@ export async function PUT(request: Request): Promise<Response> {
     if (!container.accountCredentials)
       return accountFailure("Account credentials are unavailable.", 503);
     const summary = await container.accountCredentials.summary(
-      accountId,
+      actor.accountId,
       scope
     );
     const slot = summary.find((item) => item.provider === body.provider)!;
@@ -79,7 +94,7 @@ export async function PUT(request: Request): Promise<Response> {
     if (slot.version !== body.expectedVersion)
       return accountFailure("Credential changed. Refresh and try again.", 409);
     const result = await container.accountCredentials.replace(
-      accountId,
+      actor,
       body.provider,
       body.values,
       body.expectedVersion,
@@ -96,16 +111,18 @@ export async function PUT(request: Request): Promise<Response> {
 
 export async function DELETE(request: Request): Promise<Response> {
   return withHttpRequest("account_credentials_delete", async (scope) => {
-    const { container, accountId, accountEmail } = await principalFor(
-      request,
-      scope
-    );
-    if (!accountId) return accountFailure("Sign in required.", 401);
+    const container = await getContainer();
     const body = await accountMutation(
       request,
       container.accountOrigin,
       "DELETE"
     );
+    const { actor, accountEmail } = await principalFor(
+      request,
+      container,
+      scope
+    );
+    if (!actor) return accountFailure("Sign in required.", 401);
     if (
       !body ||
       !validProvider(body.provider) ||
@@ -119,7 +136,7 @@ export async function DELETE(request: Request): Promise<Response> {
     if (!container.accountCredentials)
       return accountFailure("Account credentials are unavailable.", 503);
     const removed = await container.accountCredentials.remove(
-      accountId,
+      actor,
       body.provider,
       body.expectedVersion as number,
       scope

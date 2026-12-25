@@ -73,6 +73,18 @@ export type AccountPrincipal = Readonly<
       passwordChangeRequired: boolean;
     }
 >;
+/** Who makes an account change, and the session it must still hold (#1019). */
+export type AccountActor = Readonly<{ accountId: string; sessionId: string }>;
+export type AccountAuthentication = Readonly<{
+  principal: AccountPrincipal | null;
+  cookie?: CookieDirective;
+  /**
+   * The signed-in session, for changes that re-check it as they write. Kept
+   * out of `principal`, which reaches pages and responses; never return or
+   * log it.
+   */
+  sessionId?: string;
+}>;
 export type RequiredRole = "account" | "admin";
 export function authorizes(
   principal: AccountPrincipal | null,
@@ -525,7 +537,7 @@ export function createAccountAuth(options: {
   async function authenticate(
     request: Request,
     scope?: MeasurementScope
-  ): Promise<{ principal: AccountPrincipal | null; cookie?: CookieDirective }> {
+  ): Promise<AccountAuthentication> {
     if (request.headers.has("authorization")) {
       try {
         return {
@@ -544,7 +556,8 @@ export function createAccountAuth(options: {
     if (!used) return cookie.present ? denied() : { principal: null };
     return {
       principal: project(used.account),
-      cookie: renew(cookie.token!, used.session, at)
+      cookie: renew(cookie.token!, used.session, at),
+      sessionId: used.session.id
     };
   }
   async function signIn(

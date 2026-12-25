@@ -26,13 +26,20 @@ export async function POST(request: Request): Promise<Response> {
               : "Approval saved. The other address must also confirm."
           );
     }
-    const { principal } = await accountAuth.authenticate(request, scope);
-    if (principal?.kind !== "account" || principal.passwordChangeRequired)
+    const { principal, sessionId } = await accountAuth.authenticate(
+      request,
+      scope
+    );
+    if (
+      principal?.kind !== "account" ||
+      principal.passwordChangeRequired ||
+      !sessionId
+    )
       return accountFailure("Sign in to change your email.", 401);
     if (typeof body.password !== "string" || typeof body.newEmail !== "string")
       return accountFailure("Invalid request.");
     await accountTokens.requestEmailChange(
-      principal.accountId,
+      { accountId: principal.accountId, sessionId },
       body.password,
       body.newEmail,
       new Date()

@@ -195,18 +195,22 @@ it("uses a stable secret-derived subject for canonical email-change destinations
   const f = await fixture();
   f.setAccount({ verifiedAt: at });
   await f.service.requestEmailChange(
-    f.credential.id,
+    { accountId: f.credential.id, sessionId: "session" },
     password,
     " TARGET@EXAMPLE.COM ",
     at
   );
   await f.service.requestEmailChange(
-    f.credential.id,
+    { accountId: f.credential.id, sessionId: "session" },
     password,
     "target@example.com",
     at
   );
   expect(f.changes).toHaveLength(2);
+  expect(f.changes[0]).toMatchObject({
+    accountId: f.credential.id,
+    sessionId: "session"
+  });
   expect(f.changes[0]!.destinationSubjectHash).toMatch(/^[a-f0-9]{64}$/);
   expect(f.changes[0]!.destinationSubjectHash).toBe(
     f.changes[1]!.destinationSubjectHash

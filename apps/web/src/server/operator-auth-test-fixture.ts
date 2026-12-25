@@ -38,6 +38,31 @@ export function operatorMutation(
   });
 }
 
+/** A mutation whose body arrives only when `send` is called. */
+export function heldBody(
+  body: unknown,
+  headers: Record<string, string> = {},
+  method = "POST"
+) {
+  let send!: () => void;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      send = () => {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+        controller.close();
+      };
+    }
+  });
+  const { url, headers: base } = operatorMutation(body, headers, method);
+  const request = new Request(url, {
+    method,
+    headers: base,
+    body: stream,
+    duplex: "half"
+  } as RequestInit);
+  return { request, send };
+}
+
 export async function accountAuthFixture() {
   const at = new Date();
   let time = at;

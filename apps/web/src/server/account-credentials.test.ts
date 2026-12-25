@@ -7,6 +7,8 @@ import type {
 } from "@slashwho/database";
 import { createAccountCredentials, validValues } from "./account-credentials";
 
+const alice = { accountId: "alice", sessionId: "alice-session" };
+
 function fixture() {
   const rows = new Map<string, AccountCredentialRecord>();
   const id = (accountId: string, provider: AccountCredentialProvider) =>
@@ -33,7 +35,7 @@ function fixture() {
       });
       return "saved";
     },
-    async remove(accountId, provider, at, expectedVersion) {
+    async remove({ accountId, provider, at, expectedVersion }) {
       const key = id(accountId, provider);
       const prior = rows.get(key);
       if (
@@ -59,7 +61,7 @@ describe("account credentials", () => {
     const { rows, repository } = fixture();
     const service = createAccountCredentials(repository, Buffer.alloc(32, 42));
     expect(
-      await service.replace("alice", "warcraftlogs", {
+      await service.replace(alice, "warcraftlogs", {
         clientId: "id-a",
         clientSecret: "secret-a"
       })
@@ -87,12 +89,12 @@ describe("account credentials", () => {
       version: 1
     });
     expect(
-      await service.replace("alice", "warcraftlogs", {
+      await service.replace(alice, "warcraftlogs", {
         clientId: "id-b",
         clientSecret: "secret-b"
       })
     ).toBe("conflict");
-    await service.remove("alice", "warcraftlogs");
+    await service.remove(alice, "warcraftlogs");
     expect(await service.resolve("alice", "warcraftlogs")).toBeNull();
     expect((await service.summary("alice"))[2]).toMatchObject({
       present: false,
