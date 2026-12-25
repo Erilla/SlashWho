@@ -478,6 +478,87 @@ describe("durable discovery queue", () => {
     expect(invocationCount).toBe(1);
   });
 
+  it("runs two characters' cycles at once, and one character's one at a time (#842)", async () => {
+    // Break caught: a third slot, a slot shared by one character's runs, or a
+    // run left out for good because its group was busy when it was queued.
+    const queue = createDiscoveryQueue({ connectionString });
+    cleanup.push(() => queue.stop({ graceful: false, timeoutMs: 1_000 }));
+    await queue.start();
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
+    cleanup.push(async () => releases.forEach((release) => release()));
+    await queue.work(async ({ runId }) => {
+      started.push(runId);
+      await new Promise<void>((resolve) => releases.set(runId, resolve));
+    });
+    const runIdOf = (index: number) =>
+      `00000000-0000-4000-8000-00000000842${index}`;
+    const [first, sameCharacter, second, third] = [1, 2, 3, 4].map(runIdOf) as [
+      string,
+      string,
+      string,
+      string
+    ];
+
+    await queue.enqueue({ runId: first, key });
+    await eventually(async () => started.length === 1);
+    await queue.enqueue({ runId: sameCharacter, key });
+    await queue.enqueue({ runId: second, key: { ...key, name: "second" } });
+    await eventually(async () => started.length === 2);
+    await queue.enqueue({ runId: third, key: { ...key, name: "third" } });
+    // Two polls of a slot, were one free.
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(started).toEqual([first, second]);
+
+    // The second slot frees, but not the character the oldest job is for.
+    releases.get(second)!();
+    await eventually(async () => started.length === 3);
+    expect(started).toEqual([first, second, third]);
+    releases.get(first)!();
+    await eventually(async () => started.length === 4);
+    expect(started.at(-1)).toBe(sameCharacter);
+    releases.get(third)!();
+    releases.get(sameCharacter)!();
+  });
+
+  it("aborts both discovery cycles on shutdown and waits for each to unwind (#842)", async () => {
+    // Break caught: a stop that tracks one cycle, and lets the runtime close
+    // its pool while the other is still releasing its reservation.
+    const queue = createDiscoveryQueue({ connectionString });
+    cleanup.push(() => queue.stop({ graceful: false, timeoutMs: 1_000 }));
+    await queue.start();
+    let claimed = 0;
+    const unwound: string[] = [];
+    await queue.work(
+      async ({ runId }, context) =>
+        new Promise<void>((resolve) => {
+          claimed += 1;
+          context.signal.addEventListener(
+            "abort",
+            () =>
+              setTimeout(() => {
+                unwound.push(runId);
+                resolve();
+              }, 250),
+            { once: true }
+          );
+        })
+    );
+    const runIds = ["1", "2"].map(
+      (suffix) => `00000000-0000-4000-8000-00000008420${suffix}`
+    );
+    for (const [index, runId] of runIds.entries())
+      await queue.enqueue({
+        runId,
+        key: { ...key, name: index === 0 ? "drainone" : "draintwo" }
+      });
+    await eventually(async () => claimed === 2);
+
+    await queue.stop({ graceful: true, timeoutMs: 8_000, abortGraceMs: 100 });
+
+    expect(unwound.sort()).toEqual(runIds);
+  });
+
   it("deduplicates repeated enqueue for one public run id", async () => {
     // Break caught: enqueue retries could create multiple durable deliveries for one run.
     const queue = createDiscoveryQueue({ connectionString });

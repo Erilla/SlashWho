@@ -53,6 +53,7 @@ export {
 } from "./schema";
 export {
   createDiscoveryQueue,
+  DISCOVERY_CYCLES_AT_ONCE,
   evidenceRunPriority,
   collectCharacterEvidenceQueueName,
   DiscoveryQueueStopTimeoutError,

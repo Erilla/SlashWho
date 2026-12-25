@@ -1,5 +1,5 @@
-import type { CharacterKey } from "@slashwho/domain";
-import { PgBoss } from "pg-boss";
+import { canonicalCharacterId, type CharacterKey } from "@slashwho/domain";
+import { PgBoss, type JobWithMetadata } from "pg-boss";
 
 import { QUEUE_POOL_MAX } from "./connection-budget";
 import {
@@ -182,6 +182,19 @@ export type CreateDiscoveryQueueOptions = {
   sweepPollSeconds?: number | undefined;
 };
 
+/**
+ * Discovery cycles one worker process runs at once (#842), so two characters
+ * refreshing together do not take turns on one slot. Never two for the same
+ * character: see `discoveryGroupId`.
+ *
+ * This does not raise what Blizzard sees. Every cycle shares the process's one
+ * Blizzard client, whose limits hold for all of them together, and each cycle
+ * still reserves its requests from the one hourly budget. The time a prepaid
+ * request may wait to be sent assumes this many sweeps share that client; the
+ * worker's runtime test fails if this grows past what that allows.
+ */
+export const DISCOVERY_CYCLES_AT_ONCE = 2;
+
 /** How often the discovery and admission workers look for work. */
 const SWEEP_QUEUE_POLL_SECONDS = 0.5;
 
@@ -309,6 +322,17 @@ function slotWaitMs(job: { startAfter: Date; startedOn: Date }): number | null {
   return wait >= 0 ? wait : null;
 }
 
+/**
+ * The pg-boss group that keeps one character's cycles apart. The singleton key
+ * cannot: every cycle of a chain has its own, and the next one is queued before
+ * the last has written its connections and ended. By character rather than by
+ * run, because a new refresh and the chain it may replace are different runs
+ * of one character that share its sweep cursor.
+ */
+function discoveryGroupId(key: CharacterKey): string {
+  return canonicalCharacterId(key);
+}
+
 type SqlExecutor = {
   executeSql(
     text: string,
@@ -369,7 +393,7 @@ export function createDiscoveryQueue(
   let characterEvidenceRegistered = false;
   let acceptingFingerprintAdmissions = false;
   const sweepPollSeconds = options.sweepPollSeconds ?? SWEEP_QUEUE_POLL_SECONDS;
-  let discoveryWorkerId: string | undefined;
+  const discoveryWorkerIds: string[] = [];
   let admissionWorkerId: string | undefined;
 
   /**
@@ -513,9 +537,12 @@ export function createDiscoveryQueue(
       if (payload.attemptBase !== undefined)
         data.attemptBase = payload.attemptBase;
       const id = await boss.send(discoverCharacterQueueName, data, {
-        singletonKey
+        singletonKey,
+        group: { id: discoveryGroupId(data.key) }
       });
-      if (id) wake(discoveryWorkerId);
+      // Every slot: a busy one looks again only when its own cycle ends, and
+      // this process cannot tell which is free.
+      if (id) for (const workerId of discoveryWorkerIds) wake(workerId);
       return (
         id ??
         (await existingSingletonJobId(
@@ -577,43 +604,64 @@ export function createDiscoveryQueue(
 
     async work(handler) {
       if (!ready) throw new Error("discovery_queue_not_ready");
-      discoveryWorkerId = await boss.work<
-        DiscoverCharacterJob,
-        void,
-        { pollingIntervalSeconds: number; includeMetadata: true }
-      >(
-        discoverCharacterQueueName,
-        { pollingIntervalSeconds: sweepPollSeconds, includeMetadata: true },
-        async ([job]) => {
-          if (!job) return;
-          const execution = (async () => {
-            try {
-              await handler(job.data, {
-                jobId: job.id,
-                attempt: job.retryCount + 1,
-                maxAttempts: job.retryLimit + 1,
-                signal: AbortSignal.any([job.signal, shutdown.signal])
-              });
-            } catch (error) {
-              const retryDelaySeconds = requestedRetryDelaySeconds(error);
-              if (retryDelaySeconds !== null) {
-                await updateActiveRetryDelay(
-                  boss.getDb(),
-                  job.id,
-                  retryDelaySeconds
-                );
-              }
-              throw error;
-            }
-          })();
-          inFlight.add(execution);
+      const deliver = async ([
+        job
+      ]: JobWithMetadata<DiscoverCharacterJob>[]) => {
+        if (!job) return;
+        const execution = (async () => {
           try {
-            await execution;
-          } finally {
-            inFlight.delete(execution);
+            await handler(job.data, {
+              jobId: job.id,
+              attempt: job.retryCount + 1,
+              maxAttempts: job.retryLimit + 1,
+              signal: AbortSignal.any([job.signal, shutdown.signal])
+            });
+          } catch (error) {
+            const retryDelaySeconds = requestedRetryDelaySeconds(error);
+            if (retryDelaySeconds !== null) {
+              await updateActiveRetryDelay(
+                boss.getDb(),
+                job.id,
+                retryDelaySeconds
+              );
+            }
+            throw error;
           }
+        })();
+        inFlight.add(execution);
+        try {
+          await execution;
+        } finally {
+          inFlight.delete(execution);
         }
-      );
+      };
+      // One registration a slot, not one with `localConcurrency: 2`: pg-boss
+      // returns, and `notifyWorker` wakes, only the first worker of a
+      // registration, so the other slot would be left to its poll. The group
+      // count is kept per queue, so it still holds across both.
+      for (let slot = 0; slot < DISCOVERY_CYCLES_AT_ONCE; slot += 1) {
+        discoveryWorkerIds.push(
+          await boss.work<
+            DiscoverCharacterJob,
+            void,
+            {
+              pollingIntervalSeconds: number;
+              includeMetadata: true;
+              localConcurrency: number;
+              localGroupConcurrency: number;
+            }
+          >(
+            discoverCharacterQueueName,
+            {
+              pollingIntervalSeconds: sweepPollSeconds,
+              includeMetadata: true,
+              localConcurrency: 1,
+              localGroupConcurrency: 1
+            },
+            deliver
+          )
+        );
+      }
     },
 
     async enqueueGroupRejoinNotice(rejoins) {

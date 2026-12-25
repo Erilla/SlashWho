@@ -166,6 +166,7 @@ export type {
   WorkWindow
 } from "./work-usage";
 export { BLIZZARD_FAST_CALL_MS, createMeasurementScope } from "./measurement";
+export { PREPAID_SEND_MARGIN_MS } from "./prepaid-requests";
 export { noBestEffortFailures } from "./best-effort-failures";
 export { RANKINGS_FAILURE_FIELDS } from "./rankings-failure-counts";
 export type { MeasurementScope, MeasurementScopeOptions } from "./measurement";

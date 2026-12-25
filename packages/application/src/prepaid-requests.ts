@@ -14,7 +14,9 @@ export const PREPAID_BLOCK_LIFE_MS = 30_000;
  * It waits in the Blizzard client's limiter, which admits in arrival order.
  * The sweep has at most ten reads outstanding, so with up to twenty more from
  * other jobs it waits for at most two rounds of requests, and each round ends
- * within one request deadline. The rate window adds nothing to that: it holds
+ * within one request deadline. Those others are the second sweep discovery may
+ * run at once (#842) and an evidence run; the worker's runtime test holds the
+ * sum to this margin. The rate window adds nothing to that: it holds
  * a request for under a second, and only when requests are answered fast.
  */
 export const PREPAID_SEND_MARGIN_MS = 30_000;
