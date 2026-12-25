@@ -90,6 +90,8 @@ export async function accountAuthFixture() {
           session.credentialVersion !== account.credentialVersion
         )
           return null;
+        if (session.lastUsedAt > input.renewIfUsedBefore)
+          return { account, session };
         const renewed = {
           ...session,
           lastUsedAt: input.at,

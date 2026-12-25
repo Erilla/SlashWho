@@ -110,6 +110,46 @@ async function mutateAccountAdmin(
   });
 }
 
+type UsedAccountSessionRow = AccountRow & {
+  session_id: string;
+  session_account_id: string;
+  session_credential_version: number;
+  issued_at: Date;
+  last_used_at: Date;
+  idle_expires_at: Date;
+  absolute_expires_at: Date | null;
+  revoked_at: Date | null;
+};
+
+const usedSessionColumns = `a.*, s.id AS session_id, s.account_id AS session_account_id,
+  s.credential_version AS session_credential_version,
+  s.issued_at, s.last_used_at, s.idle_expires_at, s.absolute_expires_at, s.revoked_at`;
+
+/** Session `$1` with digest `$2` is usable at `$3`. */
+const liveSession = `s.id = $1 AND s.secret_digest = $2
+  AND s.revoked_at IS NULL AND s.idle_expires_at > $3
+  AND (s.absolute_expires_at IS NULL OR s.absolute_expires_at > $3)
+  AND s.credential_version = a.credential_version AND a.active AND a.verified_at IS NOT NULL`;
+
+function mapUsedAccountSession(row: UsedAccountSessionRow): {
+  account: Account;
+  session: AccountSession;
+} {
+  return {
+    account: mapAccount(row),
+    session: {
+      id: row.session_id,
+      accountId: row.session_account_id,
+      credentialVersion: row.session_credential_version,
+      issuedAt: row.issued_at,
+      lastUsedAt: row.last_used_at,
+      idleExpiresAt: row.idle_expires_at,
+      absoluteExpiresAt: row.absolute_expires_at,
+      revokedAt: row.revoked_at
+    }
+  };
+}
+
 export function createAccountRepositories(
   pool: Pool
 ): Pick<
@@ -700,42 +740,41 @@ export function createAccountRepositories(
         } satisfies AccountSession;
       },
       async useSession(input) {
-        const result = await pool.query<
-          AccountRow & {
-            session_id: string;
-            session_account_id: string;
-            session_credential_version: number;
-            issued_at: Date;
-            last_used_at: Date;
-            idle_expires_at: Date;
-            absolute_expires_at: Date | null;
-            revoked_at: Date | null;
-          }
-        >(
+        const read = async () =>
+          (
+            await pool.query<UsedAccountSessionRow>(
+              `SELECT ${usedSessionColumns}
+               FROM account_sessions s JOIN accounts a ON a.id = s.account_id
+               WHERE ${liveSession}`,
+              [input.sessionId, input.secretDigest, input.at]
+            )
+          ).rows[0];
+        const live = await read();
+        if (!live) return null;
+        if (live.last_used_at > input.renewIfUsedBefore)
+          return mapUsedAccountSession(live);
+        // The renewal repeats every condition on the row it locks, so it can
+        // neither revive nor extend a session revoked since the read. A row
+        // another request holds is skipped, not waited for.
+        const renewed = await pool.query<UsedAccountSessionRow>(
           `UPDATE account_sessions s SET last_used_at = $3, idle_expires_at = LEAST($4, s.absolute_expires_at)
-           FROM accounts a WHERE s.id = $1 AND s.secret_digest = $2 AND s.account_id = a.id
-             AND s.revoked_at IS NULL AND s.idle_expires_at > $3 AND (s.absolute_expires_at IS NULL OR s.absolute_expires_at > $3)
-             AND s.credential_version = a.credential_version AND a.active AND a.verified_at IS NOT NULL
-           RETURNING a.*, s.id AS session_id, s.account_id AS session_account_id, s.credential_version AS session_credential_version,
-             s.issued_at, s.last_used_at, s.idle_expires_at, s.absolute_expires_at, s.revoked_at`,
-          [input.sessionId, input.secretDigest, input.at, input.idleExpiresAt]
+           FROM accounts a WHERE s.account_id = a.id AND ${liveSession}
+             AND s.id = (SELECT id FROM account_sessions
+                         WHERE id = $1 AND last_used_at <= $5
+                         FOR NO KEY UPDATE SKIP LOCKED)
+           RETURNING ${usedSessionColumns}`,
+          [
+            input.sessionId,
+            input.secretDigest,
+            input.at,
+            input.idleExpiresAt,
+            input.renewIfUsedBefore
+          ]
         );
-        const row = result.rows[0];
-        return row
-          ? {
-              account: mapAccount(row),
-              session: {
-                id: row.session_id,
-                accountId: row.session_account_id,
-                credentialVersion: row.session_credential_version,
-                issuedAt: row.issued_at,
-                lastUsedAt: row.last_used_at,
-                idleExpiresAt: row.idle_expires_at,
-                absoluteExpiresAt: row.absolute_expires_at,
-                revokedAt: row.revoked_at
-              }
-            }
-          : null;
+        // Nothing renewed: another request has the row, or it was revoked. The
+        // repeat read tells them apart and returns the expiry as stored.
+        const row = renewed.rows[0] ?? (await read());
+        return row ? mapUsedAccountSession(row) : null;
       },
       async revokeSession(sessionId, at) {
         await pool.query(
