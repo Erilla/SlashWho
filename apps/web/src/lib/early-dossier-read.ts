@@ -19,6 +19,12 @@ export const earlyReadSlot = "__slashwhoEarlyDossierRead";
 
 type EarlyRead = Readonly<{ path: string; response: Promise<Response> }>;
 
+/**
+ * Unset until the script or the client gets there; `null` once the client has
+ * asked, which tells a script that runs later to send nothing.
+ */
+type EarlyReadSlot = EarlyRead | null | undefined;
+
 /** What the client's own first read sends, so the two log alike (#863). */
 const firstReadTrigger: DossierReadTrigger = "first";
 
@@ -36,22 +42,26 @@ function scriptLiteral(value: string): string {
  * with credentials saved in this browser is left to the client, whose `credentialHeadersForRequest` checks the account
  * session before attaching them; any saved value is enough to stand aside,
  * so the script never sends a read the client would have sent differently.
+ *
+ * It runs as an async module (#838), so the client's own code can come first,
+ * for instance from a warm cache. The script then finds the slot closed and
+ * leaves the read to the client.
  */
 export function earlyDossierReadScript(path: string): string {
-  return `(function(path,key,slot,header,trigger){try{var raw=window.localStorage.getItem(key);if(raw){var saved=JSON.parse(raw);for(var field in saved){if(typeof saved[field]==="string"&&saved[field])return;}}}catch(e){}try{var headers={};headers[header]=trigger;var response=fetch(path,{cache:"no-store",headers:headers});response.catch(function(){});window[slot]={path:path,response:response};}catch(e){}})(${scriptLiteral(path)},${scriptLiteral(credentialStorageKey)},${scriptLiteral(earlyReadSlot)},${scriptLiteral(dossierReadTriggerHeader)},${scriptLiteral(firstReadTrigger)});`;
+  return `(function(path,key,slot,header,trigger){if(window[slot]!==undefined)return;try{var raw=window.localStorage.getItem(key);if(raw){var saved=JSON.parse(raw);for(var field in saved){if(typeof saved[field]==="string"&&saved[field])return;}}}catch(e){}try{var headers={};headers[header]=trigger;var response=fetch(path,{cache:"no-store",headers:headers});response.catch(function(){});window[slot]={path:path,response:response};}catch(e){}})(${scriptLiteral(path)},${scriptLiteral(credentialStorageKey)},${scriptLiteral(earlyReadSlot)},${scriptLiteral(dossierReadTriggerHeader)},${scriptLiteral(firstReadTrigger)});`;
 }
 
 /**
  * The response to the read the shell started for `path`, at most once. The
- * slot is emptied whatever it held, so a later read, or a read of another
- * page reached by client navigation, always goes to the network.
+ * slot is closed whatever it held, so a later read, or a read of another page
+ * reached by client navigation, always goes to the network, and a script that
+ * has yet to run sends nothing.
  */
 export function takeEarlyDossierRead(path: string): Promise<Response> | null {
-  const holder = window as unknown as Record<string, EarlyRead | undefined>;
+  const holder = window as unknown as Record<string, EarlyReadSlot>;
   const early = holder[earlyReadSlot];
-  if (!early) return null;
-  delete holder[earlyReadSlot];
-  return early.path === path ? early.response : null;
+  holder[earlyReadSlot] = null;
+  return early?.path === path ? early.response : null;
 }
 
 /**

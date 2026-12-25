@@ -106,14 +106,14 @@ function instrumentDossierLoad(slot: string): void {
   };
   (window as unknown as { __dossierLoad: PageMarks }).__dossierLoad = marks;
 
-  // The client takes the early read with a read and a `delete`, so the slot
-  // stays an ordinary configurable property apart from noting the write.
+  // The client closes the slot by writing `null`, so only the script's write,
+  // which leaves a read there, counts as an early read.
   let early: unknown;
   Object.defineProperty(window, slot, {
     configurable: true,
     get: () => early,
     set: (value: unknown) => {
-      marks.earlyRead = true;
+      if (value) marks.earlyRead = true;
       early = value;
     }
   });

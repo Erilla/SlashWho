@@ -694,6 +694,40 @@ test("opens a live dossier at the section its address names", async ({
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
+test("starts the dossier read once, before the stylesheet arrives", async ({
+  page
+}) => {
+  const path = await seedLiveDossier("earlyread");
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const reads: (string | undefined)[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === `/api${path}`)
+      reads.push(request.headers()["x-dossier-read"]);
+  });
+  // The client's code is held with the stylesheet, so a read that starts now
+  // can only be the one the HTML itself starts.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const heldFiles: string[] = [];
+  await page.route("**/_next/static/**", async (route) => {
+    heldFiles.push(new URL(route.request().url()).pathname);
+    await held;
+    await route.continue();
+  });
+
+  await page.goto(path, { waitUntil: "commit" });
+  await expect.poll(() => reads).toEqual(["first"]);
+  expect(heldFiles.some((file) => file.endsWith(".css"))).toBe(true);
+
+  release();
+  await expect(
+    page.getByRole("navigation", { name: "Dossier sections" })
+  ).toBeVisible({ timeout: 15_000 });
+  expect(reads).toEqual(["first"]);
+  expect(errors).toEqual([]);
+});
+
 test("finds, prints and scrolls past raids that have not been drawn", async ({
   page
 }) => {
