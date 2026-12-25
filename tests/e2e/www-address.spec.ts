@@ -58,7 +58,9 @@ test("a tab already open on www moves over on its next navigation", async ({
   // Opening the menu mounts its links, so Next prefetches them now. Each
   // prefetch is redirected to another origin, which the browser blocks.
   const blockedPrefetch = page.waitForEvent("requestfailed", (request) =>
-    request.url().includes("_rsc=")
+    [request, request.redirectedFrom()].some((hop) =>
+      hop?.url().includes("_rsc=")
+    )
   );
   await page.getByRole("button", { name: "Open menu" }).click();
   await blockedPrefetch;

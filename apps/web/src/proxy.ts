@@ -1,4 +1,4 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { loadWebConfig } from "./server/config";
 import { getContainer } from "./server/container";
 import { withHttpRequest } from "./server/http";
@@ -27,6 +27,10 @@ function configuredAddress(request: NextRequest): URL | null {
     return null;
   }
   if (host !== `www.${target.host}`) return null;
+  // Next makes a redirect to the address it listens on relative, which would
+  // lead straight back here. Both sides are read as Next reads them.
+  if (new NextRequest(target).nextUrl.host === request.nextUrl.host)
+    return null;
   target.pathname = request.nextUrl.pathname;
   target.search = request.nextUrl.search;
   return target;

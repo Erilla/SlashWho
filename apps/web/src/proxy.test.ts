@@ -279,6 +279,22 @@ describe("the www address", () => {
     }
   });
 
+  it.each(["http://127.0.0.1:3000", "http://localhost:3000"])(
+    "does not loop when the server listens on the configured origin itself, %s",
+    async (origin) => {
+      // Next makes a redirect to its own address relative, which a browser
+      // would follow back to www.
+      configuredOrigin.mockReturnValue("http://127.0.0.1:3000");
+      const response = await proxy(
+        new NextRequest(`${origin}/changelog`, {
+          headers: { host: "www.127.0.0.1:3000" }
+        })
+      );
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("x-middleware-next")).toBe("1");
+    }
+  );
+
   it("serves the page when no origin is configured", async () => {
     configuredOrigin.mockImplementation(() => {
       throw new Error("invalid_operator_origin");
