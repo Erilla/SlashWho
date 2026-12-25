@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const queueFakes = vi.hoisted(() => {
@@ -964,6 +966,45 @@ describe("pg-boss supervision and cron (#843)", () => {
     expect(options).toMatchObject({ supervise: true, schedule: true });
     expect(options.cronMonitorIntervalSeconds * 2).toBeLessThan(60);
   });
+
+  it("checks for jobs that depend on others hourly, as none are sent (#1029)", () => {
+    // Break caught: at pg-boss's default of 5 s each check commits, so an idle
+    // database writes to disk twelve times a minute for a feature nobody uses.
+    for (const enqueueOnly of [false, true]) {
+      expect(builtWith({ enqueueOnly })).toMatchObject({
+        flowIntervalSeconds: 3_600
+      });
+    }
+  });
+
+  it("sends no job that depends on another while that check is hourly", () => {
+    // Break caught: a dependent job is released only by that check, so one
+    // sent today would wait up to an hour. `flow` is pg-boss 12's only way to
+    // send one. Shorten FLOW_CHECK_INTERVAL_SECONDS before using it.
+    const root = resolve(import.meta.dirname, "../../..");
+    const senders: string[] = [];
+    let scanned = 0;
+    const scan = (directory: string) => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) {
+          if (!/^(node_modules|dist|\..*)$/.test(entry.name)) scan(path);
+        } else if (
+          /\.m?tsx?$/.test(entry.name) &&
+          !/\.test\.m?tsx?$/.test(entry.name)
+        ) {
+          scanned += 1;
+          if (/\.flow\s*\(|\bdependsOn\b/.test(readFileSync(path, "utf8")))
+            senders.push(path);
+        }
+      }
+    };
+    for (const directory of ["packages", "apps", "scripts"])
+      scan(join(root, directory));
+
+    expect(scanned).toBeGreaterThan(100);
+    expect(senders).toEqual([]);
+  });
 });
 
 describe("discovery queue pool size (#819)", () => {
@@ -984,7 +1025,8 @@ describe("discovery queue pool size (#819)", () => {
         application_name: "slashwho-worker",
         supervise: true,
         schedule: true,
-        cronMonitorIntervalSeconds: 20
+        cronMonitorIntervalSeconds: 20,
+        flowIntervalSeconds: 3_600
       }
     ]);
   });

@@ -215,6 +215,13 @@ const SCHEDULED_QUEUE_POLL_SECONDS = 20;
 const CRON_MONITOR_INTERVAL_SECONDS = 20;
 
 /**
+ * How often pg-boss releases jobs that depend on other jobs (#1029). SlashWho
+ * sends none, and in 12.27.0 that is all this check does, yet each one commits:
+ * at the default of 5 s, twelve disk writes a minute on an idle database.
+ */
+const FLOW_CHECK_INTERVAL_SECONDS = 3_600;
+
+/**
  * What the queue's pg-boss is built with. Its pool `max` is stated, not left
  * to pg's default, so the connection budget counts what actually runs.
  */
@@ -227,6 +234,7 @@ export function discoveryQueueBossOptions(
   supervise: boolean;
   schedule: boolean;
   cronMonitorIntervalSeconds: number;
+  flowIntervalSeconds: number;
 } {
   return {
     connectionString: options.connectionString,
@@ -234,6 +242,7 @@ export function discoveryQueueBossOptions(
     supervise: !options.enqueueOnly,
     schedule: !options.enqueueOnly,
     cronMonitorIntervalSeconds: CRON_MONITOR_INTERVAL_SECONDS,
+    flowIntervalSeconds: FLOW_CHECK_INTERVAL_SECONDS,
     ...(options.applicationName
       ? { application_name: options.applicationName }
       : {})
