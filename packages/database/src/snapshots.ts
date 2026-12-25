@@ -57,6 +57,20 @@ export async function loadSnapshot(
   client: Queryable,
   id: string
 ): Promise<StoredSnapshot | null> {
+  return (await loadSnapshots(client, [id]))[0] ?? null;
+}
+
+/**
+ * The snapshots with these ids, in the order asked for, leaving out any that
+ * does not exist or whose root is suppressed. Two statements however many
+ * ids there are (#821), one after the other: they share a client, and pg
+ * runs only one query on a client at a time.
+ */
+export async function loadSnapshots(
+  client: Queryable,
+  ids: readonly string[]
+): Promise<StoredSnapshot[]> {
+  if (ids.length === 0) return [];
   const snapshotResult = await client.query<SnapshotRow>(
     `SELECT
       s.id,
@@ -68,24 +82,27 @@ export async function loadSnapshot(
       s.limitation_code,
       s.refreshed_at,
       s.character_count
-    FROM snapshots s
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(id, position)
+    JOIN snapshots s ON s.id = requested.id
     JOIN characters root ON root.id = s.root_character_id
-    WHERE s.id = $1
-      AND NOT EXISTS (
+    WHERE NOT EXISTS (
         SELECT 1
         FROM suppressed_characters suppression
         WHERE suppression.region = root.region
           AND suppression.realm_slug = root.realm_slug
           AND suppression.normalized_name = root.normalized_name
           AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-      )`,
-    [id]
+      )
+    ORDER BY requested.position`,
+    [ids]
   );
-  const row = snapshotResult.rows[0];
-  if (!row) return null;
+  if (snapshotResult.rows.length === 0) return [];
 
-  const characterResult = await client.query<SnapshotCharacterRow>(
+  const characterResult = await client.query<
+    SnapshotCharacterRow & { snapshot_id: string }
+  >(
     `SELECT
+      membership.snapshot_id,
       membership.character_id,
       character.region,
       character.realm_slug,
@@ -101,7 +118,7 @@ export async function loadSnapshot(
       membership.display_order
     FROM snapshot_characters membership
     JOIN characters character ON character.id = membership.character_id
-    WHERE membership.snapshot_id = $1
+    WHERE membership.snapshot_id = ANY($1::uuid[])
       AND NOT EXISTS (
         SELECT 1
         FROM suppressed_characters suppression
@@ -110,25 +127,32 @@ export async function loadSnapshot(
           AND suppression.normalized_name = character.normalized_name
           AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
       )
-    ORDER BY membership.display_order`,
-    [id]
+    ORDER BY membership.snapshot_id, membership.display_order`,
+    [snapshotResult.rows.map((row) => row.id)]
   );
-  const characters = characterResult.rows.map(mapSnapshotCharacter);
+  const charactersOf = new Map<string, StoredSnapshot["characters"][number][]>(
+    snapshotResult.rows.map((row) => [row.id, []])
+  );
+  for (const row of characterResult.rows)
+    charactersOf.get(row.snapshot_id)!.push(mapSnapshotCharacter(row));
 
-  return {
-    id: row.id,
-    runId: row.discovery_run_id,
-    rootKey: {
-      region: row.root_region,
-      realm: row.root_realm_slug,
-      name: row.root_normalized_name
-    },
-    state: row.state,
-    limitationCode: row.limitation_code,
-    refreshedAt: row.refreshed_at,
-    characterCount: characters.length,
-    characters
-  };
+  return snapshotResult.rows.map((row) => {
+    const characters = charactersOf.get(row.id)!;
+    return {
+      id: row.id,
+      runId: row.discovery_run_id,
+      rootKey: {
+        region: row.root_region,
+        realm: row.root_realm_slug,
+        name: row.root_normalized_name
+      },
+      state: row.state,
+      limitationCode: row.limitation_code,
+      refreshedAt: row.refreshed_at,
+      characterCount: characters.length,
+      characters
+    };
+  });
 }
 
 // A snapshot is read in two statements, its row and then its membership. An

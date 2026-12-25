@@ -157,6 +157,64 @@ async function keysWithCompletedEvidence(
   }));
 }
 
+/**
+ * Each requested character's declared former identities, oldest first. A key
+ * with none is left out, and a key asked for twice is answered once.
+ */
+async function historicAliasesOf(
+  client: Queryable,
+  keys: readonly CharacterKey[]
+): Promise<{ key: CharacterKey; aliases: CharacterKey[] }[]> {
+  if (keys.length === 0) return [];
+  const result = await client.query<{
+    character_id: string;
+    region: CharacterKey["region"];
+    realm_slug: string;
+    normalized_name: string;
+    alias_region: CharacterKey["region"];
+    alias_realm_slug: string;
+    alias_normalized_name: string;
+  }>(
+    `SELECT character.id AS character_id, character.region,
+            character.realm_slug, character.normalized_name,
+            alias.region AS alias_region,
+            alias.realm_slug AS alias_realm_slug,
+            alias.normalized_name AS alias_normalized_name
+       FROM character_historic_aliases alias
+       JOIN characters character ON character.id = alias.character_id
+      WHERE (character.region, character.realm_slug, character.normalized_name)
+         IN (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))
+      ORDER BY character.id, alias.created_at, alias.region,
+               alias.realm_slug, alias.normalized_name`,
+    [
+      keys.map((key) => key.region),
+      keys.map((key) => key.realm),
+      keys.map((key) => key.name)
+    ]
+  );
+  const byCharacter = new Map<
+    string,
+    { key: CharacterKey; aliases: CharacterKey[] }
+  >();
+  for (const row of result.rows) {
+    const entry = byCharacter.get(row.character_id) ?? {
+      key: {
+        region: row.region,
+        realm: row.realm_slug,
+        name: row.normalized_name
+      },
+      aliases: []
+    };
+    entry.aliases.push({
+      region: row.alias_region,
+      realm: row.alias_realm_slug,
+      name: row.alias_normalized_name
+    });
+    byCharacter.set(row.character_id, entry);
+  }
+  return [...byCharacter.values()];
+}
+
 export function createEvidenceRepositories(
   pool: Pool
 ): Pick<Repositories, "evidence"> {
@@ -387,25 +445,9 @@ export function createEvidenceRepositories(
       ...createSharedSettlementReads(pool),
       rosterProfileResolutions: createRosterProfileResolutionRepository(pool),
       async historicAliases(key) {
-        const result = await pool.query<{
-          region: CharacterKey["region"];
-          realm_slug: string;
-          normalized_name: string;
-        }>(
-          `SELECT alias.region, alias.realm_slug, alias.normalized_name
-             FROM character_historic_aliases alias
-             JOIN characters character ON character.id = alias.character_id
-            WHERE character.region = $1 AND character.realm_slug = $2
-              AND character.normalized_name = $3
-            ORDER BY alias.created_at, alias.region, alias.realm_slug, alias.normalized_name`,
-          [key.region, key.realm, key.name]
-        );
-        return result.rows.map((row) => ({
-          region: row.region,
-          realm: row.realm_slug,
-          name: row.normalized_name
-        }));
+        return (await historicAliasesOf(pool, [key]))[0]?.aliases ?? [];
       },
+      historicAliasesOf: (keys) => historicAliasesOf(pool, keys),
       async addHistoricAlias(key, alias) {
         return withTransaction(pool, async (client) => {
           await lockCharacterEvidence(client, key);

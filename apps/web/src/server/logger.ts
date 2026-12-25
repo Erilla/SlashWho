@@ -120,6 +120,10 @@ const allowlist = new Set([
   "dbRosterCalls",
   "dbRosterMaxCallMs",
   "dbRosterMaxCallName",
+  // The dossier's group read, on its own for the same reason (#821).
+  "dbGroupReadMs",
+  "dbGroupReadCalls",
+  "dbGroupReadMaxCallMs",
   "limiterWaitMs",
   // The request's own CPU work (#687): dossier assembly once the evidence is
   // in hand, and compaction, validation, serialisation and counting.

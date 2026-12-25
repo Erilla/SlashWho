@@ -400,6 +400,9 @@ function policyFixture(
       async latestTierSearches() {
         return [];
       },
+      async historicAliasesOf() {
+        return [];
+      },
       async find() {
         return null;
       },

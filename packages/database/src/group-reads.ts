@@ -18,7 +18,7 @@ import {
 import { mapRun, type RunRow } from "./mappers";
 import { activeRunSql } from "./discovery-runs";
 import type { DiscoveryRun, StoredSnapshot } from "./repositories";
-import { loadSnapshot } from "./snapshots";
+import { loadSnapshot, loadSnapshots } from "./snapshots";
 import { withConsistentRead, type Queryable } from "./sql";
 
 /**
@@ -340,11 +340,20 @@ export async function loadGroupRead(
     WHERE s.root_character_id = ANY($1::uuid[]) ORDER BY s.root_character_id, s.refreshed_at DESC, s.id DESC`,
     [ids]
   );
-  const snapshots: StoredSnapshot[] = [];
-  for (const row of latestIds.rows) {
-    const s = await loadSnapshot(client, row.id);
-    if (s) snapshots.push(s);
-  }
+  // Loaded together (#821): one at a time, a read took two more round trips
+  // for every member with a snapshot of its own. The opened character's is
+  // already in hand, from the same consistent read.
+  const otherSnapshots = new Map(
+    (
+      await loadSnapshots(
+        client,
+        latestIds.rows.map((row) => row.id).filter((id) => id !== ownId)
+      )
+    ).map((snapshot) => [snapshot.id, snapshot])
+  );
+  const snapshots = latestIds.rows.flatMap(
+    ({ id }) => (id === ownId ? ownSnapshot : otherSnapshots.get(id)) ?? []
+  );
   const runs = (
     await client.query<RunRow>(
       `SELECT r.* FROM discovery_runs r JOIN characters c
