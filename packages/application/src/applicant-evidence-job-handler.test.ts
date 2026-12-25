@@ -9407,19 +9407,26 @@ describe("counting swallowed best-effort failures (#872)", () => {
     expectBestEffort(logged, { closing_allowance: 1 });
   });
 
-  it("counts one lost phase write once, not the moves it then blocks", async () => {
-    // Break caught: a lost write leaves the phase where it was, so the ledger
-    // refuses later moves, and one failure would read as several.
+  it("counts one lost phase write once, and the next one carries it", async () => {
+    // Break caught: a lost write that left the phase where it was would have
+    // the ledger refuse later moves, and the step would never read as done.
     const evidence = phasedStore();
     let writes = 0;
-    evidence.recordPhaseTransitions = async () => {
-      if (++writes === 2) throw new Error("PRIVATE");
+    let lost: readonly { id: string; state: string }[] = [];
+    let next: readonly { id: string; state: string }[] = [];
+    evidence.recordPhaseTransitions = async (_runId, phases) => {
+      writes += 1;
+      if (writes === 3) next = phases;
+      if (writes !== 2) return;
+      lost = phases;
+      throw new Error("PRIVATE");
     };
     const { handler, logged } = build(evidence);
 
     await handler.execute(run.id);
 
-    expect(writes).toBeGreaterThan(2);
+    expect(lost).not.toHaveLength(0);
+    expect(next).toEqual(expect.arrayContaining([...lost]));
     expect(evidence.published[0]?.result.state).toBe("complete");
     expectBestEffort(logged, { phase_ledger: 1 });
   });

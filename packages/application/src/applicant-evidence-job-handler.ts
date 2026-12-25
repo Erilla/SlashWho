@@ -710,9 +710,9 @@ function bestEffortPhaseLedger(
   const attempt = (work: () => Promise<void>) =>
     bestEffort(work, (error) => {
       // A refused move is not counted (#872): no write was lost. The ledger
-      // refuses one after an earlier write failed, which is counted itself,
-      // and whenever a retry or a former name's scan returns to a phase
-      // already skipped, cancelled or failed.
+      // refuses one whenever a retry or a former name's scan returns to a
+      // phase already skipped, cancelled or failed. A failed write is counted
+      // each time, and the next call carries what it held (#1026).
       const refused =
         error instanceof Error &&
         error.message === "evidence_phase_transition_invalid";
@@ -721,6 +721,7 @@ function bestEffortPhaseLedger(
   return {
     seed: () => attempt(() => ledger.seed()),
     transition: (...args) => attempt(() => ledger.transition(...args)),
+    transitionAll: (moves) => attempt(() => ledger.transitionAll(moves)),
     unknownStop: () => attempt(() => ledger.unknownStop()),
     cancelActive: () => attempt(() => ledger.cancelActive()),
     failActive: (...args) => attempt(() => ledger.failActive(...args)),
@@ -1835,11 +1836,13 @@ export function createApplicantEvidenceJobHandler(
           );
         }
         if (parseOnlyResume) {
-          await phaseLedger?.transition("warcraft_logs_history", "skipped");
           // A parse-only retry neither scans history nor reads tier bests.
           // Both precede fight parsing in the durable plan and must settle
           // before the first parse request can become active.
-          await phaseLedger?.transition("warcraft_logs_tier_bests", "skipped");
+          await phaseLedger?.transitionAll([
+            { id: "warcraft_logs_history", state: "skipped" },
+            { id: "warcraft_logs_tier_bests", state: "skipped" }
+          ]);
         }
         let activePhase: EvidencePhase["id"] | undefined;
         let observedPhase: EvidencePhase["id"] | undefined;
@@ -1853,15 +1856,20 @@ export function createApplicantEvidenceJobHandler(
           if (!ledger || observedPhase === next) return;
           observedPhase = next;
           phaseWrites = phaseWrites.then(async () => {
-            if (activePhase) {
-              const code = phaseLimitations.get(activePhase);
-              await ledger.transition(
-                activePhase,
-                code ? "limited" : "completed",
-                code
-              );
-            }
-            await ledger.transition(next, "active");
+            const code = activePhase && phaseLimitations.get(activePhase);
+            // One step ends as the next begins, so both are one write (#1026).
+            await ledger.transitionAll([
+              ...(activePhase
+                ? [
+                    {
+                      id: activePhase,
+                      state: code ? "limited" : "completed",
+                      limitationCode: code
+                    } as const
+                  ]
+                : []),
+              { id: next, state: "active" }
+            ]);
             activePhase = next;
           });
         };

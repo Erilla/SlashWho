@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createEvidencePhaseLedger,
-  evidencePhasePlans
+  evidencePhasePlans,
+  type EvidencePhaseId,
+  type EvidencePhaseState
 } from "./evidence-phase-ledger";
 
 describe("evidence phase ledger", () => {
@@ -149,5 +151,206 @@ describe("evidence phase ledger", () => {
         completedAt: new Date("2026-09-22T10:00:00.000Z")
       }
     ]);
+  });
+
+  describe("saving (#1026)", () => {
+    // The storage rule of `recordPhaseTransitions`: all of a write or none.
+    const storable: Record<string, readonly string[]> = {
+      pending: ["active", "skipped"],
+      active: ["completed", "limited", "failed", "cancelled"],
+      completed: ["limited"],
+      limited: ["active"]
+    };
+    function storedLedger(
+      initial: Partial<Record<EvidencePhaseId, EvidencePhaseState>> = {}
+    ) {
+      const plan = evidencePhasePlans.warcraftLogs({
+        scan: true,
+        tierBests: true,
+        fightParses: true
+      });
+      const stored = new Map<string, EvidencePhaseState>(
+        plan.map((id) => [id, initial[id] ?? "pending"])
+      );
+      const writes: string[][] = [];
+      const failing = { next: 0 };
+      const ledger = createEvidencePhaseLedger({
+        plan,
+        initialPhases: plan.map((id) => ({
+          id,
+          state: stored.get(id)!,
+          startedAt: null,
+          completedAt: null,
+          limitationCode: null
+        })),
+        now: () => new Date("2026-09-22T10:00:00.000Z"),
+        persist: async (phases) => {
+          writes.push(phases.map(({ id, state }) => `${id}:${state}`));
+          if (failing.next > 0) {
+            failing.next -= 1;
+            throw new Error("write_failed");
+          }
+          for (const { id, state } of phases) {
+            const current = stored.get(id)!;
+            if (current !== state && !storable[current]?.includes(state))
+              throw new Error("character_evidence_phase_not_found");
+          }
+          for (const { id, state } of phases) stored.set(id, state);
+        }
+      });
+      return { ledger, stored, writes, failing };
+    }
+
+    it("writes only what changed, however many phases have finished", async () => {
+      const { ledger, writes } = storedLedger();
+      await ledger.transition("warcraft_logs_identity_resolution", "active");
+      await ledger.transition("warcraft_logs_identity_resolution", "completed");
+      await ledger.transition("warcraft_logs_history", "active");
+      expect(writes).toEqual([
+        ["warcraft_logs_identity_resolution:active"],
+        ["warcraft_logs_identity_resolution:completed"],
+        ["warcraft_logs_history:active"]
+      ]);
+    });
+
+    it("saves moves made together in one write", async () => {
+      const { ledger, writes } = storedLedger({
+        warcraft_logs_identity_resolution: "completed",
+        warcraft_logs_history: "active"
+      });
+      await ledger.transitionAll([
+        { id: "warcraft_logs_history", state: "completed" },
+        { id: "warcraft_logs_fight_parses", state: "active" }
+      ]);
+      await ledger.transition("warcraft_logs_fight_parses", "completed");
+      expect(writes).toEqual([
+        [
+          "warcraft_logs_history:completed",
+          "warcraft_logs_tier_bests:skipped",
+          "warcraft_logs_fight_parses:active"
+        ],
+        ["warcraft_logs_fight_parses:completed"]
+      ]);
+    });
+
+    it("still saves the legal moves beside a refused one", async () => {
+      const { ledger, stored } = storedLedger({
+        warcraft_logs_identity_resolution: "completed",
+        warcraft_logs_history: "cancelled"
+      });
+      await expect(
+        ledger.transitionAll([
+          { id: "warcraft_logs_history", state: "completed" },
+          { id: "warcraft_logs_tier_bests", state: "active" }
+        ])
+      ).rejects.toThrow("evidence_phase_transition_invalid");
+      expect(stored.get("warcraft_logs_history")).toBe("cancelled");
+      expect(stored.get("warcraft_logs_tier_bests")).toBe("active");
+    });
+
+    it("stores overlapping calls' moves in order", async () => {
+      const { ledger, writes } = storedLedger();
+      await Promise.all([
+        ledger.transition("warcraft_logs_identity_resolution", "active"),
+        ledger.transition("warcraft_logs_identity_resolution", "completed")
+      ]);
+      expect(writes).toEqual([
+        ["warcraft_logs_identity_resolution:active"],
+        ["warcraft_logs_identity_resolution:completed"]
+      ]);
+    });
+
+    it("skips every pending phase in one write", async () => {
+      const { ledger, writes } = storedLedger();
+      await ledger.skipPendingBefore("warcraft_logs_fight_parses");
+      await ledger.skipPending();
+      await ledger.skipPending();
+      expect(writes).toEqual([
+        [
+          "warcraft_logs_identity_resolution:skipped",
+          "warcraft_logs_history:skipped",
+          "warcraft_logs_tier_bests:skipped"
+        ],
+        [
+          "warcraft_logs_fight_parses:skipped",
+          "warcraft_logs_ranking_identities:skipped"
+        ]
+      ]);
+    });
+
+    it("carries a failed write in the next transition", async () => {
+      const { ledger, stored, writes, failing } = storedLedger({
+        warcraft_logs_identity_resolution: "active"
+      });
+      failing.next = 1;
+      await expect(
+        ledger.transition("warcraft_logs_identity_resolution", "completed")
+      ).rejects.toThrow("write_failed");
+      await ledger.transition("warcraft_logs_history", "active");
+      expect(writes.at(-1)).toEqual([
+        "warcraft_logs_identity_resolution:completed",
+        "warcraft_logs_history:active"
+      ]);
+      expect(stored.get("warcraft_logs_identity_resolution")).toBe("completed");
+    });
+
+    it("stores the start it missed before an end storage would refuse", async () => {
+      // Break caught: `pending` straight to `completed` is refused, and since
+      // a write is all or nothing it would block every later phase too.
+      const { ledger, stored, writes, failing } = storedLedger();
+      failing.next = 1;
+      await expect(
+        ledger.transition("warcraft_logs_identity_resolution", "active")
+      ).rejects.toThrow("write_failed");
+      await ledger.transition("warcraft_logs_identity_resolution", "completed");
+      expect(writes.slice(1)).toEqual([
+        ["warcraft_logs_identity_resolution:active"],
+        ["warcraft_logs_identity_resolution:completed"]
+      ]);
+      expect(stored.get("warcraft_logs_identity_resolution")).toBe("completed");
+    });
+
+    it("carries a lost last write even when nothing is left to skip", async () => {
+      const { ledger, stored, failing } = storedLedger({
+        warcraft_logs_identity_resolution: "completed",
+        warcraft_logs_history: "completed",
+        warcraft_logs_tier_bests: "completed",
+        warcraft_logs_fight_parses: "completed",
+        warcraft_logs_ranking_identities: "active"
+      });
+      failing.next = 1;
+      await expect(
+        ledger.transition("warcraft_logs_ranking_identities", "completed")
+      ).rejects.toThrow("write_failed");
+      await ledger.skipPending();
+      expect(stored.get("warcraft_logs_ranking_identities")).toBe("completed");
+    });
+
+    it("resumes from stored phases, reopening a limited one", async () => {
+      const { ledger, stored, writes } = storedLedger({
+        warcraft_logs_identity_resolution: "limited",
+        warcraft_logs_history: "completed"
+      });
+      await ledger.transition("warcraft_logs_identity_resolution", "active");
+      await ledger.transition("warcraft_logs_identity_resolution", "completed");
+      await ledger.transition("warcraft_logs_history", "active");
+      await ledger.transition("warcraft_logs_history", "limited", "x");
+      expect(writes).toHaveLength(3);
+      expect(stored.get("warcraft_logs_history")).toBe("limited");
+    });
+
+    it("refuses to skip a phase stored as active, as storage does", async () => {
+      // Break caught: a move storage never accepts would be carried for ever
+      // and take every later phase's write down with it.
+      const { ledger, stored, writes } = storedLedger({
+        warcraft_logs_identity_resolution: "active"
+      });
+      await expect(
+        ledger.transition("warcraft_logs_identity_resolution", "skipped")
+      ).rejects.toThrow("evidence_phase_transition_invalid");
+      expect(writes).toEqual([]);
+      await ledger.transition("warcraft_logs_identity_resolution", "completed");
+      expect(stored.get("warcraft_logs_identity_resolution")).toBe("completed");
+    });
   });
 });

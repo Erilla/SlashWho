@@ -695,6 +695,220 @@ describe("PostgreSQL repositories: character evidence", () => {
     ).rejects.toThrow("character_evidence_phase_not_found");
   });
 
+  describe("recording several phases at once (#1026)", () => {
+    const at = new Date("2026-09-22T11:00:00.000Z");
+    const moved = (
+      id: string,
+      state: "active" | "completed" | "skipped" | "limited",
+      limitationCode: string | null = null
+    ) => ({
+      id,
+      state,
+      startedAt: state === "skipped" ? null : at,
+      completedAt: state === "active" ? null : at,
+      limitationCode
+    });
+    const reservePhases = async () => {
+      const reservation = await repositories.evidence.reserve({
+        origin: "dossier_read",
+        key: rootKey,
+        freshnessCutoff: new Date("2026-09-22T10:00:00.000Z"),
+        at,
+        phasePlan: [
+          "warcraft_logs_identity_resolution",
+          "warcraft_logs_history",
+          "warcraft_logs_tier_bests",
+          "publication"
+        ]
+      });
+      if (reservation.kind !== "reserved")
+        throw new Error("evidence_not_reserved");
+      return reservation.run.id;
+    };
+    const states = async (runId: string) =>
+      (await repositories.evidence.listPhases!(runId)).map(
+        (phase) => phase.state
+      );
+    const record = (
+      runId: string,
+      phases: readonly ReturnType<typeof moved>[]
+    ) => repositories.evidence.recordPhaseTransitions!(runId, phases);
+
+    it("stores each phase's own values in one statement", async () => {
+      const runId = await reservePhases();
+      await record(runId, [
+        moved("warcraft_logs_identity_resolution", "active")
+      ]);
+      const query = vi.spyOn(pool, "query");
+      try {
+        await record(runId, [
+          moved("warcraft_logs_identity_resolution", "limited", "not_found"),
+          moved("warcraft_logs_history", "skipped"),
+          moved("warcraft_logs_tier_bests", "active")
+        ]);
+        expect(query).toHaveBeenCalledTimes(1);
+      } finally {
+        query.mockRestore();
+      }
+      await expect(
+        repositories.evidence.listPhases!(runId)
+      ).resolves.toMatchObject([
+        {
+          state: "limited",
+          startedAt: at,
+          completedAt: at,
+          limitationCode: "not_found"
+        },
+        {
+          state: "skipped",
+          startedAt: null,
+          completedAt: at,
+          limitationCode: null
+        },
+        { state: "active", startedAt: at, completedAt: null },
+        { state: "pending" }
+      ]);
+    });
+
+    it.each([
+      ["a missing phase", moved("raiderio_rankings", "active")],
+      [
+        "a move that is not allowed",
+        moved("warcraft_logs_tier_bests", "completed")
+      ]
+    ])("stores nothing when one of them is %s", async (_name, refused) => {
+      const runId = await reservePhases();
+      await expect(
+        record(runId, [
+          moved("warcraft_logs_identity_resolution", "active"),
+          refused
+        ])
+      ).rejects.toThrow("character_evidence_phase_not_found");
+      await expect(states(runId)).resolves.toEqual([
+        "pending",
+        "pending",
+        "pending",
+        "pending"
+      ]);
+    });
+
+    it("refuses the same phase twice, storing nothing", async () => {
+      const runId = await reservePhases();
+      await expect(
+        record(runId, [
+          moved("warcraft_logs_history", "active"),
+          moved("warcraft_logs_history", "completed")
+        ])
+      ).rejects.toThrow("character_evidence_phase_duplicate");
+      expect((await states(runId))[1]).toBe("pending");
+    });
+
+    it("allows exactly the documented moves", async () => {
+      const all = [
+        "pending",
+        "active",
+        "completed",
+        "skipped",
+        "limited",
+        "failed",
+        "cancelled"
+      ] as const;
+      const allowed: string[] = [];
+      const runId = await reservePhases();
+      for (const from of all) {
+        for (const to of all) {
+          await pool.query(
+            `UPDATE character_evidence_run_phases SET state = $2
+              WHERE run_id = $1 AND phase_id = 'warcraft_logs_history'`,
+            [runId, from]
+          );
+          const stored = await repositories.evidence.recordPhaseTransitions!(
+            runId,
+            [
+              {
+                id: "warcraft_logs_history",
+                state: to,
+                startedAt: at,
+                completedAt: null,
+                limitationCode: null
+              }
+            ]
+          ).then(
+            () => true,
+            () => false
+          );
+          if (stored && from !== to) allowed.push(`${from}>${to}`);
+          expect((await states(runId))[1]).toBe(stored ? to : from);
+          if (from === to) expect(stored).toBe(true);
+        }
+      }
+      expect(allowed).toEqual([
+        "pending>active",
+        "pending>skipped",
+        "active>completed",
+        "active>limited",
+        "active>failed",
+        "active>cancelled",
+        "completed>limited",
+        "limited>active"
+      ]);
+    });
+
+    it("stores nothing once the run is no longer active", async () => {
+      const runId = await reservePhases();
+      await repositories.evidence.fail(runId, "collection_failed");
+      await expect(
+        record(runId, [
+          moved("warcraft_logs_identity_resolution", "active"),
+          moved("warcraft_logs_history", "skipped")
+        ])
+      ).rejects.toThrow("character_evidence_phase_not_found");
+      await expect(states(runId)).resolves.toEqual([
+        "pending",
+        "pending",
+        "pending",
+        "failed"
+      ]);
+    });
+
+    it("judges a move by what another write has just committed", async () => {
+      // Break caught: checking against the statement's own older view would
+      // let a waiting write reverse a phase that has meanwhile finished.
+      const runId = await reservePhases();
+      await record(runId, [moved("warcraft_logs_history", "active")]);
+      const other = await pool.connect();
+      try {
+        await other.query("BEGIN");
+        await other.query(
+          `UPDATE character_evidence_run_phases SET state = 'cancelled'
+            WHERE run_id = $1 AND phase_id = 'warcraft_logs_history'`,
+          [runId]
+        );
+        const waiting = record(runId, [
+          moved("warcraft_logs_identity_resolution", "active"),
+          moved("warcraft_logs_history", "completed")
+        ]);
+        const refused = expect(waiting).rejects.toThrow(
+          "character_evidence_phase_not_found"
+        );
+        await vi.waitFor(async () => {
+          const locks = await pool.query(
+            `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`
+          );
+          expect(locks.rowCount).toBeGreaterThan(0);
+        });
+        await other.query("COMMIT");
+        await refused;
+      } finally {
+        other.release();
+      }
+      expect((await states(runId)).slice(0, 2)).toEqual([
+        "pending",
+        "cancelled"
+      ]);
+    });
+  });
+
   it("publishes normalized Blizzard achievements with the evidence run", async () => {
     // Break caught: a provider phase that does not publish its normalized
     // result only recreates the same network call on every dossier read.

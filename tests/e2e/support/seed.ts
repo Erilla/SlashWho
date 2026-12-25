@@ -354,7 +354,9 @@ export async function seedSyntheticEvidence(
     } as const;
     await repositories.evidence.seedPhases!(runId, [{ ...phase, ordinal: 0 }]);
     await repositories.evidence.recordPhaseTransitions!(runId, [
-      { ...phase, state: "active", startedAt: now, completedAt: null },
+      { ...phase, state: "active", startedAt: now, completedAt: null }
+    ]);
+    await repositories.evidence.recordPhaseTransitions!(runId, [
       { ...phase, state: "completed", startedAt: now, completedAt: now }
     ]);
     const { raiderIoLoggedEncounters, ...generated } = syntheticEvidence(

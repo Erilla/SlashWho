@@ -835,36 +835,57 @@ export function createEvidenceRepositories(
       },
 
       async recordPhaseTransitions(runId, phases) {
-        for (const phase of phases) {
-          const result = await pool.query(
-            `UPDATE character_evidence_run_phases
-                SET state = $3, started_at = $4, completed_at = $5,
-                    limitation_code = $6
-              WHERE run_id = $1 AND phase_id = $2
+        if (phases.length === 0) return;
+        // One statement cannot give a row two states in turn.
+        if (new Set(phases.map((phase) => phase.id)).size !== phases.length)
+          throw new RangeError("character_evidence_phase_duplicate");
+        // One statement, so one commit however many phases moved (#1026).
+        // `allowed` locks the rows it judges, and so judges their latest
+        // committed state; the update then takes all of them or none.
+        const result = await pool.query(
+          `WITH allowed AS MATERIALIZED (
+             SELECT stored.phase_id, item.state, item.started_at,
+                    item.completed_at, item.limitation_code
+               FROM character_evidence_run_phases stored
+               JOIN unnest($2::text[], $3::text[], $4::timestamptz[],
+                           $5::timestamptz[], $6::text[])
+                 AS item(phase_id, state, started_at, completed_at,
+                         limitation_code)
+                 ON item.phase_id = stored.phase_id
+              WHERE stored.run_id = $1
                 AND EXISTS (
                   SELECT 1 FROM character_evidence_runs run
                    WHERE run.id = $1
                      AND run.status IN ('queued', 'running', 'retrying')
                 )
                 AND (
-                  state = $3 OR
-                  (state = 'pending' AND $3 IN ('active', 'skipped')) OR
-                  (state = 'limited' AND $3 = 'active') OR
-                  (state = 'completed' AND $3 = 'limited') OR
-                  (state = 'active' AND $3 IN ('completed', 'limited', 'failed', 'cancelled'))
-                )`,
-            [
-              runId,
-              phase.id,
-              phase.state,
-              phase.startedAt,
-              phase.completedAt,
-              phase.limitationCode
-            ]
-          );
-          if (result.rowCount !== 1)
-            throw new Error("character_evidence_phase_not_found");
-        }
+                  stored.state = item.state OR
+                  (stored.state = 'pending' AND item.state IN ('active', 'skipped')) OR
+                  (stored.state = 'limited' AND item.state = 'active') OR
+                  (stored.state = 'completed' AND item.state = 'limited') OR
+                  (stored.state = 'active' AND item.state IN ('completed', 'limited', 'failed', 'cancelled'))
+                )
+              ORDER BY stored.phase_id
+                FOR NO KEY UPDATE OF stored
+           )
+           UPDATE character_evidence_run_phases phase
+              SET state = allowed.state, started_at = allowed.started_at,
+                  completed_at = allowed.completed_at,
+                  limitation_code = allowed.limitation_code
+             FROM allowed
+            WHERE phase.run_id = $1 AND phase.phase_id = allowed.phase_id
+              AND (SELECT count(*) FROM allowed) = cardinality($2::text[])`,
+          [
+            runId,
+            phases.map((phase) => phase.id),
+            phases.map((phase) => phase.state),
+            phases.map((phase) => phase.startedAt),
+            phases.map((phase) => phase.completedAt),
+            phases.map((phase) => phase.limitationCode)
+          ]
+        );
+        if (result.rowCount !== phases.length)
+          throw new Error("character_evidence_phase_not_found");
       },
 
       async listPhases(runId) {
