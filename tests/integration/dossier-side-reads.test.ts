@@ -143,10 +143,10 @@ describe("a dossier's side reads (#821)", () => {
     });
 
   it("shows hidden, excluded and manually connected characters with their own former names", async () => {
-    await publishSnapshot(root, ["member", "hidden", "excluded"]);
+    await publishSnapshot(root, ["member", "zorblax", "excluded"]);
     await publishSnapshot(key("member"));
     await publishSnapshot(key("manual"));
-    await publishSnapshot(key("hidden"), ["behindhidden"]);
+    await publishSnapshot(key("zorblax"), ["quibblewort"]);
     await expect(
       repositories.manualConnections.addGroupConnection!(root, key("manual"))
     ).resolves.toBe("added");
@@ -165,14 +165,14 @@ describe("a dossier's side reads (#821)", () => {
       ["opened", "aardvark"],
       ["excluded", "formerexcluded"],
       ["manual", "formermanual"],
-      ["hidden", "formerhidden"]
+      ["zorblax", "wyrmfizzle"]
     ] as const)
       await expect(
         repositories.evidence.addHistoricAlias!(key(owner), key(alias))
       ).resolves.toBe("added");
     for (const [index, name] of ["opened", "member", "manual"].entries())
       await publishEvidence(key(name), index + 1);
-    await repositories.suppressions.suppress(key("hidden"), "privacy", null);
+    await repositories.suppressions.suppress(key("zorblax"), "privacy", null);
 
     const result = await dossiers().read(root);
 
@@ -208,7 +208,12 @@ describe("a dossier's side reads (#821)", () => {
         formerly: ["formerexcluded"]
       }
     });
-    expect(JSON.stringify(result.dossier)).not.toContain("hidden");
+    // The suppressed character, the one only its snapshot names, and its
+    // former name: words no response holds otherwise, in any case.
+    const body = JSON.stringify(result.dossier).toLowerCase();
+    expect(body).toContain(root.name);
+    for (const name of ["zorblax", "quibblewort", "wyrmfizzle"])
+      expect(body, name).not.toContain(name);
   });
 
   describe("historicAliasesOf", () => {
