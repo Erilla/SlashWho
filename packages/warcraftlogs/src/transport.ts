@@ -16,6 +16,8 @@ import {
   responseFailureEvent,
   type ThrottleObserver,
   type TimeoutObserver,
+  type TokenCache,
+  type TokenUse,
   type UpstreamCallKind,
   type UpstreamFailure,
   type UpstreamFailureEvent,
@@ -258,6 +260,9 @@ export function createTransport(
     onTimeout?: TimeoutObserver;
     /** Called for each request that failed, token included (#895). */
     onFailure?: UpstreamFailureObserver;
+    /** Shares the token across clients; for a visitor's credentials only. */
+    tokenCache?: TokenCache;
+    onTokenUse?: (use: TokenUse) => void;
   }>
 ): WarcraftLogsTransport {
   const baseUrl = options.baseUrl;
@@ -273,7 +278,9 @@ export function createTransport(
     clientId: options.clientId,
     clientSecret: options.clientSecret,
     onThrottle: options.onThrottle,
-    onFailure: options.onFailure
+    onFailure: options.onFailure,
+    tokenCache: options.tokenCache,
+    onTokenUse: options.onTokenUse
   });
 
   function graphqlUrl(): URL {

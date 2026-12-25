@@ -17,8 +17,10 @@ export {
 export {
   createClientCredentialsTokenSource,
   type ClientCredentialsTokenSource,
-  type ClientCredentialsTokenSourceOptions
+  type ClientCredentialsTokenSourceOptions,
+  type TokenUse
 } from "./token-source";
+export { createTokenCache, type TokenCache } from "./token-cache";
 export {
   bodyFailureCause,
   reportFailure,

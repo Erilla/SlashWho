@@ -180,11 +180,13 @@ export {
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
   recordUpstreamTimeout,
+  recordVisitorTokenUse,
   throttleFields,
   throttleReporter,
   timeoutCounter,
   timeoutFields,
-  upstreamThrottleRecord
+  upstreamThrottleRecord,
+  VISITOR_TOKEN_FIELDS
 } from "./throttle-attribution";
 export type {
   ThrottledProvider,
@@ -253,4 +255,9 @@ export {
   databasePoolErrorLogger,
   discoveryQueueEventLoggers
 } from "./database-error-logging";
-export type { UpstreamFailureObserver } from "@slashwho/upstream-http";
+export {
+  createTokenCache,
+  type TokenCache,
+  type TokenUse,
+  type UpstreamFailureObserver
+} from "@slashwho/upstream-http";

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type {
+  TokenUse,
   UpstreamFailureCause,
   UpstreamFailureEvent,
   UpstreamFailureObserver
@@ -157,6 +158,26 @@ export function recordUpstreamTimeout(provider: TimedOutProvider): void {
 /** An upstream client's `onTimeout` callback for `provider`. */
 export function timeoutCounter(provider: TimedOutProvider): () => void {
   return () => recordUpstreamTimeout(provider);
+}
+
+/**
+ * How a request came by the OAuth tokens it used for a visitor's own key
+ * (#857): exchanges it started, and tokens it was given from the cache or
+ * from an exchange already in flight. Counts only, and neither names the
+ * provider or the key. Exported so the web logger's allowlist is checked
+ * against it rather than against a copy.
+ */
+export const VISITOR_TOKEN_FIELDS = {
+  exchange: "visitorTokenExchanges",
+  reuse: "visitorTokenReuses"
+} as const satisfies Record<TokenUse, string>;
+
+/**
+ * A visitor client's `onTokenUse` callback: counts on the enclosing unit's
+ * scope, so each request sharing one exchange counts its own part in it.
+ */
+export function recordVisitorTokenUse(use: TokenUse): void {
+  slots.getStore()?.scope?.increment(VISITOR_TOKEN_FIELDS[use]);
 }
 
 /**

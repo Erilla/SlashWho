@@ -13,6 +13,7 @@ not stored records.
 | Blizzard Cutting Edge completions                                  | Web-process memory, per character       | Served 15 minutes after success, held until re-read or evicted; 1,000 entries and at most 1,000 pending loads |
 | Raider.IO guild boss rankings                                      | Web-process memory, per raid/boss query | Served 15 minutes after success, held until re-read or evicted; 1,000 entries and at most 1,000 pending loads |
 | Blizzard and Warcraft Logs OAuth tokens                            | Owning process memory                   | Provider expiry minus 60 seconds; one shared token refresh                                                    |
+| OAuth tokens of visitors' own Blizzard and Warcraft Logs keys      | Web-process memory, per exact key pair  | As above, and at most 1 hour from issue; 200 tokens, least recently used evicted; failures not kept           |
 
 Only catalogue-recognized Cutting Edge IDs and completion dates enter the
 achievement cache. Full achievement responses and discovery fingerprints are
@@ -21,6 +22,12 @@ request URL is persisted by these caches. The WCL evidence store holds only
 normalized kills, explicit parse states, percentiles when available, per-tier
 best parses, and public report/fight and character-rankings links as evidence;
 it never stores ranking JSON or API request URLs.
+
+Only the token of a visitor's key is kept between requests, found by an HMAC
+of the exact client ID and secret under a key random to each process; the ID
+and secret are not kept. A token the provider refuses is dropped, and one new
+one is asked for. A key withdrawn at a provider that leaves its issued tokens
+working can therefore still be used here for up to an hour.
 
 WCL first discovers retained kill evidence within `EVIDENCE_REQUEST_CAP` (500
 pages by default), then reads parses within the separate

@@ -89,3 +89,22 @@ railway logs <deployment-id> -s web -e test --json -n 5000 --filter "upstream_fa
 For the totals, filter on `FailedCalls` instead. No line means no failure of
 the kinds above, so check that the deployment also has `evidence_job` or
 `http_request` records in the window before reading silence as health.
+
+## Visitors' OAuth tokens
+
+A request that uses a visitor's own Blizzard or Warcraft Logs key (#857) adds
+two counts to its `http_request` record, each absent when zero:
+
+- `visitorTokenExchanges`: token exchanges this request started;
+- `visitorTokenReuses`: times it was given a token without starting an
+  exchange, from the cache or from an exchange already in flight.
+
+A dossier read is given a token for each Blizzard read, so its first request
+shows one exchange and many reuses. The cache is working when a later request
+within the hour, on the same process, shows reuses and no exchange. Dossier
+reads use only Blizzard's token and `warcraft_logs_character` only Warcraft
+Logs', so the endpoint tells them apart.
+
+When requests share one exchange and it fails, each request still waiting
+reports its own `upstream_failure`. A throttled exchange is one response, so it
+is one `upstream_throttle`, counted on the request that started the exchange.
