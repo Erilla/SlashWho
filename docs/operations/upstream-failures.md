@@ -99,8 +99,10 @@ two counts to its `http_request` record, each absent when zero:
 - `visitorTokenReuses`: times it was given a token without starting an
   exchange, from the cache or from an exchange already in flight.
 
-A dossier read is given a token for each Blizzard read, so its first request
-shows one exchange and many reuses. The cache is working when a later request
+A dossier read asks Blizzard only about characters with no stored Cutting Edge
+result, and is given a token for each. With none to ask about, both counts are
+absent, which says nothing about the cache. Otherwise the first request shows
+one exchange, and a reuse for each further read. The cache is working when a later request
 within the hour, on the same process, shows reuses and no exchange. Dossier
 reads use only Blizzard's token and `warcraft_logs_character` only Warcraft
 Logs', so the endpoint tells them apart.
