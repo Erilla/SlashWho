@@ -17,7 +17,12 @@ type AdminMutation =
 
 async function mutateAccountAdmin(
   pool: Pool,
-  input: { actorId: string; targetId: string; at: Date },
+  input: {
+    actorId: string;
+    actorSessionId: string;
+    targetId: string;
+    at: Date;
+  },
   mutation: AdminMutation
 ): Promise<"updated" | "last_admin" | "forbidden" | "missing"> {
   return withTransaction(pool, async (client) => {
@@ -27,18 +32,19 @@ async function mutateAccountAdmin(
     );
     const actor = await client.query<{
       role: Account["role"];
-      active: boolean;
-      verified_at: Date | null;
       password_change_required: boolean;
     }>(
-      `SELECT role, active, verified_at, password_change_required
-       FROM accounts WHERE id = $1 FOR UPDATE`,
-      [input.actorId]
+      `WITH ${lockedLiveActor({
+        account: "id = $1",
+        lock: "FOR UPDATE",
+        session: "$2",
+        at: "$3"
+      })}
+       SELECT role, password_change_required FROM live`,
+      [input.actorId, input.actorSessionId, input.at]
     );
     if (
       actor.rows[0]?.role !== "admin" ||
-      !actor.rows[0].active ||
-      !actor.rows[0].verified_at ||
       actor.rows[0].password_change_required
     ) {
       return "forbidden";
@@ -125,11 +131,45 @@ const usedSessionColumns = `a.*, s.id AS session_id, s.account_id AS session_acc
   s.credential_version AS session_credential_version,
   s.issued_at, s.last_used_at, s.idle_expires_at, s.absolute_expires_at, s.revoked_at`;
 
-/** Session `$1` with digest `$2` is usable at `$3`. */
-const liveSession = `s.id = $1 AND s.secret_digest = $2
-  AND s.revoked_at IS NULL AND s.idle_expires_at > $3
-  AND (s.absolute_expires_at IS NULL OR s.absolute_expires_at > $3)
+/**
+ * The session `s` of account `a` is usable at a time. Takes the placeholders
+ * holding the session id and the time.
+ */
+const liveSession = (session: string, at: string) => `s.id = ${session}
+  AND s.revoked_at IS NULL AND s.idle_expires_at > ${at}
+  AND (s.absolute_expires_at IS NULL OR s.absolute_expires_at > ${at})
   AND s.credential_version = a.credential_version AND a.active AND a.verified_at IS NOT NULL`;
+
+/** Session `$1` with digest `$2` is usable at `$3`. */
+const usableSession = `${liveSession("$1", "$3")} AND s.secret_digest = $2`;
+
+/**
+ * CTEs ending in `live`: the acting account's row, present only while the
+ * session is usable. Both rows stay locked until the change commits, and
+ * PostgreSQL re-checks each condition on a row it had to wait for, so the
+ * change and a revoke happen one after the other.
+ *
+ * The account must be locked before the session, the order every path that
+ * revokes an account's sessions uses; the reverse could deadlock with them.
+ * `live` reads from `actor`, which is what fixes that order, so keep them as
+ * two CTEs.
+ */
+const lockedLiveActor = (input: {
+  /** Condition selecting the account. */
+  account: string;
+  /** `FOR UPDATE` when the same transaction may change the account row. */
+  lock: "FOR SHARE" | "FOR UPDATE";
+  /** Placeholder of the session id. */
+  session: string;
+  /** Placeholder of the time of the change. */
+  at: string;
+}) => `actor AS MATERIALIZED (
+    SELECT * FROM accounts WHERE ${input.account} ${input.lock}
+  ), live AS MATERIALIZED (
+    SELECT a.* FROM actor a JOIN account_sessions s ON s.account_id = a.id
+    WHERE ${liveSession(input.session, input.at)}
+    FOR SHARE OF s
+  )`;
 
 function mapUsedAccountSession(row: UsedAccountSessionRow): {
   account: Account;
@@ -309,14 +349,21 @@ export function createAccountRepositories(
             "SELECT pg_advisory_xact_lock(hashtextextended('account-email-change', 1))"
           );
           const account = await client.query<{ id: string; email: string }>(
-            `SELECT id, email FROM accounts WHERE id = $1 AND password_hash = $2
-             AND canonical_email = $3 AND credential_version = $4
-             AND active AND verified_at IS NOT NULL FOR UPDATE`,
+            `WITH ${lockedLiveActor({
+              account: `id = $1 AND password_hash = $2
+                AND canonical_email = $3 AND credential_version = $4`,
+              lock: "FOR UPDATE",
+              session: "$5",
+              at: "$6"
+            })}
+             SELECT id, email FROM live`,
             [
               input.accountId,
               input.expectedPasswordHash,
               input.expectedCurrentCanonicalEmail,
-              input.expectedCredentialVersion
+              input.expectedCredentialVersion,
+              input.sessionId,
+              input.at
             ]
           );
           if (!account.rows[0] || input.expiresAt <= input.at) {
@@ -619,20 +666,23 @@ export function createAccountRepositories(
       },
       async replace(input) {
         const result = await pool.query(
-          `WITH changed AS (
+          `WITH ${lockedLiveActor({
+            account: "id = $1",
+            lock: "FOR SHARE",
+            session: "$6",
+            at: "$5"
+          })}, changed AS (
            INSERT INTO account_api_credentials (account_id, provider, encrypted_payload, version, created_at, updated_at)
-           SELECT id, $2, $3, 1, $5, $5 FROM accounts
-           WHERE id = $1 AND active AND verified_at IS NOT NULL
-             AND ($4 = 0 OR EXISTS (
+           SELECT id, $2, $3, 1, $5, $5 FROM live
+           WHERE $4 = 0 OR EXISTS (
                SELECT 1 FROM account_api_credentials
                WHERE account_id = $1 AND provider = $2 AND version = $4
-             ))
+             )
            ON CONFLICT (account_id, provider) DO UPDATE SET
              encrypted_payload = EXCLUDED.encrypted_payload,
              version = account_api_credentials.version + 1,
              updated_at = EXCLUDED.updated_at
            WHERE account_api_credentials.version = $4
-             AND EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND active AND verified_at IS NOT NULL)
            RETURNING account_id
            )
            INSERT INTO account_auth_events (account_id, action, outcome, occurred_at)
@@ -643,25 +693,37 @@ export function createAccountRepositories(
             input.provider,
             input.encryptedPayload,
             input.expectedVersion,
-            input.at
+            input.at,
+            input.sessionId
           ]
         );
         return result.rowCount === 1 ? "saved" : "conflict";
       },
-      async remove(accountId, provider, at, expectedVersion) {
+      async remove(input) {
         const result = await pool.query(
-          `WITH changed AS (
-           UPDATE account_api_credentials SET encrypted_payload = NULL,
-             version = version + 1, updated_at = $3
-           WHERE account_id = $1 AND provider = $2
-             AND encrypted_payload IS NOT NULL
-             AND ($4::integer IS NULL OR version = $4)
-             AND EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND active AND verified_at IS NOT NULL)
-           RETURNING account_id
+          `WITH ${lockedLiveActor({
+            account: "id = $1",
+            lock: "FOR SHARE",
+            session: "$5",
+            at: "$3"
+          })}, changed AS (
+           UPDATE account_api_credentials c SET encrypted_payload = NULL,
+             version = c.version + 1, updated_at = $3
+           FROM live
+           WHERE c.account_id = live.id AND c.provider = $2
+             AND c.encrypted_payload IS NOT NULL
+             AND ($4::integer IS NULL OR c.version = $4)
+           RETURNING c.account_id
            )
            INSERT INTO account_auth_events (account_id, action, outcome, occurred_at)
            SELECT account_id, 'credential_remove', 'success', $3 FROM changed`,
-          [accountId, provider, at, expectedVersion ?? null]
+          [
+            input.accountId,
+            input.provider,
+            input.at,
+            input.expectedVersion ?? null,
+            input.sessionId
+          ]
         );
         return result.rowCount === 1;
       }
@@ -745,7 +807,7 @@ export function createAccountRepositories(
             await pool.query<UsedAccountSessionRow>(
               `SELECT ${usedSessionColumns}
                FROM account_sessions s JOIN accounts a ON a.id = s.account_id
-               WHERE ${liveSession}`,
+               WHERE ${usableSession}`,
               [input.sessionId, input.secretDigest, input.at]
             )
           ).rows[0];
@@ -758,7 +820,7 @@ export function createAccountRepositories(
         // another request holds is skipped, not waited for.
         const renewed = await pool.query<UsedAccountSessionRow>(
           `UPDATE account_sessions s SET last_used_at = $3, idle_expires_at = LEAST($4, s.absolute_expires_at)
-           FROM accounts a WHERE s.account_id = a.id AND ${liveSession}
+           FROM accounts a WHERE s.account_id = a.id AND ${usableSession}
              AND s.id = (SELECT id FROM account_sessions
                          WHERE id = $1 AND last_used_at <= $5
                          FOR NO KEY UPDATE SKIP LOCKED)

@@ -1,5 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { operatorMutation } from "../../../../server/operator-auth-test-fixture";
+import {
+  heldBody,
+  operatorMutation
+} from "../../../../server/operator-auth-test-fixture";
 
 const state = vi.hoisted(() => ({
   available: true,
@@ -21,6 +24,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.available = true;
   state.authenticate.mockResolvedValue({
+    sessionId: "session",
     principal: {
       kind: "account",
       accountId: "alice",
@@ -54,7 +58,7 @@ it("deletes only the current provider version", async () => {
     );
   expect((await DELETE(request())).status).toBe(200);
   expect(state.remove).toHaveBeenCalledWith(
-    "alice",
+    { accountId: "alice", sessionId: "session" },
     "warcraftlogs",
     1,
     expect.anything()
@@ -111,7 +115,7 @@ it("requires explicit replacement and matching version", async () => {
     (await PUT(operatorMutation({ ...body, replace: true }, {}, "PUT"))).status
   ).toBe(200);
   expect(state.replace).toHaveBeenCalledWith(
-    "alice",
+    { accountId: "alice", sessionId: "session" },
     "warcraftlogs",
     body.values,
     1,
@@ -121,6 +125,7 @@ it("requires explicit replacement and matching version", async () => {
 
 it("rejects an old account form even when the new account has a matching key version", async () => {
   state.authenticate.mockResolvedValue({
+    sessionId: "session",
     principal: {
       kind: "account",
       accountId: "bob",
@@ -165,6 +170,7 @@ it("rejects forced-change sessions and invalid provider pairs", async () => {
     ).status
   ).toBe(400);
   state.authenticate.mockResolvedValue({
+    sessionId: "session",
     principal: {
       kind: "account",
       accountId: "alice",
@@ -204,3 +210,46 @@ it("authenticates under each handler's request scope", async () => {
     );
   }
 });
+
+it.each([
+  ["PUT", PUT],
+  ["DELETE", DELETE]
+] as const)(
+  "%s checks the session only once the body has arrived",
+  async (method, handler) => {
+    const { request, send } = heldBody(
+      {
+        provider: "warcraftlogs",
+        values: { clientId: "id", clientSecret: "secret" },
+        replace: true,
+        expectedVersion: 1,
+        expectedAccountEmail: "a@example.test"
+      },
+      {},
+      method
+    );
+    const response = handler(request);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(state.authenticate).not.toHaveBeenCalled();
+    send();
+    expect((await response).status).toBe(200);
+    expect(state.authenticate).toHaveBeenCalledOnce();
+  }
+);
+
+it.each([
+  ["PUT", PUT],
+  ["DELETE", DELETE]
+] as const)(
+  "%s reports a missing session before an invalid request",
+  async (method, handler) => {
+    const wrongOrigin = () =>
+      operatorMutation({}, { origin: "https://other.example" }, method);
+    expect((await handler(wrongOrigin())).status).toBe(400);
+    state.authenticate.mockResolvedValue({ principal: null });
+    expect((await handler(wrongOrigin())).status).toBe(401);
+    expect((await handler(operatorMutation("{", {}, method))).status).toBe(401);
+    expect(state.replace).not.toHaveBeenCalled();
+    expect(state.remove).not.toHaveBeenCalled();
+  }
+);

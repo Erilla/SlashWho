@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import {
   accountAuthFixture,
   automationKey,
+  heldBody,
   operatorOrigin
 } from "../../../../../server/operator-auth-test-fixture";
 
@@ -109,7 +110,35 @@ it("allows admin status and reset actions", async () => {
     ).status
   ).toBe(200);
   expect(accountAdmin.setActive).toHaveBeenCalledWith(
-    expect.objectContaining({ targetId: target, active: false })
+    expect.objectContaining({
+      actorSessionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      targetId: target,
+      active: false
+    })
   );
   expect(accountAdmin.requirePasswordChange).toHaveBeenCalledOnce();
+});
+
+it("checks the session only once the body has arrived", async () => {
+  fixture.setAccount({ role: "admin" });
+  const cookie = await fixture.cookie();
+  fixture.repository.useSession.mockClear();
+  const { request: held, send } = heldBody(
+    { action: "active", active: false },
+    { cookie }
+  );
+  const response = POST(held, context);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(fixture.repository.useSession).not.toHaveBeenCalled();
+  send();
+  expect((await response).status).toBe(200);
+  expect(fixture.repository.useSession).toHaveBeenCalledOnce();
+});
+
+it("reports a missing session before an invalid request", async () => {
+  const response = await POST(
+    request({ action: "active" }, { origin: "https://evil.test" }),
+    context
+  );
+  expect(response.status).toBe(403);
 });

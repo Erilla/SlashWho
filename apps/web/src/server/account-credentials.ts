@@ -9,6 +9,7 @@ import type {
   AccountCredentialProvider,
   AccountCredentialRepository
 } from "@slashwho/database";
+import type { AccountActor } from "./operator-auth";
 
 export type ProviderCredentials =
   | Readonly<{ clientId: string; clientSecret: string }>
@@ -81,7 +82,7 @@ export function createAccountCredentials(
       });
     },
     async replace(
-      accountId: string,
+      actor: AccountActor,
       provider: AccountCredentialProvider,
       values: ProviderCredentials,
       expectedVersion = 0,
@@ -94,7 +95,8 @@ export function createAccountCredentials(
       )
         throw new Error("invalid_account_credentials");
       return measured(scope).replace({
-        accountId,
+        accountId: actor.accountId,
+        sessionId: actor.sessionId,
         provider,
         encryptedPayload: encryptCredential(JSON.stringify(values), key),
         expectedVersion,
@@ -102,17 +104,18 @@ export function createAccountCredentials(
       });
     },
     async remove(
-      accountId: string,
+      actor: AccountActor,
       provider: AccountCredentialProvider,
       expectedVersion?: number,
       scope?: MeasurementScope
     ): Promise<boolean> {
-      return measured(scope).remove(
-        accountId,
+      return measured(scope).remove({
+        accountId: actor.accountId,
+        sessionId: actor.sessionId,
         provider,
-        new Date(),
+        at: new Date(),
         expectedVersion
-      );
+      });
     },
     async resolve(
       accountId: string,

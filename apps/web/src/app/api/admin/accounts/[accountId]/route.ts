@@ -12,13 +12,16 @@ export async function POST(
 ): Promise<Response> {
   return withHttpRequest("admin_account_mutation", async (scope) => {
     const { accountAuth, accountAdmin, accountOrigin } = await getContainer();
+    // Read before the session check, so a slow body cannot age its answer.
+    const body = await accountMutation(request, accountOrigin);
     const authentication = await accountAuth.authenticate(request, scope);
     const headers = new Headers({ "cache-control": "no-store" });
     if (authentication.cookie)
       headers.set("set-cookie", authentication.cookie.header);
     if (
       !authorizes(authentication.principal, "admin") ||
-      authentication.principal?.kind !== "account"
+      authentication.principal?.kind !== "account" ||
+      !authentication.sessionId
     )
       return Response.json({ error: "forbidden" }, { status: 403, headers });
     const { accountId } = await context.params;
@@ -27,7 +30,6 @@ export async function POST(
         { error: "invalid_account" },
         { status: 400, headers }
       );
-    const body = await accountMutation(request, accountOrigin);
     if (!body)
       return Response.json(
         { error: "invalid_request" },
@@ -35,6 +37,7 @@ export async function POST(
       );
     const input = {
       actorId: authentication.principal.accountId,
+      actorSessionId: authentication.sessionId,
       targetId: accountId,
       at: new Date()
     };

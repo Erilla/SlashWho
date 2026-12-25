@@ -43,6 +43,20 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     at
   });
 
+  /** A live session for an account, as signing in would leave it. */
+  async function openSession(accountId: string, at: Date): Promise<string> {
+    const id = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO account_sessions
+         (id, secret_digest, account_id, credential_version, issued_at,
+          last_used_at, idle_expires_at, absolute_expires_at)
+       SELECT $1::uuid, $1::text, id, credential_version, $3, $3, $4, NULL
+       FROM accounts WHERE id = $2`,
+      [id, accountId, at, new Date(at.getTime() + 3_600_000)]
+    );
+    return id;
+  }
+
   it("uses live account state and atomically revokes all sessions on password change", async () => {
     const at = new Date("2026-09-23T12:00:00Z");
     const account = await repositories.accountAuth.provisionAdmin(
@@ -730,6 +744,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     ]);
     const input = {
       accountId,
+      sessionId: await openSession(accountId, at),
       destinationSubjectHash: `hashed-${destination}`,
       expectedPasswordHash: "derived-password-hash",
       expectedCurrentCanonicalEmail: owner,
@@ -862,9 +877,10 @@ describe("PostgreSQL repositories: accounts and operators", () => {
       "INSERT INTO account_sessions (id, secret_digest, account_id, credential_version, issued_at, last_used_at, idle_expires_at, absolute_expires_at) VALUES (gen_random_uuid(), 'email-session', $1, 1, $2, $2, $3, $3)",
       [account.accountId, at, new Date(at.getTime() + 60_000)]
     );
-    const issue = (suffix: string) =>
+    const issue = async (suffix: string) =>
       repositories.accountTokens.issueEmailChange({
         accountId: account.accountId!,
+        sessionId: await openSession(account.accountId!, at),
         destinationSubjectHash: "email-change-subject",
         expectedPasswordHash: "derived-password-hash",
         expectedCurrentCanonicalEmail:
@@ -958,6 +974,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountTokens.issueEmailChange({
         accountId: account.accountId!,
+        sessionId: await openSession(account.accountId!, at),
         destinationSubjectHash: "email-change-subject",
         expectedPasswordHash: "derived-password-hash",
         expectedCurrentCanonicalEmail: "former@example.com",
@@ -1006,6 +1023,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     });
     await repositories.accountTokens.issueEmailChange({
       accountId: account.accountId!,
+      sessionId: await openSession(account.accountId!, at),
       destinationSubjectHash: "email-change-subject",
       expectedPasswordHash: "derived-password-hash",
       expectedCurrentCanonicalEmail: "reset-old@example.com",
@@ -1110,6 +1128,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
         const suffix = index.toString();
         await repositories.accountTokens.issueEmailChange({
           accountId: account.accountId!,
+          sessionId: await openSession(account.accountId!, at),
           destinationSubjectHash: "email-change-subject",
           expectedPasswordHash: "derived-password-hash",
           expectedCurrentCanonicalEmail: `collision-${index === 0 ? "a" : "b"}@example.com`,
@@ -1170,6 +1189,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     await expect(
       repositories.accountTokens.issueEmailChange({
         accountId: account.accountId!,
+        sessionId: await openSession(account.accountId!, at),
         destinationSubjectHash: "email-change-subject",
         expectedPasswordHash: "derived-password-hash",
         expectedCurrentCanonicalEmail: "original@example.com",
@@ -1243,15 +1263,21 @@ describe("PostgreSQL repositories: accounts and operators", () => {
       "UPDATE accounts SET password_change_required = false WHERE id = ANY($1::uuid[])",
       [[a.id, b.id]]
     );
+    const [sessionA, sessionB] = [
+      await openSession(a.id, at),
+      await openSession(b.id, at)
+    ];
     const outcomes = await Promise.all([
       repositories.accountAuth.setRole({
         actorId: a.id,
+        actorSessionId: sessionA,
         targetId: a.id,
         role: "user",
         at
       }),
       repositories.accountAuth.setRole({
         actorId: b.id,
+        actorSessionId: sessionB,
         targetId: b.id,
         role: "user",
         at
@@ -1279,15 +1305,21 @@ describe("PostgreSQL repositories: accounts and operators", () => {
       "UPDATE accounts SET password_change_required = false WHERE id = ANY($1::uuid[])",
       [[a.id, b.id]]
     );
+    const [sessionA, sessionB] = [
+      await openSession(a.id, at),
+      await openSession(b.id, at)
+    ];
     const outcomes = await Promise.all([
       repositories.accountAuth.setActive({
         actorId: a.id,
+        actorSessionId: sessionA,
         targetId: a.id,
         active: false,
         at
       }),
       repositories.accountAuth.setActive({
         actorId: b.id,
+        actorSessionId: sessionB,
         targetId: b.id,
         active: false,
         at
@@ -1321,6 +1353,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setRole({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: pending.accountId!,
         role: "admin",
         at
@@ -1329,6 +1362,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setRole({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: admin.id,
         role: "user",
         at
@@ -1374,14 +1408,17 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setActive({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: pending.accountId!,
         active: true,
         at
       })
     ).toBe("forbidden");
+    const adminSession = await openSession(admin.id, at);
     const [demotion, cleanup] = await Promise.all([
       repositories.accountAuth.setRole({
         actorId: admin.id,
+        actorSessionId: adminSession,
         targetId: admin.id,
         role: "user",
         at
@@ -1432,6 +1469,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.requirePasswordChange({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: userId,
         at
       })
@@ -1455,6 +1493,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setRole({
         actorId: userId,
+        actorSessionId: await openSession(userId, at),
         targetId: peer.id,
         role: "user",
         at
@@ -1464,6 +1503,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setRole({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: peer.id,
         role: "user",
         at
@@ -1480,6 +1520,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setRole({
         actorId: peer.id,
+        actorSessionId: await openSession(peer.id, at),
         targetId: admin.id,
         role: "user",
         at
@@ -1488,6 +1529,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setRole({
         actorId: userId,
+        actorSessionId: await openSession(userId, at),
         targetId: userId,
         role: "admin",
         at
@@ -1498,6 +1540,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setActive({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: admin.id,
         active: false,
         at
@@ -1506,6 +1549,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setActive({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: userId,
         active: false,
         at
@@ -1530,6 +1574,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setActive({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: "00000000-0000-0000-0000-000000000000",
         active: false,
         at
@@ -1550,6 +1595,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(
       await repositories.accountAuth.setActive({
         actorId: admin.id,
+        actorSessionId: await openSession(admin.id, at),
         targetId: userId,
         active: true,
         at
@@ -1719,12 +1765,16 @@ describe("PostgreSQL repositories: accounts and operators", () => {
        RETURNING id`
     );
     const [alice, bob] = accountRows.rows.map((row) => row.id);
+    const actor = {
+      accountId: alice!,
+      sessionId: await openSession(alice!, new Date())
+    };
     const credentials = createAccountCredentials(
       repositories.accountCredentials!,
       Buffer.alloc(32, 44)
     );
     expect(
-      await credentials.replace(alice!, "warcraftlogs", {
+      await credentials.replace(actor, "warcraftlogs", {
         clientId: "id-a",
         clientSecret: "secret-a"
       })
@@ -1737,7 +1787,7 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     expect(await credentials.resolve(bob!, "warcraftlogs")).toBeNull();
     expect(
       await credentials.replace(
-        alice!,
+        actor,
         "warcraftlogs",
         { clientId: "id-b", clientSecret: "secret-b" },
         0
@@ -1745,17 +1795,17 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     ).toBe("conflict");
     expect(
       await credentials.replace(
-        alice!,
+        actor,
         "warcraftlogs",
         { clientId: "id-b", clientSecret: "secret-b" },
         1
       )
     ).toBe("saved");
-    await credentials.remove(alice!, "warcraftlogs");
+    await credentials.remove(actor, "warcraftlogs");
     expect(await credentials.resolve(alice!, "warcraftlogs")).toBeNull();
     expect(
       await credentials.replace(
-        alice!,
+        actor,
         "warcraftlogs",
         { clientId: "id-c", clientSecret: "secret-c" },
         3
@@ -1763,6 +1813,416 @@ describe("PostgreSQL repositories: accounts and operators", () => {
     ).toBe("saved");
     expect(await credentials.resolve(alice!, "warcraftlogs")).toMatchObject({
       version: 4
+    });
+  });
+
+  describe("changes that re-check the session", () => {
+    const at = new Date("2026-09-23T12:00:00Z");
+
+    /** An admin with one saved key and a live session, and a second admin. */
+    async function signedIn() {
+      const owner = await repositories.accountAuth.provisionAdmin(
+        registration("owner@example.com", at)
+      );
+      const target = await repositories.accountAuth.provisionAdmin(
+        registration("target@example.com", at)
+      );
+      await pool.query("UPDATE accounts SET password_change_required = false");
+      await pool.query(
+        `INSERT INTO account_api_credentials
+           (account_id, provider, encrypted_payload, version, created_at, updated_at)
+         VALUES ($1, 'raiderio', 'first-payload', 1, $2, $2)`,
+        [owner.id, at]
+      );
+      return {
+        ownerId: owner.id,
+        targetId: target.id,
+        sessionId: await openSession(owner.id, at)
+      };
+    }
+    type SignedIn = Awaited<ReturnType<typeof signedIn>>;
+    type Change = {
+      name: string;
+      accepted: unknown;
+      refused: unknown;
+      apply: (state: SignedIn, through?: Pool) => Promise<unknown>;
+    };
+    const through = (connections: Pool) =>
+      createPostgresRepositories(connections);
+    const saveKey = (
+      state: SignedIn,
+      connections: Pool,
+      provider: "raiderio" | "warcraftlogs",
+      expectedVersion: number
+    ) =>
+      through(connections).accountCredentials!.replace({
+        accountId: state.ownerId,
+        sessionId: state.sessionId,
+        provider,
+        encryptedPayload: "second-payload",
+        expectedVersion,
+        at
+      });
+    const adminInput = (state: SignedIn) => ({
+      actorId: state.ownerId,
+      actorSessionId: state.sessionId,
+      targetId: state.targetId,
+      at
+    });
+    const emailChange = (
+      state: Pick<SignedIn, "ownerId" | "sessionId">,
+      name: string,
+      connections: Pool = pool
+    ) =>
+      through(connections).accountTokens.issueEmailChange({
+        accountId: state.ownerId,
+        sessionId: state.sessionId,
+        destinationSubjectHash: `subject-${name}`,
+        expectedPasswordHash: "derived-password-hash",
+        expectedCurrentCanonicalEmail: "owner@example.com",
+        expectedCredentialVersion: 1,
+        canonicalEmail: `${name}@example.com`,
+        email: `${name}@example.com`,
+        current: { digest: `${name}-current`, encryptedMessage: "current" },
+        next: { digest: `${name}-next`, encryptedMessage: "next" },
+        expiresAt: new Date(at.getTime() + 86_400_000),
+        at
+      });
+
+    const changes: Change[] = [
+      {
+        name: "saving a new key",
+        accepted: "saved",
+        refused: "conflict",
+        apply: (state, connections = pool) =>
+          saveKey(state, connections, "warcraftlogs", 0)
+      },
+      {
+        name: "replacing a key",
+        accepted: "saved",
+        refused: "conflict",
+        apply: (state, connections = pool) =>
+          saveKey(state, connections, "raiderio", 1)
+      },
+      {
+        name: "removing a key",
+        accepted: true,
+        refused: false,
+        apply: (state, connections = pool) =>
+          through(connections).accountCredentials!.remove({
+            accountId: state.ownerId,
+            sessionId: state.sessionId,
+            provider: "raiderio",
+            at,
+            expectedVersion: 1
+          })
+      },
+      {
+        name: "changing a role",
+        accepted: "updated",
+        refused: "forbidden",
+        apply: (state, connections = pool) =>
+          through(connections).accountAuth.setRole({
+            ...adminInput(state),
+            role: "user"
+          })
+      },
+      {
+        name: "deactivating an account",
+        accepted: "updated",
+        refused: "forbidden",
+        apply: (state, connections = pool) =>
+          through(connections).accountAuth.setActive({
+            ...adminInput(state),
+            active: false
+          })
+      },
+      {
+        name: "requiring a password change",
+        accepted: true,
+        refused: false,
+        apply: (state, connections = pool) =>
+          through(connections).accountAuth.requirePasswordChange(
+            adminInput(state)
+          )
+      },
+      {
+        name: "requesting an email change",
+        accepted: true,
+        refused: false,
+        apply: (state, connections = pool) =>
+          emailChange(state, "requested", connections)
+      }
+    ];
+
+    /** Each prepares what it needs, then returns the step that ends sessions. */
+    const endings: {
+      name: string;
+      prepare: (
+        state: SignedIn
+      ) => Promise<(connections?: Pool) => Promise<unknown>>;
+    }[] = [
+      {
+        name: "sign-out",
+        prepare:
+          async (state) =>
+          (connections = pool) =>
+            through(connections).accountAuth.revokeSession(state.sessionId, at)
+      },
+      {
+        name: "password reset",
+        prepare: async (state) => {
+          await repositories.accountMail.issue({
+            accountId: state.ownerId,
+            purpose: "reset",
+            expectedCanonicalEmail: "owner@example.com",
+            destination: "owner@example.com",
+            encryptedMessage: "reset",
+            tokenDigest: "reset-token",
+            expiresAt: new Date(at.getTime() + 1_800_000),
+            at
+          });
+          return async (connections = pool) =>
+            expect(
+              await through(connections).accountTokens.completeReset({
+                digest: "reset-token",
+                passwordHash: "new-hash",
+                passwordSalt: "new-salt",
+                scryptVersion: 1,
+                scryptCost: 16_384,
+                at
+              })
+            ).toBe(true);
+        }
+      },
+      {
+        name: "email change",
+        prepare: async (state) => {
+          expect(await emailChange(state, "moved")).toBe(true);
+          expect(
+            await repositories.accountTokens.confirmEmailChange({
+              digest: "moved-current",
+              purpose: "email_change_current",
+              at
+            })
+          ).toBe("pending");
+          return async (connections = pool) =>
+            expect(
+              await through(connections).accountTokens.confirmEmailChange({
+                digest: "moved-next",
+                purpose: "email_change_new",
+                at
+              })
+            ).toBe("changed");
+        }
+      }
+    ];
+    const pairs = changes.flatMap((change) =>
+      endings.map((ending) => ({
+        name: `${change.name}, ${ending.name}`,
+        change,
+        ending
+      }))
+    );
+
+    /** Everything a change could write, and nothing that ending a session does. */
+    const written = async (state: SignedIn) =>
+      (
+        await pool.query(
+          `SELECT
+             (SELECT json_agg(c ORDER BY c.provider) FROM account_api_credentials c) AS keys,
+             (SELECT row_to_json(a) FROM accounts a WHERE a.id = $1) AS target,
+             (SELECT count(*)::int FROM account_auth_events) AS events,
+             (SELECT count(*)::int FROM account_mail_tokens) AS tokens,
+             (SELECT count(*)::int FROM account_mail_outbox) AS outbox,
+             (SELECT count(*)::int FROM account_request_attempts) AS attempts`,
+          [state.targetId]
+        )
+      ).rows[0];
+    const sessionEnded = async (sessionId: string) =>
+      (
+        await pool.query<{ ended: boolean }>(
+          "SELECT revoked_at IS NOT NULL AS ended FROM account_sessions WHERE id = $1",
+          [sessionId]
+        )
+      ).rows[0]!.ended;
+    const waitingForALock = async () =>
+      (
+        await pool.query(
+          `SELECT 1 FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`
+        )
+      ).rowCount! > 0;
+
+    /**
+     * Connections that stop before finishing their transaction, with its
+     * locks held, until `finish` says how it ends. Single statements run in a
+     * transaction of their own so that they can be held too.
+     */
+    function held() {
+      let ready!: () => void;
+      let finish!: (how: "COMMIT" | "ROLLBACK") => void;
+      const isReady = new Promise<void>((resolve) => (ready = resolve));
+      const ends = new Promise<"COMMIT" | "ROLLBACK">(
+        (resolve) => (finish = resolve)
+      );
+      const connect = async () => {
+        const client = await pool.connect();
+        return {
+          release: () => client.release(),
+          query: async (text: string, values?: unknown[]) => {
+            if (text !== "COMMIT") return client.query(text, values);
+            ready();
+            return client.query(await ends);
+          }
+        };
+      };
+      const query = async (text: string, values: unknown[]) => {
+        const client = await connect();
+        try {
+          await client.query("BEGIN");
+          const result = await client.query(text, values);
+          await client.query("COMMIT");
+          return result;
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
+      };
+      return {
+        connections: { connect, query } as unknown as Pool,
+        isReady,
+        finish
+      };
+    }
+
+    /** Runs `second` while `first` is unfinished, and ends `first` once it waits. */
+    async function overlap<T>(
+      first: (connections: Pool) => Promise<unknown>,
+      how: "COMMIT" | "ROLLBACK",
+      second: () => Promise<T>
+    ) {
+      const { connections, isReady, finish } = held();
+      const earlier = first(connections);
+      let later: Promise<T> | undefined;
+      try {
+        await Promise.race([
+          isReady,
+          earlier.then(() => {
+            throw new Error("finished_without_being_held");
+          })
+        ]);
+        later = second();
+        await eventually(waitingForALock);
+      } finally {
+        finish(how);
+        await Promise.allSettled([earlier, later]);
+      }
+      return { earlier: await earlier, later: await later };
+    }
+
+    it.each(changes)("accepts $name with a live session", async (change) => {
+      const state = await signedIn();
+      const before = await written(state);
+      expect(await change.apply(state)).toEqual(change.accepted);
+      expect(await written(state)).not.toEqual(before);
+      expect(await sessionEnded(state.sessionId)).toBe(false);
+    });
+
+    it.each(pairs)(
+      "writes nothing once the session has ended: $name",
+      async ({ change, ending }) => {
+        const state = await signedIn();
+        const end = await ending.prepare(state);
+        const before = await written(state);
+        await end();
+        expect(await change.apply(state)).toEqual(change.refused);
+        expect(await written(state)).toEqual(before);
+      }
+    );
+
+    it.each(pairs)(
+      "waits for the session to finish ending, then writes nothing: $name",
+      async ({ change, ending }) => {
+        const state = await signedIn();
+        const end = await ending.prepare(state);
+        const before = await written(state);
+        const { later } = await overlap(end, "COMMIT", () =>
+          change.apply(state)
+        );
+        expect(later).toEqual(change.refused);
+        expect(await written(state)).toEqual(before);
+        expect(await sessionEnded(state.sessionId)).toBe(true);
+      }
+    );
+
+    it.each(pairs)(
+      "goes ahead when ending the session is rolled back: $name",
+      async ({ change, ending }) => {
+        const state = await signedIn();
+        const end = await ending.prepare(state);
+        const before = await written(state);
+        const { later } = await overlap(end, "ROLLBACK", () =>
+          change.apply(state)
+        );
+        expect(later).toEqual(change.accepted);
+        expect(await written(state)).not.toEqual(before);
+        expect(await sessionEnded(state.sessionId)).toBe(false);
+      }
+    );
+
+    it.each(
+      // An email change request replaces the proofs the email change ending
+      // needs, so that pair cannot both succeed.
+      pairs.filter(
+        ({ name }) => name !== "requesting an email change, email change"
+      )
+    )(
+      "finishes a change that started first, then ends the session: $name",
+      async ({ change, ending }) => {
+        const state = await signedIn();
+        const end = await ending.prepare(state);
+        const before = await written(state);
+        const { earlier } = await overlap(
+          (connections) => change.apply(state, connections),
+          "COMMIT",
+          end
+        );
+        expect(earlier).toEqual(change.accepted);
+        expect(await written(state)).not.toEqual(before);
+        expect(await sessionEnded(state.sessionId)).toBe(true);
+      }
+    );
+
+    it.each(changes)(
+      "refuses $name with a session that is not the account's or has expired",
+      async (change) => {
+        const state = await signedIn();
+        const before = await written(state);
+        for (const sessionId of [
+          await openSession(state.targetId, at),
+          await openSession(state.ownerId, new Date(at.getTime() - 3_600_000)),
+          crypto.randomUUID()
+        ])
+          expect(await change.apply({ ...state, sessionId })).toEqual(
+            change.refused
+          );
+        expect(await written(state)).toEqual(before);
+      }
+    );
+
+    it("lets an admin change their own account, which ends their session", async () => {
+      const state = await signedIn();
+      expect(
+        await repositories.accountAuth.setRole({
+          ...adminInput(state),
+          targetId: state.ownerId,
+          role: "user"
+        })
+      ).toBe("updated");
+      expect(await sessionEnded(state.sessionId)).toBe(true);
     });
   });
 
