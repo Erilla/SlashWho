@@ -100,6 +100,42 @@ export type FingerprintReleaseReason = z.infer<
   typeof fingerprintReleaseReasonSchema
 >;
 
+/**
+ * Where a discovery run's sweep chain stands (#884). Cycle 1 completes the
+ * run, so the run's status alone cannot say whether the chain finished.
+ *
+ * - `none`: the run made no sweep of its own.
+ * - `not_started`: the run is active and has not asked for a sweep yet.
+ * - `sweeping`: a cycle holds a live reservation.
+ * - `waiting_budget`: the next cycle does not fit the hourly budget.
+ * - `waiting_turn`: the next cycle is queued and the budget has room.
+ * - `retrying`: a failed cycle is backing off until `retryAt`.
+ * - `interrupted`: unfinished, with nothing queued or running to resume it.
+ * - `sealed`: the last cycle published and the cursor cleared, at `sealedAt`.
+ * - `sealed_time_unknown`: sealed before the time was recorded.
+ * - `abandoned`: gave up after too many cycles without progress.
+ * - `replaced`: a newer run's sweep took the cursor over.
+ * - `ended_early`: capped before any candidate, so it left no cursor.
+ * - `failed`: the run failed before it published.
+ */
+export const discoverySweepStateSchema = z.enum([
+  "none",
+  "not_started",
+  "sweeping",
+  "waiting_budget",
+  "waiting_turn",
+  "retrying",
+  "interrupted",
+  "sealed",
+  "sealed_time_unknown",
+  "abandoned",
+  "replaced",
+  "ended_early",
+  "failed"
+]);
+
+export type DiscoverySweepState = z.infer<typeof discoverySweepStateSchema>;
+
 export const collectionMonitorDiscoveryRunSchema = z
   .object({
     character: characterKeySchema,
@@ -107,6 +143,10 @@ export const collectionMonitorDiscoveryRunSchema = z
     attempt: z.number().int().nonnegative(),
     requestedAt: timestampSchema,
     startedAt: timestampSchema.nullable(),
+    /**
+     * When the run failed, or when its first cycle published. A chain can
+     * sweep for minutes after that; `sweep.sealedAt` is when it finished.
+     */
     completedAt: timestampSchema.nullable(),
     errorCode: z.string().min(1).nullable(),
     /**
@@ -114,7 +154,23 @@ export const collectionMonitorDiscoveryRunSchema = z
      * finishing (#882): a closed code, or null when it finished, is still
      * held, or none was reserved.
      */
-    fingerprintReleaseReason: fingerprintReleaseReasonSchema.nullable()
+    fingerprintReleaseReason: fingerprintReleaseReasonSchema.nullable(),
+    sweep: z
+      .object({
+        state: discoverySweepStateSchema,
+        /** When the chain entered an unfinished state; null in every other. */
+        since: timestampSchema.nullable(),
+        retryAt: timestampSchema.nullable(),
+        /** Null unless `state` is `sealed`: an unknown time is never guessed. */
+        sealedAt: timestampSchema.nullable(),
+        publishedCycles: z.number().int().nonnegative(),
+        /**
+         * Requests charged to the hourly budget, failed cycles included; null
+         * when the run never held a reservation.
+         */
+        chargedRequests: z.number().int().nonnegative().nullable()
+      })
+      .strict()
   })
   .strict();
 

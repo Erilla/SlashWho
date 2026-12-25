@@ -100,6 +100,39 @@ function code(value: string | null): React.ReactNode {
   return value === null ? "—" : <code>{value}</code>;
 }
 
+type DiscoverySweep =
+  CollectionMonitorResponse["discoveryRuns"][number]["sweep"];
+
+const sweepLabels: Record<DiscoverySweep["state"], string> = {
+  none: "No sweep",
+  not_started: "Not started",
+  sweeping: "Sweeping",
+  waiting_budget: "Waiting for the hourly budget",
+  waiting_turn: "Waiting for its next cycle",
+  retrying: "Retrying",
+  interrupted: "Interrupted, waiting to resume",
+  sealed: "Sealed",
+  sealed_time_unknown: "Sealed",
+  abandoned: "Abandoned",
+  replaced: "Replaced by a newer run",
+  ended_early: "Ended early",
+  failed: "Failed"
+};
+
+/** Where the run's sweep chain stands, and since or until when (#884). */
+function SweepCell({ sweep }: Readonly<{ sweep: DiscoverySweep }>) {
+  return (
+    <td>
+      {sweepLabels[sweep.state]}
+      {sweep.state === "sweeping"
+        ? `, cycle ${sweep.publishedCycles + 1}`
+        : null}
+      {sweep.since === null ? null : <> since {dateTime(sweep.since)}</>}
+      {sweep.retryAt === null ? null : <> at {dateTime(sweep.retryAt)}</>}
+    </td>
+  );
+}
+
 async function readMonitor(
   signal: AbortSignal,
   completedLimit: number
@@ -436,7 +469,11 @@ export function CollectionMonitorView({
                 <th scope="col">Status</th>
                 <th scope="col">Requested</th>
                 <th scope="col">Started</th>
-                <th scope="col">Finished</th>
+                <th scope="col">First result</th>
+                <th scope="col">Sweep</th>
+                <th scope="col">Sealed</th>
+                <th scope="col">Cycles</th>
+                <th scope="col">Requests charged</th>
                 <th scope="col">Attempt</th>
                 <th scope="col">Error</th>
                 <th scope="col">Sweep released</th>
@@ -445,7 +482,7 @@ export function CollectionMonitorView({
             <tbody>
               {monitor.discoveryRuns.length === 0 ? (
                 <tr>
-                  <td colSpan={8}>No discovery runs have been requested.</td>
+                  <td colSpan={12}>No discovery runs have been requested.</td>
                 </tr>
               ) : (
                 monitor.discoveryRuns.map((run) => (
@@ -459,6 +496,18 @@ export function CollectionMonitorView({
                     <td>{dateTime(run.requestedAt)}</td>
                     <td>{dateTime(run.startedAt)}</td>
                     <td>{dateTime(run.completedAt)}</td>
+                    <SweepCell sweep={run.sweep} />
+                    <td>
+                      {run.sweep.state === "sealed_time_unknown"
+                        ? "Time not recorded"
+                        : dateTime(run.sweep.sealedAt)}
+                    </td>
+                    <td>
+                      {run.sweep.chargedRequests === null
+                        ? "—"
+                        : run.sweep.publishedCycles}
+                    </td>
+                    <td>{run.sweep.chargedRequests ?? "—"}</td>
                     <td>{run.attempt}</td>
                     <td>{code(run.errorCode)}</td>
                     <td>{code(run.fingerprintReleaseReason)}</td>

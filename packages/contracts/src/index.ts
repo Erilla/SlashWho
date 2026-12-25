@@ -101,11 +101,13 @@ export {
   collectionMonitorInFlightRunSchema,
   collectionMonitorResponseSchema,
   evidenceRunOriginSchema,
+  discoverySweepStateSchema,
   fingerprintReleaseReasonSchema,
   fingerprintReleaseReasons
 } from "./collection-monitor";
 export type {
   CollectionMonitorResponse,
+  DiscoverySweepState,
   FingerprintReleaseReason,
   EvidenceRunOrigin,
   EvidenceRunRequestOrigin

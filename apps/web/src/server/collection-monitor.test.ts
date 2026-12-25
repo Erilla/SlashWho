@@ -29,9 +29,34 @@ function discoveryRun(
     completedAt: null,
     snapshotId: null,
     fingerprintReleaseReason: null,
+    sweep: sweep("none"),
     ...overrides
   };
 }
+
+function sweep(
+  state: RecentDiscoveryRun["sweep"]["state"],
+  overrides: Partial<RecentDiscoveryRun["sweep"]> = {}
+): RecentDiscoveryRun["sweep"] {
+  return {
+    state,
+    since: null,
+    retryAt: null,
+    sealedAt: null,
+    publishedCycles: 0,
+    chargedRequests: null,
+    ...overrides
+  };
+}
+
+const noSweep = {
+  state: "none",
+  since: null,
+  retryAt: null,
+  sealedAt: null,
+  publishedCycles: 0,
+  chargedRequests: null
+};
 
 describe("operator collection monitor", () => {
   it("groups the safe projection and computes elapsed time from started_at", async () => {
@@ -314,7 +339,12 @@ describe("operator collection monitor", () => {
               snapshotId: "snapshot-1",
               createdAt: new Date("2026-09-20T10:00:00Z"),
               startedAt: new Date("2026-09-20T10:00:05Z"),
-              completedAt: new Date("2026-09-20T10:00:30Z")
+              completedAt: new Date("2026-09-20T10:00:30Z"),
+              sweep: sweep("sealed", {
+                sealedAt: new Date("2026-09-20T10:04:00Z"),
+                publishedCycles: 5,
+                chargedRequests: 1_310
+              })
             })
           ];
         }
@@ -335,7 +365,8 @@ describe("operator collection monitor", () => {
         startedAt: "2026-09-20T11:59:00.000Z",
         completedAt: null,
         errorCode: null,
-        fingerprintReleaseReason: null
+        fingerprintReleaseReason: null,
+        sweep: noSweep
       },
       {
         character: { region: "eu", realm: "silvermoon", name: "older" },
@@ -345,7 +376,8 @@ describe("operator collection monitor", () => {
         startedAt: "2026-09-20T11:01:00.000Z",
         completedAt: "2026-09-20T11:05:00.000Z",
         errorCode: "upstream_unavailable",
-        fingerprintReleaseReason: "sweep_failed"
+        fingerprintReleaseReason: "sweep_failed",
+        sweep: noSweep
       },
       {
         character: { region: "eu", realm: "silvermoon", name: "oldest" },
@@ -355,7 +387,15 @@ describe("operator collection monitor", () => {
         startedAt: "2026-09-20T10:00:05.000Z",
         completedAt: "2026-09-20T10:00:30.000Z",
         errorCode: null,
-        fingerprintReleaseReason: null
+        fingerprintReleaseReason: null,
+        sweep: {
+          state: "sealed",
+          since: null,
+          retryAt: null,
+          sealedAt: "2026-09-20T10:04:00.000Z",
+          publishedCycles: 5,
+          chargedRequests: 1310
+        }
       }
     ]);
   });
@@ -380,6 +420,85 @@ describe("operator collection monitor", () => {
 
     await expect(service.list()).resolves.toMatchObject({
       hasActiveRuns: false
+    });
+  });
+
+  describe("whether a sweep chain keeps the page polling (#884)", () => {
+    const at = new Date("2026-09-20T12:00:00Z");
+    const minutesAgo = (minutes: number) =>
+      new Date(at.getTime() - minutes * 60_000);
+
+    async function polls(
+      status: RecentDiscoveryRun["status"],
+      chain: RecentDiscoveryRun["sweep"]
+    ) {
+      const service = createCollectionMonitorService({
+        evidence: {
+          async listForMonitor() {
+            return [];
+          }
+        },
+        runs: {
+          async listRecent() {
+            return [discoveryRun({ id: "chain", status, sweep: chain })];
+          }
+        },
+        clock: () => at
+      });
+      return (await service.list()).hasActiveRuns;
+    }
+
+    // Break caught: cycle 1 completes the run, so the page stopped polling
+    // while the chain swept on.
+    it.each([
+      "sweeping",
+      "waiting_budget",
+      "waiting_turn",
+      "interrupted"
+    ] as const)(
+      "polls for a complete run whose chain is %s, until it stands still for an hour",
+      async (state) => {
+        await expect(
+          polls("complete", sweep(state, { since: minutesAgo(59) }))
+        ).resolves.toBe(true);
+        await expect(
+          polls("complete", sweep(state, { since: minutesAgo(60) }))
+        ).resolves.toBe(false);
+      }
+    );
+
+    it("stops for an interrupted chain that never resumes, even if its run still reads as running", async () => {
+      // Break caught: work a deploy cancelled and nothing reopened would keep
+      // every open monitor polling for ever.
+      await expect(
+        polls("running", sweep("interrupted", { since: minutesAgo(5) }))
+      ).resolves.toBe(true);
+      await expect(
+        polls("running", sweep("interrupted", { since: minutesAgo(24 * 60) }))
+      ).resolves.toBe(false);
+    });
+
+    it("polls through a back-off", async () => {
+      await expect(
+        polls("complete", sweep("retrying", { retryAt: minutesAgo(-30) }))
+      ).resolves.toBe(true);
+    });
+
+    it("keeps polling for a first cycle queued longer than an hour", async () => {
+      await expect(
+        polls("queued", sweep("waiting_budget", { since: minutesAgo(90) }))
+      ).resolves.toBe(true);
+    });
+
+    it.each([
+      "none",
+      "sealed",
+      "sealed_time_unknown",
+      "abandoned",
+      "replaced",
+      "ended_early"
+    ] as const)("does not poll for a chain that is %s", async (state) => {
+      await expect(polls("complete", sweep(state))).resolves.toBe(false);
     });
   });
 
