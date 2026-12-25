@@ -79,10 +79,12 @@ describe("clientBundleProblems", () => {
     const grown = randomBytes(dossierScriptLimit * 1.1).toString("hex");
     const problems = clientBundleProblems(bundle({ dossier: grown }));
     expect(problems).toHaveLength(dossierPages.length);
-    for (const [index, page] of dossierPages.entries())
-      expect(problems[index]).toMatch(
-        new RegExp(`^${page.replace(/[[\]]/g, "\\$&")} loads \\d+ B .* limit`)
+    for (const [index, page] of dossierPages.entries()) {
+      expect(problems[index]).toContain(`${page} loads `);
+      expect(problems[index]).toContain(
+        `over its limit of ${dossierScriptLimit} B`
       );
+    }
     // Another page may load it: only a dossier is held to the limit.
     expect(clientBundleProblems(bundle({ unlisted: grown }))).toEqual([]);
   });
