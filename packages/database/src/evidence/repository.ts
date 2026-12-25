@@ -30,7 +30,12 @@ import {
   createSchedulingReads,
   createSharedSettlementReads
 } from "./settlement";
-import { one, type Queryable, withTransaction } from "../sql";
+import {
+  commitWithoutWaiting,
+  one,
+  type Queryable,
+  withTransaction
+} from "../sql";
 import {
   CURRENT_COLLECTION_VERSIONS,
   CURRENT_EVIDENCE_VERSION,
@@ -842,6 +847,8 @@ export function createEvidenceRepositories(
         // One statement, so one commit however many phases moved (#1026).
         // `allowed` locks the rows it judges, and so judges their latest
         // committed state; the update then takes all of them or none.
+        // Lost in a database crash, progress shows an earlier step until the
+        // retry, which reads the stored steps afresh, moves it on (#1029).
         const result = await pool.query(
           `WITH allowed AS MATERIALIZED (
              SELECT stored.phase_id, item.state, item.started_at,
@@ -874,7 +881,8 @@ export function createEvidenceRepositories(
                   limitation_code = allowed.limitation_code
              FROM allowed
             WHERE phase.run_id = $1 AND phase.phase_id = allowed.phase_id
-              AND (SELECT count(*) FROM allowed) = cardinality($2::text[])`,
+              AND (SELECT count(*) FROM allowed) = cardinality($2::text[])
+           RETURNING ${commitWithoutWaiting}`,
           [
             runId,
             phases.map((phase) => phase.id),
@@ -1729,6 +1737,8 @@ export function createEvidenceRepositories(
           throw new RangeError("character_terminal_tier_time_invalid");
         }
         if (tiers.length === 0) return;
+        // Lost in a database crash, the next run collects the tier again
+        // (#1029).
         await pool.query(
           `INSERT INTO character_terminal_tiers
              (region, realm_slug, normalized_name, raid_id, domain,
@@ -1744,7 +1754,8 @@ export function createEvidenceRepositories(
              FROM unnest($4::text[], $5::text[]) AS entry(raid_id, domain)
            ON CONFLICT (region, realm_slug, normalized_name, raid_id, domain)
            DO UPDATE SET collection_version = EXCLUDED.collection_version,
-                         marked_at = EXCLUDED.marked_at`,
+                         marked_at = EXCLUDED.marked_at
+           RETURNING ${commitWithoutWaiting}`,
           [
             key.region,
             key.realm,
@@ -1807,7 +1818,8 @@ export function createEvidenceRepositories(
         }
         if (ordinals.length === 0) return;
         // GREATEST: a worker from an older release, mid-deploy, must not lower
-        // a mark a newer one wrote.
+        // a mark a newer one wrote. Lost in a database crash, the tier is only
+        // asked again (#1029).
         await pool.query(
           `INSERT INTO character_raiderio_tier_reads
              (region, realm_slug, normalized_name, tier_ordinal,
@@ -1825,7 +1837,8 @@ export function createEvidenceRepositories(
                  character_raiderio_tier_reads.collection_version
                THEN EXCLUDED.read_at
                ELSE character_raiderio_tier_reads.read_at
-             END`,
+             END
+           RETURNING ${commitWithoutWaiting}`,
           [
             key.region,
             key.realm,
@@ -1874,6 +1887,7 @@ export function createEvidenceRepositories(
           throw new RangeError("character_attendance_search_time_invalid");
         }
         if (searches.length === 0) return;
+        // Lost in a database crash, the search is only made again (#1029).
         await pool.query(
           `INSERT INTO character_attendance_searches
              (region, realm_slug, normalized_name, guild_region, guild_realm,
@@ -1886,7 +1900,8 @@ export function createEvidenceRepositories(
            ON CONFLICT (region, realm_slug, normalized_name, guild_region,
                         guild_realm, guild_name, verified_at)
            DO UPDATE SET collection_version = EXCLUDED.collection_version,
-                         searched_at = EXCLUDED.searched_at`,
+                         searched_at = EXCLUDED.searched_at
+           RETURNING ${commitWithoutWaiting}`,
           [
             key.region,
             key.realm,
@@ -2213,6 +2228,8 @@ export function createEvidenceRepositories(
         // Upserted rather than inserted: an attempt re-entered after a crash
         // writes the cost of the work it actually did, and a primary-key
         // violation here would surface as a lost run rather than a lost row.
+        // Its commit waits: the applicant points reserve, a tier's next search
+        // and the Raider.IO recovery cadence are all read from this row (#1029).
         await pool.query(
           `INSERT INTO character_evidence_run_costs (
              run_id, attempt, outcome, credentials,
@@ -2395,7 +2412,8 @@ export function createEvidenceRepositories(
         // The request counts default to zero, so they are written as null:
         // unknown until the attempt records them. `recorded_at` is left at the
         // opening when the row is cancelled, which keeps it ahead of the
-        // attempts that followed.
+        // attempts that followed. Lost in a database crash, an attempt that
+        // never finished leaves no row; recordRunCost inserts its own (#1029).
         await pool.query(
           `INSERT INTO character_evidence_run_costs (
              run_id, attempt, outcome, credentials,
@@ -2413,7 +2431,8 @@ export function createEvidenceRepositories(
            VALUES ($1, $2, 'running', $3, $4, $5, $6, $7, $8, $9, $10, $11,
                    $12, $13, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                    NULL, NULL)
-           ON CONFLICT (run_id, attempt) DO NOTHING`,
+           ON CONFLICT (run_id, attempt) DO NOTHING
+           RETURNING ${commitWithoutWaiting}`,
           [
             opening.runId,
             opening.attempt,

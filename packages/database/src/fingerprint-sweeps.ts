@@ -6,7 +6,12 @@ import type {
   FingerprintContinuationAdmission,
   Repositories
 } from "./repositories";
-import { type Queryable, one, withTransaction } from "./sql";
+import {
+  commitWithoutWaiting,
+  one,
+  type Queryable,
+  withTransaction
+} from "./sql";
 
 /** The limitation a cycle that stopped at its request cap publishes with. */
 export const CAPPED_SWEEP_LIMITATION = "fingerprint_sweep_capped";
@@ -565,9 +570,13 @@ export function createFingerprintSweepRepositories(
           if (result.rowCount !== 1) {
             throw new Error("fingerprint_reservation_not_active");
           }
+          // Lost in a database crash, the last blocks charged go uncounted and
+          // the hour can overspend by that much: about 64 requests expected,
+          // 600 at worst, of 28,800. The wait held the sweep lock (#1029).
           await client.query(
             `INSERT INTO fingerprint_sweep_request_events (reservation_id, requested_at)
-             SELECT $1, $3::timestamptz FROM generate_series(1, $2)`,
+             SELECT $1, $3::timestamptz FROM generate_series(1, $2)
+             RETURNING ${commitWithoutWaiting}`,
             [reservationId, count, at]
           );
         });
@@ -769,12 +778,15 @@ export function createFingerprintSweepRepositories(
         if (Number.isNaN(at.valueOf())) {
           throw new RangeError("fingerprint_admission_time_invalid");
         }
+        // Lost in a database crash, the backlog sends the job again, as it does
+        // when a worker dies between sending and marking (#1029).
         await pool.query(
           `UPDATE fingerprint_sweep_admissions
            SET dispatched_at = $2
            WHERE discovery_run_id = $1
              AND status = 'admitted'
-             AND dispatched_at IS NULL`,
+             AND dispatched_at IS NULL
+           RETURNING ${commitWithoutWaiting}`,
           [runId, at]
         );
       },
