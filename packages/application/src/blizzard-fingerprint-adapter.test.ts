@@ -293,4 +293,166 @@ describe("createBlizzardFingerprintAdapter", () => {
       ).toEqual(names.slice(unread));
     });
   });
+
+  describe("reading a sweep's setup at once (#839)", () => {
+    const root = key("root");
+    const guilds = ["Old", "Older", "Oldest"].map((name) => ({
+      name,
+      region: "eu" as const,
+      realm: "silvermoon"
+    }));
+    const names = ["membera", "memberb", "memberc"];
+    const fingerprint = new Map(
+      Array.from({ length: 200 }, (_unused, index) => [index + 1, index])
+    );
+    type Observer = () => Promise<void> | void;
+
+    /**
+     * Makes the requests the real client does: the root's roster takes a
+     * profile, the class names and a roster, and is the slowest to draw them.
+     */
+    function run(options: {
+      cap: number;
+      concurrency: number;
+      missing?: string;
+      flaky?: string;
+      charge?: (count: number) => Promise<void>;
+    }) {
+      const sent: string[] = [];
+      const charges: number[] = [];
+      async function send(name: string, turns: number, observer?: Observer) {
+        for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+        await observer?.();
+        sent.push(name);
+        if (name === options.missing) throw { kind: "not_found" };
+        const first = sent.filter((other) => other === name).length === 1;
+        if (name === options.flaky && first) {
+          throw { kind: "transient", status: 503 };
+        }
+      }
+      const members = names.map((name) => ({
+        key: key(name),
+        displayName: name,
+        className: "Mage",
+        level: 80,
+        guild: null
+      }));
+      const gateway = {
+        async getGuildRoster(
+          _root: CharacterKey,
+          _signal?: AbortSignal,
+          observer?: Observer
+        ) {
+          await send("profile", 1, observer);
+          await send("classes", 40, observer);
+          await send("roster", 40, observer);
+          return members;
+        },
+        async getGuildRosterByIdentity(
+          guild: { name: string },
+          _signal?: AbortSignal,
+          observer?: Observer
+        ) {
+          await send(guild.name, 1, observer);
+          return [];
+        },
+        async getAchievementFingerprint(
+          target: CharacterKey,
+          _signal?: AbortSignal,
+          observer?: Observer
+        ) {
+          await send(target.name, 1, observer);
+          return fingerprint;
+        }
+      } as unknown as BlizzardGateway;
+      const adapter = createBlizzardFingerprintAdapter(gateway, {
+        requestCap: options.cap,
+        now: () => new Date(0),
+        chargeRequests: async (count) => {
+          await options.charge?.(count);
+          charges.push(count);
+        }
+      });
+      const outcome = discoverFingerprintMatches(root, adapter, {
+        requestCap: Number.MAX_SAFE_INTEGER,
+        minimumCommon: 200,
+        minimumIdenticalPercent: 20,
+        findSuppressed: async () => [],
+        historicalGuilds: guilds,
+        readConcurrency: options.concurrency,
+        retryDelayMs: () => 0
+      });
+      return { outcome, sent, charges };
+    }
+    const total = (counts: readonly number[]) =>
+      counts.reduce((sum, count) => sum + count, 0);
+
+    it("charges the reads made together in one write", async () => {
+      const { outcome, sent, charges } = run({ cap: 300, concurrency: 10 });
+      await expect(outcome).resolves.toMatchObject({ kind: "matched" });
+      // Five calls at once, the root roster's two further requests, then the
+      // three candidates.
+      expect(charges).toEqual([5, 1, 1, 3]);
+      expect(sent).toHaveLength(total(charges));
+    });
+
+    // Setup is seven requests here, and ten with every candidate.
+    const caps = Array.from({ length: 30 }, (_unused, index) => index + 1);
+    it.each([
+      ["when every read answers", {}],
+      ["with an unread root", { missing: "root" }],
+      ["with a guild gone", { missing: "Old" }],
+      ["when the root's roster needs its retry", { flaky: "roster" }],
+      ["when the root's achievements need theirs", { flaky: "root" }],
+      ["when the last guild needs its retry", { flaky: "Oldest" }]
+    ])(
+      "ends as a serial sweep does at every cap, %s",
+      async (_label, ending) => {
+        // Break caught: a guild read taking the request the root's roster still
+        // needed, or one a retry needed, and so changing how the sweep ends.
+        for (const cap of caps) {
+          const together = run({ cap, concurrency: 10, ...ending });
+          const serial = run({ cap, concurrency: 1, ...ending });
+          const outcome = { ...(await together.outcome), requestsUsed: 0 };
+          const expected = { ...(await serial.outcome), requestsUsed: 0 };
+          expect(outcome, `cap ${cap}`).toEqual(expected);
+          expect(total(together.charges)).toBeLessThanOrEqual(cap);
+          expect(together.sent).toHaveLength(total(together.charges));
+        }
+      }
+    );
+
+    it("counts every request charged by a setup that ends early", async () => {
+      const { outcome, sent, charges } = run({
+        cap: 300,
+        concurrency: 10,
+        missing: "root"
+      });
+      const ended = await outcome;
+      expect(ended).toMatchObject({ kind: "matched", unreadRoot: true });
+      // The sweep counts calls, so the root's roster is one of its five while
+      // costing three requests.
+      expect(ended).toMatchObject({ requestsUsed: 5 });
+      expect(total(charges)).toBe(5 + 2);
+      expect(sent).toHaveLength(5 + 2);
+    });
+
+    it("sends nothing before its charge, nor when the charge fails", async () => {
+      const failure = new Error("connection terminated");
+      const { outcome, sent } = run({
+        cap: 300,
+        concurrency: 10,
+        charge: async () => {
+          expect(sent).toEqual([]);
+          throw failure;
+        }
+      });
+      await expect(outcome).resolves.toMatchObject({
+        kind: "failure",
+        failure: "non_upstream",
+        cause: failure
+      });
+      expect(sent).toEqual([]);
+    });
+  });
 });

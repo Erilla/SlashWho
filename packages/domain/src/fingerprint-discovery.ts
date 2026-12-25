@@ -63,6 +63,13 @@ export interface FingerprintGateway {
     signal?: AbortSignal,
     readsAhead?: number
   ): Promise<ReadonlyMap<number, number>>;
+  /**
+   * Whether the budget is sure to cover the root's reads and this many
+   * historical rosters, retries included, whatever order they spend it in.
+   * When it is not, the sweep makes them one at a time, so that a later read
+   * can never take a request an earlier one needs. Absent means it is.
+   */
+  coversSetup?(historicalGuilds: number): boolean;
 }
 
 export type FingerprintSweepOutcome =
@@ -141,6 +148,11 @@ export type DiscoverFingerprintMatchesOptions = {
    * which every caller of the same credentials shares.
    */
   readConcurrency?: number;
+  /**
+   * Called once every read made before the candidates has settled, however
+   * they ended. For measuring only.
+   */
+  onSetupSettled?: () => void;
   /** How long to wait before a failed read's one retry. Jittered by default. */
   retryDelayMs?: () => number;
 };
@@ -149,6 +161,19 @@ type CandidateResult =
   | { kind: "skipped" }
   | { kind: "swept"; id: string; match?: DiscoveredCharacter }
   | { kind: "unread"; id: string };
+
+/** One read the sweep needs before it can compare any candidate. */
+type SetupRead = {
+  read: () => Promise<unknown>;
+  /** Keeps the answer, or throws if it is not one. Called in list order. */
+  accept: (value: unknown) => void;
+  historical?: boolean;
+};
+
+type SetupResult =
+  | { kind: "read"; value: unknown }
+  | { kind: "exhausted" }
+  | { kind: "failed"; error: unknown };
 
 function readConcurrency(value: number | undefined): number {
   return value !== undefined && Number.isInteger(value) && value >= 1
@@ -268,6 +293,17 @@ function canonicalGuildId(guild: CharacterGuild): string {
 
 function compareGuilds(left: CharacterGuild, right: CharacterGuild): number {
   return canonicalGuildId(left).localeCompare(canonicalGuildId(right));
+}
+
+function uniqueGuilds(
+  guilds: readonly CharacterGuild[]
+): readonly CharacterGuild[] {
+  const byId = new Map<string, CharacterGuild>();
+  for (const guild of [...guilds].sort(compareGuilds)) {
+    const id = canonicalGuildId(guild);
+    if (!byId.has(id)) byId.set(id, guild);
+  }
+  return [...byId.values()];
 }
 
 function fingerprintMatches(
@@ -415,87 +451,136 @@ export async function discoverFingerprintMatches(
     }
   }
 
+  /**
+   * Makes the setup reads together (#839), up to the sweep's read concurrency,
+   * and returns once every one it started has settled. It decides nothing:
+   * the caller takes the results in list order, so the outcome is a serial
+   * sweep's whichever read answered first. Once a read has ended the sweep no
+   * more are started, and one after it is not retried.
+   */
+  async function readSetup(
+    reads: readonly SetupRead[]
+  ): Promise<readonly (SetupResult | undefined)[]> {
+    const results: (SetupResult | undefined)[] = [];
+    let endedAt = Infinity;
+    let throttled = false;
+    let next = 0;
+
+    async function readNext(): Promise<void> {
+      while (next < reads.length && endedAt === Infinity) {
+        const index = next;
+        next += 1;
+        const { read: operation, historical } = reads[index]!;
+        try {
+          const value = await read(
+            operation,
+            () => !throttled && index < endedAt
+          );
+          if (value !== budgetExhausted) {
+            results[index] = { kind: "read", value };
+            continue;
+          }
+          results[index] = { kind: "exhausted" };
+        } catch (error) {
+          results[index] = { kind: "failed", error };
+          if (historical && isNotFound(error)) continue;
+          throttled ||= isThrottled(error);
+        }
+        endedAt = Math.min(endedAt, index);
+      }
+    }
+
+    // Each read may be retried once, and the budget must have room for that.
+    const covered =
+      remainingRequests >= reads.length * 2 &&
+      (gateway.coversSetup?.(reads.length - 2) ?? true);
+    const concurrency = covered ? readConcurrency(options.readConcurrency) : 1;
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, reads.length) }, readNext)
+    );
+    return results;
+  }
+
   try {
-    // Blizzard holds no current profile for plenty of characters Raider.IO
-    // knows, and answers 404. That makes this root unsweepable rather than the
-    // upstream broken, so report an empty sweep and let its Raider.IO snapshot
-    // publish instead of stranding the run on a retry that cannot succeed.
-    let roster: readonly FingerprintCandidate[] | typeof budgetExhausted;
-    try {
-      roster = await read(() => gateway.getGuildRoster(root, options.signal));
-    } catch (error) {
-      if (isNotFound(error)) {
-        return {
-          kind: "matched",
-          characters: [],
-          requestsUsed,
-          unreadRoot: true
-        };
+    const rosterCandidates: FingerprintCandidate[] = [];
+    let rootFingerprint: ReadonlyMap<number, number> = new Map();
+    // In the order a serial sweep makes them, which is also the order their
+    // answers are taken in below.
+    const setupReads: SetupRead[] = [
+      {
+        read: () => gateway.getGuildRoster(root, options.signal),
+        accept(roster) {
+          if (!isCandidateList(roster)) throw { kind: "schema_drift" };
+          rosterCandidates.push(...roster);
+        }
+      },
+      {
+        read: () => gateway.getAchievementFingerprint(root, options.signal),
+        accept(fingerprint) {
+          if (!isFingerprint(fingerprint)) throw { kind: "schema_drift" };
+          rootFingerprint = fingerprint;
+        }
+      },
+      ...uniqueGuilds(options.historicalGuilds ?? []).map((guild) => ({
+        historical: true,
+        read: () => gateway.getGuildRosterByIdentity(guild, options.signal),
+        accept(roster: unknown) {
+          if (!isCandidateList(roster)) throw { kind: "schema_drift" };
+          rosterCandidates.push(
+            ...roster.map((candidate) => ({
+              ...candidate,
+              guild: candidate.guild ?? guild
+            }))
+          );
+        }
+      }))
+    ];
+    const setup = await readSetup(setupReads);
+    options.onSetupSettled?.();
+    throwIfAborted();
+
+    for (const [index, { accept, historical }] of setupReads.entries()) {
+      // Only reads after one that ended the sweep are left unread.
+      const result = setup[index]!;
+      if (result.kind === "read") {
+        accept(result.value);
+        continue;
       }
-      throw error;
-    }
-    if (roster === budgetExhausted) {
-      return { kind: "capped", characters: [], requestsUsed };
-    }
-    if (!isCandidateList(roster)) throw { kind: "schema_drift" };
-
-    let rootFingerprint: ReadonlyMap<number, number> | typeof budgetExhausted;
-    try {
-      rootFingerprint = await read(() =>
-        gateway.getAchievementFingerprint(root, options.signal)
-      );
-    } catch (error) {
-      if (isNotFound(error)) {
-        return {
-          kind: "matched",
-          characters: [],
-          requestsUsed,
-          unreadRoot: true
-        };
+      if (result.kind === "exhausted") {
+        if (historical) break;
+        return { kind: "capped", characters: [], requestsUsed };
       }
-      throw error;
-    }
-    if (rootFingerprint === budgetExhausted) {
-      return { kind: "capped", characters: [], requestsUsed };
-    }
-    if (!isFingerprint(rootFingerprint)) throw { kind: "schema_drift" };
-
-    const historicalRosters: FingerprintCandidate[] = [];
-    const seenGuilds = new Set<string>();
-    for (const guild of [...(options.historicalGuilds ?? [])].sort(
-      compareGuilds
-    )) {
-      throwIfAborted();
-      const guildId = canonicalGuildId(guild);
-      if (seenGuilds.has(guildId)) continue;
-      seenGuilds.add(guildId);
-
-      try {
-        const historicalRoster = await read(() =>
-          gateway.getGuildRosterByIdentity(guild, options.signal)
-        );
-        if (historicalRoster === budgetExhausted) break;
-        if (!isCandidateList(historicalRoster)) throw { kind: "schema_drift" };
-        historicalRosters.push(
-          ...historicalRoster.map((candidate) => ({
-            ...candidate,
-            guild: candidate.guild ?? guild
-          }))
-        );
-      } catch (error) {
+      if (isNotFound(result.error)) {
         // A guild can be renamed or disbanded after its public report. It is an
         // exhausted source, not a fault that invalidates every other guild.
-        if (isNotFound(error)) {
+        if (historical) {
           skippedHistoricalGuilds += 1;
           continue;
         }
-        throw error;
+        // Blizzard holds no current profile for plenty of characters Raider.IO
+        // knows, and answers 404. That makes this root unsweepable rather than
+        // the upstream broken, so report an empty sweep and let its Raider.IO
+        // snapshot publish instead of stranding the run on a retry that cannot
+        // succeed.
+        return {
+          kind: "matched",
+          characters: [],
+          requestsUsed,
+          unreadRoot: true
+        };
       }
+      if (isCapReached(result.error)) throw result.error;
+      // As among candidate reads, a throttle outranks an earlier failure: the
+      // next cycle must back off.
+      const throttled = setup.find(
+        (other) => other?.kind === "failed" && isThrottled(other.error)
+      );
+      throw throttled?.kind === "failed" ? throttled.error : result.error;
     }
 
     const rootId = canonicalCharacterId(root);
     const candidatesById = new Map<string, FingerprintCandidate>();
-    for (const candidate of [...roster, ...historicalRosters]) {
+    for (const candidate of rosterCandidates) {
       const candidateId = canonicalCharacterId(candidate.key);
       if (!candidatesById.has(candidateId)) {
         candidatesById.set(candidateId, candidate);
