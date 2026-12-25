@@ -4,9 +4,14 @@ import { getContainer } from "./server/container";
 import { withHttpRequest } from "./server/http";
 import { authorizes } from "./server/operator-auth";
 
-/** The pages that need an administrator; every other page passes through. */
-const adminPage =
-  /^\/(?:operations\/collection-monitor|admin\/settings)(?:\/|$)/i;
+/** Anything under the pages that need an administrator, however it ends. */
+const adminPage = /^\/(?:operations\/collection-monitor|admin\/settings)/i;
+
+/** The host the visitor used, when it is a `www.` one. */
+function wwwHost(request: NextRequest): string | null {
+  const host = request.headers.get("host")?.toLowerCase();
+  return host?.startsWith("www.") ? host : null;
+}
 
 /**
  * Where a page visit on `www.` plus the configured host belongs (#1013), or
@@ -17,8 +22,8 @@ const adminPage =
  * path and query, set on a parsed URL so that neither can change the host.
  */
 function configuredAddress(request: NextRequest): URL | null {
-  const host = request.headers.get("host")?.toLowerCase();
-  if (!host?.startsWith("www.")) return null;
+  const host = wwwHost(request);
+  if (!host) return null;
   let target: URL;
   try {
     target = new URL(loadWebConfig().operatorAuth.origin);
@@ -49,7 +54,10 @@ export async function proxy(request: NextRequest): Promise<Response> {
       status: 308,
       headers: { "cache-control": "no-store" }
     });
-  if (!adminPage.test(request.nextUrl.pathname)) return NextResponse.next();
+  // Only the www matcher brings other pages here. On any other host an admin
+  // matcher matched, so the guard always runs.
+  if (wwwHost(request) && !adminPage.test(request.nextUrl.pathname))
+    return NextResponse.next();
 
   return withHttpRequest("admin_page_session", async (scope) => {
     const { accountAuth } = await getContainer();

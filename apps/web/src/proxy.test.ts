@@ -192,11 +192,6 @@ describe("the www address", () => {
     expect(matched(`${target.pathname}${target.search}`, target.host)).toBe(
       false
     );
-    const second = await proxy(
-      visit(`${target.pathname}${target.search}`, target.host)
-    );
-    expect(second.headers.get("location")).toBeNull();
-    expect(second.headers.get("x-middleware-next")).toBe("1");
   });
 
   it.each([
@@ -204,18 +199,42 @@ describe("the www address", () => {
     `${wwwHost}.evil.example`,
     `www.${wwwHost}`,
     `${wwwHost}:8443`,
-    "www.preview.up.railway.app",
-    "preview.up.railway.app",
-    "healthcheck.railway.app",
-    "localhost:3000",
-    "127.0.0.1:3000"
-  ])("leaves the host %s alone", async (host) => {
+    "www.preview.up.railway.app"
+  ])("serves the page on the host %s", async (host) => {
     const response = await proxy(
       visit("/changelog", host, { "x-forwarded-host": wwwHost })
     );
     expect(response.headers.get("location")).toBeNull();
     expect(response.headers.get("x-middleware-next")).toBe("1");
     expect(withHttpRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new URL(operatorOrigin).host,
+    "preview.up.railway.app",
+    "healthcheck.railway.app",
+    "localhost:3000",
+    "127.0.0.1:3000"
+  ])("does not run for a page on the host %s", (host) => {
+    expect(matched("/changelog", host)).toBe(false);
+    expect(matched("/", host)).toBe(false);
+  });
+
+  // Only the admin matchers bring such a host here, so the guard must not
+  // depend on a second pattern agreeing with them.
+  it.each([
+    ["/admin/settings.json", new URL(operatorOrigin).host],
+    ["/changelog", new URL(operatorOrigin).host],
+    ["/", "preview.up.railway.app"],
+    ["/anything", "localhost:3000"]
+  ])("always guards %s on the non-www host %s", async (path, host) => {
+    const response = await proxy(
+      visit(path, host, { "x-forwarded-host": wwwHost })
+    );
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(
+      `${operatorOrigin}/operations/login`
+    );
   });
 
   it.each(["//evil.example/a", "/\\evil.example/a", "/@evil.example"])(
@@ -260,6 +279,7 @@ describe("the www address", () => {
 
   it.each([
     "/admin/settings",
+    "/admin/settings.json",
     "/admin/settings/accounts",
     "/operations/collection-monitor"
   ])("still guards %s on another www host", async (path) => {
@@ -272,11 +292,10 @@ describe("the www address", () => {
 
   it("redirects nothing when the configured origin is itself a www host", async () => {
     configuredOrigin.mockReturnValue(`https://${wwwHost}`);
-    for (const host of [wwwHost, new URL(operatorOrigin).host]) {
-      const response = await proxy(visit("/changelog", host));
-      expect(response.headers.get("location")).toBeNull();
-      expect(response.headers.get("x-middleware-next")).toBe("1");
-    }
+    const response = await proxy(visit("/changelog"));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(matched("/changelog", new URL(operatorOrigin).host)).toBe(false);
   });
 
   it.each(["http://127.0.0.1:3000", "http://localhost:3000"])(
