@@ -1543,6 +1543,12 @@ export interface EvidenceRepository {
     runId: string,
     phases: readonly { id: string; ordinal: number }[]
   ): Promise<void>;
+  /**
+   * Stores these phases' new states in one statement: all of them, or none
+   * and `character_evidence_phase_not_found` when any is missing, may not
+   * make its move, or belongs to a run that is no longer active. Each phase
+   * may appear once.
+   */
   recordPhaseTransitions?(
     runId: string,
     phases: readonly Omit<EvidenceRunPhase, "ordinal">[]

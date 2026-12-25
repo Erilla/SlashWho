@@ -31,6 +31,12 @@ export type EvidencePhase = Readonly<{
   limitationCode?: string;
 }>;
 
+export type EvidencePhaseMove = Readonly<{
+  id: EvidencePhaseId;
+  state: Exclude<EvidencePhaseState, "pending">;
+  limitationCode?: string | undefined;
+}>;
+
 type EvidencePhasePlan = readonly EvidencePhaseId[];
 type Persist = (phases: readonly EvidencePhase[]) => Promise<void>;
 type PersistedEvidencePhase = Readonly<{
@@ -49,13 +55,18 @@ const terminalStates = new Set<EvidencePhaseState>([
   "cancelled"
 ]);
 
+/**
+ * The moves `recordPhaseTransitions` accepts. The two must agree: a move made
+ * here that storage refuses would be carried by, and fail, every later write.
+ */
 function isLegalTransition(
   current: EvidencePhaseState,
   next: EvidencePhaseState
 ): boolean {
   if (current === next) return true;
   if (current === "pending") return next === "active" || next === "skipped";
-  if (current === "active") return terminalStates.has(next);
+  if (current === "active")
+    return next !== "skipped" && terminalStates.has(next);
   // A later historic identity can reveal a limit after the current name's
   // work completed. Refine the aggregate result without reopening that work.
   if (current === "completed") return next === "limited";
@@ -167,10 +178,55 @@ export function createEvidencePhaseLedger(options: {
   const phases = new Map(
     options.plan.map((id) => [id, initialById.get(id) ?? phase(id)])
   );
+  // What storage last accepted, and every move made since, oldest first. A
+  // move leaves the queue only once a write that holds it succeeded.
+  const saved = new Map(
+    options.plan.map((id) => [id, phases.get(id)!.state] as const)
+  );
+  const unsaved = new Map<EvidencePhaseId, EvidencePhase[]>();
   let seeded = options.initialPhases !== undefined;
 
-  function ordered(ids: readonly EvidencePhaseId[]): EvidencePhase[] {
-    return ids.map((id) => phases.get(id)!);
+  function move(next: EvidencePhase): void {
+    phases.set(next.id, next);
+    const queue = unsaved.get(next.id);
+    if (queue) queue.push(next);
+    else unsaved.set(next.id, [next]);
+  }
+
+  /** The latest unsaved move that storage accepts from what it holds. */
+  function nextToSave(id: EvidencePhaseId): EvidencePhase[] {
+    const queue = unsaved.get(id) ?? [];
+    for (let index = queue.length - 1; index >= 0; index -= 1) {
+      const candidate = queue[index]!;
+      if (isLegalTransition(saved.get(id)!, candidate.state))
+        return [candidate];
+    }
+    return [];
+  }
+
+  /**
+   * One write, holding only what storage lacks. A second follows only after a
+   * failed one, for a phase whose latest state storage would refuse without
+   * the state it missed: `pending` straight to `completed`.
+   */
+  async function saveUnsaved(): Promise<void> {
+    while (unsaved.size > 0) {
+      const batch = options.plan.flatMap(nextToSave);
+      await options.persist(batch);
+      for (const written of batch) {
+        saved.set(written.id, written.state);
+        const queue = unsaved.get(written.id)!;
+        queue.splice(0, queue.indexOf(written) + 1);
+        if (queue.length === 0) unsaved.delete(written.id);
+      }
+    }
+  }
+
+  // One save at a time, so overlapping calls cannot store moves out of order.
+  let saving: Promise<void> = Promise.resolve();
+  function save(): Promise<void> {
+    saving = saving.catch(() => undefined).then(saveUnsaved);
+    return saving;
   }
 
   function previousPhasesAreTerminal(id: EvidencePhaseId): boolean {
@@ -181,101 +237,124 @@ export function createEvidencePhaseLedger(options: {
     return false;
   }
 
+  /** Makes one move in memory, or throws having made none. */
+  function apply({ id, state, limitationCode }: EvidencePhaseMove): void {
+    const current = phases.get(id);
+    if (!current) throw new Error("evidence_phase_unknown");
+    // A retry re-runs completed collection stages; completion is a durable
+    // fact from this run, not a checkpoint or a transition to reverse.
+    if (current.state === "completed" && state === "active") return;
+    const preceding: EvidencePhase[] = [];
+    if (state === "active") {
+      for (const phaseId of options.plan) {
+        if (phaseId === id) break;
+        const earlier = phases.get(phaseId)!;
+        if (earlier.state === "pending") {
+          preceding.push({
+            ...earlier,
+            state: "skipped",
+            completedAt: options.now()
+          });
+        } else if (!terminalStates.has(earlier.state)) {
+          throw new Error("evidence_phase_transition_invalid");
+        }
+      }
+    }
+    if (
+      state !== "skipped" &&
+      state !== "active" &&
+      !previousPhasesAreTerminal(id)
+    ) {
+      throw new Error("evidence_phase_transition_invalid");
+    }
+    if (!isLegalTransition(current.state, state)) {
+      throw new Error("evidence_phase_transition_invalid");
+    }
+    if (current.state === state && current.limitationCode === limitationCode) {
+      return;
+    }
+    const at = options.now();
+    for (const earlier of preceding) move(earlier);
+    move({
+      id,
+      state,
+      ...(current.startedAt || state === "active"
+        ? { startedAt: current.startedAt ?? at }
+        : {}),
+      ...(terminalStates.has(state) ? { completedAt: at } : {}),
+      ...(limitationCode ? { limitationCode } : {})
+    });
+  }
+
+  /**
+   * Makes every move that is allowed, saves them together, then reports the
+   * first refused one. A failed write keeps the moves for the next call.
+   */
+  async function transitionAll(
+    moves: readonly EvidencePhaseMove[]
+  ): Promise<void> {
+    const refused: unknown[] = [];
+    for (const requested of moves) {
+      try {
+        apply(requested);
+      } catch (error) {
+        refused.push(error);
+      }
+    }
+    await save();
+    if (refused.length > 0) throw refused[0];
+  }
+
+  function pendingSkips(ids: readonly EvidencePhaseId[]): EvidencePhaseMove[] {
+    return ids
+      .filter(
+        (id) => id !== "publication" && phases.get(id)!.state === "pending"
+      )
+      .map((id) => ({ id, state: "skipped" }));
+  }
+
+  async function settleActive(
+    state: "cancelled" | "failed",
+    limitationCode?: string
+  ): Promise<void> {
+    const active = options.plan.find(
+      (id) => phases.get(id)!.state === "active"
+    );
+    await transitionAll(active ? [{ id: active, state, limitationCode }] : []);
+  }
+
   return {
     async seed(): Promise<void> {
       if (seeded) return;
       seeded = true;
-      await options.persist(ordered(options.plan));
+      await options.persist(options.plan.map((id) => phases.get(id)!));
     },
 
-    async transition(
+    transition: (
       id: EvidencePhaseId,
-      state: Exclude<EvidencePhaseState, "pending">,
+      state: EvidencePhaseMove["state"],
       limitationCode?: string
-    ): Promise<void> {
-      const current = phases.get(id);
-      if (!current) throw new Error("evidence_phase_unknown");
-      // A retry re-runs completed collection stages; completion is a durable
-      // fact from this run, not a checkpoint or a transition to reverse.
-      if (current.state === "completed" && state === "active") return;
-      const preceding: EvidencePhase[] = [];
-      if (state === "active") {
-        for (const phaseId of options.plan) {
-          if (phaseId === id) break;
-          const earlier = phases.get(phaseId)!;
-          if (earlier.state === "pending") {
-            preceding.push({
-              ...earlier,
-              state: "skipped",
-              completedAt: options.now()
-            });
-          } else if (!terminalStates.has(earlier.state)) {
-            throw new Error("evidence_phase_transition_invalid");
-          }
-        }
-      }
-      if (
-        state !== "skipped" &&
-        state !== "active" &&
-        !previousPhasesAreTerminal(id)
-      ) {
-        throw new Error("evidence_phase_transition_invalid");
-      }
-      if (!isLegalTransition(current.state, state)) {
-        throw new Error("evidence_phase_transition_invalid");
-      }
-      if (
-        current.state === state &&
-        current.limitationCode === limitationCode
-      ) {
-        return;
-      }
-      const at = options.now();
-      const next: EvidencePhase = {
-        id,
-        state,
-        ...(current.startedAt || state === "active"
-          ? { startedAt: current.startedAt ?? at }
-          : {}),
-        ...(terminalStates.has(state) ? { completedAt: at } : {}),
-        ...(limitationCode ? { limitationCode } : {})
-      };
-      await options.persist([...preceding, next]);
-      for (const earlier of preceding) phases.set(earlier.id, earlier);
-      phases.set(id, next);
-    },
+    ): Promise<void> => transitionAll([{ id, state, limitationCode }]),
+
+    /** Moves that happen at the same moment, saved in one write. */
+    transitionAll,
 
     /** An unexpected process loss has no durable fact beyond the active row. */
     async unknownStop(): Promise<void> {},
 
-    async cancelActive(): Promise<void> {
-      const active = options.plan.find(
-        (id) => phases.get(id)!.state === "active"
-      );
-      if (active) await this.transition(active, "cancelled");
-    },
+    cancelActive: (): Promise<void> => settleActive("cancelled"),
 
-    async failActive(limitationCode?: string): Promise<void> {
-      const active = options.plan.find(
-        (id) => phases.get(id)!.state === "active"
-      );
-      if (active) await this.transition(active, "failed", limitationCode);
-    },
+    failActive: (limitationCode?: string): Promise<void> =>
+      settleActive("failed", limitationCode),
 
-    async skipPending(): Promise<void> {
-      for (const id of options.plan) {
-        if (id !== "publication" && phases.get(id)!.state === "pending")
-          await this.transition(id, "skipped");
-      }
-    },
+    skipPending: (): Promise<void> => transitionAll(pendingSkips(options.plan)),
 
     /** Settles only the planned work before a later provider boundary. */
-    async skipPendingBefore(until: EvidencePhaseId): Promise<void> {
-      for (const id of options.plan) {
-        if (id === until) return;
-        if (id !== "publication" && phases.get(id)!.state === "pending")
-          await this.transition(id, "skipped");
-      }
+    skipPendingBefore: (until: EvidencePhaseId): Promise<void> => {
+      const end = options.plan.indexOf(until);
+      return transitionAll(
+        pendingSkips(end < 0 ? options.plan : options.plan.slice(0, end))
+      );
     }
   };
 }
