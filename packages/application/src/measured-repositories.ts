@@ -90,7 +90,14 @@ export function measuredRepositories<T extends object>(
                       )
                     );
                 }
-                return await call.apply(groupTarget, args);
+                // The group read is one call holding every membership query, so
+                // its time is also reported on its own, whichever call is the
+                // longest (#821). `db` still counts it.
+                return property === "groupReads"
+                  ? await scope.time("dbGroupRead", async () => {
+                      return await call.apply(groupTarget, args);
+                    })
+                  : await call.apply(groupTarget, args);
               },
               label
             );

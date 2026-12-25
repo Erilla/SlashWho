@@ -562,6 +562,9 @@ function createMemoryRepositories(): Repositories {
       async latestTierSearches() {
         return [];
       },
+      async historicAliasesOf() {
+        return [];
+      },
       async find() {
         return null;
       },

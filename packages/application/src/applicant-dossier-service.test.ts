@@ -312,7 +312,7 @@ function fixture(
             ? (options.activePhases ?? [])
             : []
         ),
-      historicAliases: vi.fn().mockResolvedValue([]),
+      historicAliasesOf: vi.fn().mockResolvedValue([]),
       // Nothing settled by default: no clean scan and no terminal tier, so a
       // stale read queues the full run it always has.
       storedEvidenceTiers: vi.fn().mockResolvedValue({ kills: [], wipes: [] }),
@@ -2335,13 +2335,13 @@ describe("applicant dossier service", () => {
   it("times assembly once the evidence is in, less its database reads", async () => {
     // Issue #687: about 370 ms of a production dossier read sat in no bucket.
     // `assemble` is the read's own work on evidence already in hand, so time
-    // spent gathering that evidence, and the two reads made while assembling,
-    // must stay in `db` rather than being charged to it.
+    // spent gathering that evidence, and the reads made beside the provider
+    // phase (#821), must stay in `db` rather than being charged to it.
     const { dossiers, repositories } = fixture();
     let now = 0;
     const scope = createMeasurementScope(() => now);
     Object.assign(repositories.evidence, {
-      historicAliases: vi.fn(async () => {
+      historicAliasesOf: vi.fn(async () => {
         now += 1000;
         return [];
       }),
@@ -2396,11 +2396,11 @@ describe("applicant dossier service", () => {
       0
     );
     // Every clock read is a tick, so the gap is the reads `assemble` makes
-    // around its stages: their own start and end, and the two a stage adds
-    // around each of its two excluded database reads. Never a whole stage.
+    // around its stages: their own start and end. No tier search is in
+    // flight, so no stage reads the database. Never a whole stage.
     expect(stageMs).toBeLessThanOrEqual(totals.assembleMs as number);
     expect((totals.assembleMs as number) - stageMs).toBeLessThanOrEqual(
-      stages.length * 2 + 2 * 2
+      stages.length * 2
     );
   });
 
@@ -3944,29 +3944,26 @@ describe("applicant dossier service", () => {
   });
 
   it("attributes provider time per operation on readInitial", async () => {
-    const scope = createMeasurementScope(
-      (() => {
-        let index = 0;
-        // The stored-evidence and discovery-run checks are measured first
-        // (0 ms each), then the provider lookup occupies the next 12 ms slice.
-        const steps = [0, 0, 0, 0, 0, 12, 12, 12];
-        return () => steps[Math.min(index++, steps.length - 1)]!;
-      })()
-    );
+    let now = 0;
+    const scope = createMeasurementScope(() => now);
     const { dossiers, raiderio } = fixture({
       storedEvidence: false,
       activeDiscoveryRun: true
     });
-    vi.mocked(raiderio.getCharacter).mockResolvedValue({
-      key: root,
-      displayName: "Ryii",
-      className: "Mage",
-      level: 80,
-      ownerId: null,
-      profileGuess: null,
-      declaredMain: null,
-      guild: null,
-      isTournamentProfile: false
+    // Only the provider lookup takes any time.
+    vi.mocked(raiderio.getCharacter).mockImplementation(async () => {
+      now += 12;
+      return {
+        key: root,
+        displayName: "Ryii",
+        className: "Mage",
+        level: 80,
+        ownerId: null,
+        profileGuess: null,
+        declaredMain: null,
+        guild: null,
+        isTournamentProfile: false
+      };
     });
 
     await dossiers.readInitial(root, undefined, undefined, scope);
@@ -6635,5 +6632,194 @@ describe("swallowed read-path failures (#861)", () => {
         errorCode: null
       });
     expectNoLeak(logger);
+  });
+});
+
+describe("the reads beside the provider phase (#821)", () => {
+  const deferred = <T>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((onResolve, onReject) => {
+      resolve = onResolve;
+      reject = onReject;
+    });
+    return { promise, resolve, reject };
+  };
+  /** Lets everything that can run without a timer run. */
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const letters = (index: number) =>
+    `member${String.fromCharCode(97 + Math.floor(index / 26), 97 + (index % 26))}`;
+  const members = (count: number): StoredSnapshot["characters"] => [
+    storedSnapshot().characters[0]!,
+    ...Array.from({ length: count - 1 }, (_, index) => {
+      const name = letters(index);
+      return {
+        ...storedSnapshot().characters[1]!,
+        characterId: `10000000-0000-4000-8000-0000000001${String(index).padStart(2, "0")}`,
+        key: { region: "eu" as const, realm: "silvermoon", name },
+        displayName: name,
+        raiderIoUrl: `https://raider.io/characters/eu/silvermoon/${name}`,
+        displayOrder: index + 1
+      };
+    })
+  ];
+
+  it("start together once every character's evidence is in, and not before", async () => {
+    // Break caught: awaiting them one after another, or starting any of them
+    // beside the reserves, which already fill the web's connection pool.
+    const { dossiers, repositories, blizzard } = fixture();
+    const started: string[] = [];
+    const gate = deferred<void>();
+    const reserve = vi
+      .mocked(repositories.evidence.reserve)
+      .getMockImplementation()!;
+    const altReserve = deferred<void>();
+    vi.mocked(repositories.evidence.reserve).mockImplementation(
+      async (input) => {
+        if (input.key.name === alt.name) await altReserve.promise;
+        return reserve(input);
+      }
+    );
+    const held =
+      <T>(name: string, value: T) =>
+      async () => {
+        started.push(name);
+        await gate.promise;
+        return value;
+      };
+    Object.assign(repositories.evidence, {
+      historicAliasesOf: held("aliases", []),
+      withCompletedEvidence: held("searchable", [root]),
+      latestTierSearches: held("searches", [])
+    });
+    vi.mocked(blizzard.getCompletedAchievements).mockImplementation(
+      held("achievements", [])
+    );
+
+    const reading = dossiers.read(root);
+    await settle();
+    expect(started).toEqual([]);
+
+    altReserve.resolve();
+    await settle();
+    expect(new Set(started)).toEqual(
+      new Set(["aliases", "searchable", "searches", "achievements"])
+    );
+
+    gate.resolve();
+    expect((await reading).kind).toBe("ready");
+  });
+
+  it.each([3, 15])(
+    "asks for %i characters' former names once and shows each on its own row",
+    async (count) => {
+      const characters = members(count);
+      const excluded = characters.at(-1)!.key;
+      const { dossiers, repositories } = fixture({
+        snapshot: storedSnapshot(characters)
+      });
+      vi.mocked(
+        repositories.manualConnections.listDiscoveredExclusions!
+      ).mockResolvedValue([excluded]);
+      const former = (key: CharacterKey) => ({
+        ...key,
+        name: `former${key.name}`
+      });
+      const named = [root, excluded];
+      const historicAliasesOf = vi.fn(async () =>
+        // Not in the order asked: rows are matched by key.
+        [...named].reverse().map((key) => ({ key, aliases: [former(key)] }))
+      );
+      Object.assign(repositories.evidence, { historicAliasesOf });
+
+      const result = await dossiers.read(root);
+
+      if (result.kind !== "ready") throw new Error("dossier_not_ready");
+      expect(historicAliasesOf).toHaveBeenCalledTimes(1);
+      expect(result.dossier.characters).toHaveLength(count);
+      for (const character of result.dossier.characters)
+        expect(character.historicAliases, character.key.name).toEqual(
+          named.some((key) => key.name === character.key.name)
+            ? [former(character.key)]
+            : undefined
+        );
+      expect(result.dossier.characters.at(-1)).toMatchObject({
+        key: excluded,
+        excluded: true
+      });
+    }
+  );
+
+  it("fails the read when the former names cannot be read, leaving nothing unhandled", async () => {
+    // The other reads and the provider phase are still running when it fails,
+    // and then fail themselves.
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const { dossiers, repositories, blizzard } = fixture();
+      const late = deferred<never>();
+      Object.assign(repositories.evidence, {
+        historicAliasesOf: vi.fn(async () => {
+          throw new Error("aliases_down");
+        }),
+        withCompletedEvidence: vi.fn(() => late.promise),
+        latestTierSearches: vi.fn(() => late.promise)
+      });
+      vi.mocked(blizzard.getCompletedAchievements).mockImplementation(
+        () => late.promise
+      );
+
+      await expect(dossiers.read(root)).rejects.toThrow("aliases_down");
+      late.reject(new Error("late_failure"));
+      await settle();
+      await settle();
+
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("still names a tier search's run when it finishes during the provider phase", async () => {
+    // Break caught: showing "searching" with no run to follow, so the page
+    // never learns that the search ended and the button stays stuck.
+    const createdAt = new Date(Date.now() - 60 * 1_000);
+    const plain = await fixture().dossiers.read(root);
+    if (plain.kind !== "ready") throw new Error("dossier_not_ready");
+    const raidId = plain.dossier.raids[0]!.raidId;
+    const runId = "10000000-0000-4000-8000-000000000821";
+    const { dossiers, repositories, blizzard } = fixture();
+    let status: "running" | "complete" = "running";
+    vi.mocked(repositories.evidence.latestTierSearches).mockImplementation(
+      async () => [{ key: root, raidId, status, createdAt, runId }]
+    );
+    vi.mocked(repositories.evidence.readRunProgress!).mockImplementation(
+      async () => [
+        { id: runId, key: root, status, deferred: false, phases: [] }
+      ]
+    );
+    vi.mocked(blizzard.getCompletedAchievements).mockImplementation(
+      async () => {
+        await settle();
+        status = "complete";
+        return [];
+      }
+    );
+    const read = async () => {
+      const result = await dossiers.read(root);
+      if (result.kind !== "ready") throw new Error("dossier_not_ready");
+      return {
+        runIds: result.dossier.evidenceRunIds,
+        state: result.dossier.raids.find((raid) => raid.raidId === raidId)
+          ?.tierSearch?.characters[0]?.state
+      };
+    };
+
+    expect(await read()).toEqual({ runIds: [runId], state: "running" });
+    // What the page asks next says the run is over, so it reads again.
+    await expect(
+      dossiers.readEvidenceRunProgress([runId], undefined, { tierSearch: true })
+    ).resolves.toMatchObject([{ id: runId, state: "settled" }]);
+    expect(await read()).toEqual({ runIds: undefined, state: "completed" });
   });
 });

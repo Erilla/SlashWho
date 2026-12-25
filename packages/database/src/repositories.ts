@@ -1433,6 +1433,16 @@ export interface EvidenceRepository {
   rosterProfileResolutions?: RosterProfileResolutionRepository;
   /** Reviewer-declared former identities of this connected character. */
   historicAliases?(key: CharacterKey): Promise<readonly CharacterKey[]>;
+  /**
+   * The same for several characters, in one query (#821). A key with none is
+   * left out.
+   */
+  historicAliasesOf(keys: readonly CharacterKey[]): Promise<
+    readonly Readonly<{
+      key: CharacterKey;
+      aliases: readonly CharacterKey[];
+    }>[]
+  >;
   addHistoricAlias?(
     key: CharacterKey,
     alias: CharacterKey

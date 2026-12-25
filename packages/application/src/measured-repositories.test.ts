@@ -180,6 +180,43 @@ describe("measuredRepositories", () => {
     });
   });
 
+  it("reports the group read's own time beside the db total", async () => {
+    // Break caught: the group read's time showing only when it happens to be
+    // the slowest call of the request (#821).
+    let now = 0;
+    const scope = createMeasurementScope(() => now);
+    const measured = measuredRepositories(
+      {
+        groupReads: {
+          read: async () => {
+            now += 20;
+            return null;
+          }
+        },
+        evidence: {
+          collectedKeys: async () => {
+            now += 30;
+            return [];
+          }
+        }
+      },
+      scope
+    );
+
+    await measured.groupReads.read();
+    await measured.evidence.collectedKeys();
+
+    expect(scope.totals()).toEqual({
+      dbMs: 50,
+      dbCalls: 2,
+      dbMaxCallMs: 30,
+      dbMaxCallName: "evidence.collectedKeys",
+      dbGroupReadMs: 20,
+      dbGroupReadCalls: 1,
+      dbGroupReadMaxCallMs: 20
+    });
+  });
+
   it("offers the roster observer to each evidence read that hydrates", async () => {
     const scope = createMeasurementScope(clock([0, 0, 0, 0, 0, 0, 0, 0]));
     let rosterSteps = 0;

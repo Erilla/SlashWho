@@ -1410,6 +1410,64 @@ function tierSearchSubjects(
   }));
 }
 
+/**
+ * The included characters with evidence to search, by canonical id. One with
+ * nothing collected cannot be searched, so it is never offered as remaining.
+ * Searches reserve under the name shown, so that is the name checked. A failed
+ * read leaves every character searchable, never the dossier unread.
+ */
+async function readSearchableCharacters(
+  options: {
+    repositories: Pick<Repositories, "evidence">;
+    logger?: Pick<StructuredLogger, "warn"> | undefined;
+  },
+  subjects: readonly TierSearchSubject[]
+): Promise<ReadonlySet<string> | undefined> {
+  try {
+    const keys = await options.repositories.evidence.withCompletedEvidence?.(
+      subjects.map((subject) => subject.key)
+    );
+    return keys ? new Set(keys.map(canonicalCharacterId)) : undefined;
+  } catch (error) {
+    logFailure(
+      options.logger,
+      {
+        event: "tier_search_state_read_failed",
+        stage: "with_completed_evidence"
+      },
+      error
+    );
+    return undefined;
+  }
+}
+
+/**
+ * Each tier's latest search within the spacing, under any of the characters'
+ * names. A failure costs the button its state, never the dossier.
+ */
+async function readLatestTierSearches(
+  options: {
+    repositories: Pick<Repositories, "evidence">;
+    logger?: Pick<StructuredLogger, "warn"> | undefined;
+  },
+  subjects: readonly TierSearchSubject[],
+  at: Date
+): ReturnType<Repositories["evidence"]["latestTierSearches"]> {
+  try {
+    return await options.repositories.evidence.latestTierSearches(
+      subjects.flatMap((subject) => [subject.key, ...(subject.aliases ?? [])]),
+      new Date(at.getTime() - TIER_SEARCH_SPACING_MS)
+    );
+  } catch (error) {
+    logFailure(
+      options.logger,
+      { event: "tier_search_state_read_failed", stage: "latest_tier_searches" },
+      error
+    );
+    return [];
+  }
+}
+
 async function assembleDossier(options: {
   root: CharacterKey;
   /** Which read is assembling, recorded on any run it reserves (#708). */
@@ -1516,15 +1574,32 @@ async function assembleDossier(options: {
           )
         );
       })();
-  const aliases = await Promise.all(
-    [...options.subjects, ...options.excludedSubjects].map(
-      async (character) =>
-        (await options.repositories.evidence.historicAliases?.(
-          character.key
-        )) ?? []
-    )
-  );
-  const [cuttingEdgeEvidence, ranked] = await Promise.all([
+  // A tier is searched for every included character (#449), including any the
+  // display cap skipped, so each one's search is shown.
+  const searchedAt = new Date();
+  const searchSubjects = tierSearchSubjects([
+    ...options.subjects,
+    ...options.skippedSubjects
+  ]);
+  // Everything still to be read starts together (#821). None of it needs
+  // another's answer, and it waits for the evidence gather, whose reserves
+  // already use every pool connection they can get.
+  const [
+    aliasRows,
+    withEvidence,
+    latestTierSearches,
+    cuttingEdgeEvidence,
+    ranked
+  ] = await Promise.all([
+    options.repositories.evidence.historicAliasesOf(
+      [...options.subjects, ...options.excludedSubjects].map(({ key }) => key)
+    ),
+    options.storedOnly
+      ? undefined
+      : readSearchableCharacters(options, searchSubjects),
+    options.storedOnly
+      ? []
+      : readLatestTierSearches(options, searchSubjects, searchedAt),
     gatherCuttingEdgeEvidence(options.subjects, {
       blizzard: options.blizzard,
       stored: evidence.map((item) => item.cuttingEdges),
@@ -1547,9 +1622,15 @@ async function assembleDossier(options: {
           signal: options.signal
         })
   ]);
+  const aliases = new Map(
+    aliasRows.map((row) => [canonicalCharacterId(row.key), row.aliases])
+  );
+  const aliasesOf = (character: DossierSubject) =>
+    aliases.get(canonicalCharacterId(character.key));
   // Everything from here on works on evidence already in hand, so it is timed
-  // as the read's own `assemble` bucket (#687). The two database reads inside
-  // are left out of it, because `db` already times them.
+  // as the read's own `assemble` bucket (#687). The one database read inside,
+  // made only while a tier search is in flight, is left out of it, because
+  // `db` already times it.
   const assemble = async (excluded: ExcludeFromBucket) => {
     // Each stage is also timed on its own (#863), nested in `assemble` as its
     // breakdown: the stages' sum is `assembleMs` less the few statements
@@ -1637,18 +1718,18 @@ async function assembleDossier(options: {
               character,
               evidence[index],
               false,
-              aliases[index]
+              aliasesOf(character)
             )
           ),
           // Excluded rows sit after the researched ones rather than holding
           // their ranked position, so the list reads top-down as evidence
           // then exclusions.
-          ...options.excludedSubjects.map((character, index) =>
+          ...options.excludedSubjects.map((character) =>
             serializeDossierSubject(
               character,
               undefined,
               true,
-              aliases[options.subjects.length + index]
+              aliasesOf(character)
             )
           )
         ];
@@ -1658,67 +1739,6 @@ async function assembleDossier(options: {
     const { tierSearches, evidenceRunIds } = await stage(
       "assembleTierSearch",
       async (stageExcluded) => {
-        // A tier is searched for every included character (#449), including
-        // any the display cap skipped, so each one's search is shown. A
-        // failure to read them costs the button its state, never the dossier.
-        const searchedAt = new Date();
-        const searchSubjects = tierSearchSubjects([
-          ...options.subjects,
-          ...options.skippedSubjects
-        ]);
-        // A character with nothing collected cannot be searched, so it is
-        // never offered as remaining. Searches reserve under the name shown, so
-        // that is the name checked; a failed read leaves every character
-        // searchable.
-        const withEvidence = options.storedOnly
-          ? undefined
-          : await stageExcluded(() =>
-              Promise.resolve()
-                .then(() =>
-                  options.repositories.evidence.withCompletedEvidence?.(
-                    searchSubjects.map((subject) => subject.key)
-                  )
-                )
-                .then((keys) =>
-                  keys ? new Set(keys.map(canonicalCharacterId)) : undefined
-                )
-                .catch((error: unknown) => {
-                  logFailure(
-                    options.logger,
-                    {
-                      event: "tier_search_state_read_failed",
-                      stage: "with_completed_evidence"
-                    },
-                    error
-                  );
-                  return undefined;
-                })
-            );
-        const latestTierSearches = options.storedOnly
-          ? []
-          : await stageExcluded(() =>
-              Promise.resolve()
-                .then(() =>
-                  options.repositories.evidence.latestTierSearches(
-                    searchSubjects.flatMap((subject) => [
-                      subject.key,
-                      ...(subject.aliases ?? [])
-                    ]),
-                    new Date(searchedAt.getTime() - TIER_SEARCH_SPACING_MS)
-                  )
-                )
-                .catch((error: unknown) => {
-                  logFailure(
-                    options.logger,
-                    {
-                      event: "tier_search_state_read_failed",
-                      stage: "latest_tier_searches"
-                    },
-                    error
-                  );
-                  return [];
-                })
-            );
         const activeSearchRunIds = latestTierSearches.flatMap((search) =>
           search.runId !== undefined && ACTIVE_RUN_STATUSES.has(search.status)
             ? [search.runId]
