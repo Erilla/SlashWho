@@ -94,9 +94,9 @@ export function measuredRepositories<T extends object>(
                 // its time is also reported on its own, whichever call is the
                 // longest (#821). `db` still counts it.
                 return property === "groupReads"
-                  ? await scope.time("dbGroupRead", async () =>
-                      call.apply(groupTarget, args)
-                    )
+                  ? await scope.time("dbGroupRead", async () => {
+                      return await call.apply(groupTarget, args);
+                    })
                   : await call.apply(groupTarget, args);
               },
               label
