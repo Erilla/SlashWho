@@ -351,6 +351,24 @@ describe("evidence phase ledger", () => {
       });
     });
 
+    it("does not notice when a phase's last move is forgotten", async () => {
+      // Accepted (#1029): nothing later touches the phase, so nothing is
+      // refused, and the progress shown stays a step behind. The one step read
+      // after publication, `blizzard_achievements` completed, is stored with a
+      // commit that waits for the disk instead.
+      const { ledger, stored } = storedLedger();
+      await ledger.transition("warcraft_logs_identity_resolution", "active");
+      await ledger.transition("warcraft_logs_identity_resolution", "completed");
+      stored.set("warcraft_logs_identity_resolution", "active");
+
+      await ledger.transition("warcraft_logs_history", "active");
+      await ledger.transition("warcraft_logs_history", "completed");
+      expect(Object.fromEntries(stored)).toMatchObject({
+        warcraft_logs_identity_resolution: "active",
+        warcraft_logs_history: "completed"
+      });
+    });
+
     it("gives up when storage holds a state nothing may follow", async () => {
       const { ledger, stored, writes } = storedLedger();
       await ledger.transition("warcraft_logs_identity_resolution", "active");

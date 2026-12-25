@@ -847,9 +847,16 @@ export function createEvidenceRepositories(
         // One statement, so one commit however many phases moved (#1026).
         // `allowed` locks the rows it judges, and so judges their latest
         // committed state; the update then takes all of them or none.
-        // Lost in a database crash, progress shows an earlier step until the
-        // ledger's next write is refused; it then reads the stored steps and
-        // sends the lost ones again. A retry reads them afresh too (#1029).
+        // Lost in a database crash, a phase's earlier move is sent again once
+        // storage refuses its next one, or by a retry. Its last move is not
+        // noticed, so that phase keeps showing as active (#1029).
+        // Reading Cutting Edges is the exception and waits, with whatever is
+        // saved beside it: after publication the dossier takes from that phase
+        // whether they were collected at all.
+        const waits = phases.some(
+          (phase) =>
+            phase.id === "blizzard_achievements" && phase.state === "completed"
+        );
         const result = await pool.query(
           `WITH allowed AS MATERIALIZED (
              SELECT stored.phase_id, item.state, item.started_at,
@@ -883,14 +890,16 @@ export function createEvidenceRepositories(
              FROM allowed
             WHERE phase.run_id = $1 AND phase.phase_id = allowed.phase_id
               AND (SELECT count(*) FROM allowed) = cardinality($2::text[])
-           RETURNING ${commitWithoutWaiting}`,
+           RETURNING CASE WHEN $7::boolean THEN NULL
+                          ELSE ${commitWithoutWaiting} END`,
           [
             runId,
             phases.map((phase) => phase.id),
             phases.map((phase) => phase.state),
             phases.map((phase) => phase.startedAt),
             phases.map((phase) => phase.completedAt),
-            phases.map((phase) => phase.limitationCode)
+            phases.map((phase) => phase.limitationCode),
+            waits
           ]
         );
         if (result.rowCount !== phases.length)

@@ -125,13 +125,15 @@ describe("commits that do not wait for the disk", () => {
     return { runId: run.id, reservationId: admission.reservationId };
   }
 
-  async function reserved() {
+  async function reserved(
+    phasePlan = ["warcraft_logs_history", "publication"]
+  ) {
     const reservation = await repositories.evidence.reserve({
       origin: "dossier_read",
       key: root,
       freshnessCutoff: new Date(0),
       at,
-      phasePlan: ["warcraft_logs_history", "publication"]
+      phasePlan
     });
     if (reservation.kind !== "reserved")
       throw new Error("fixture_not_reserved");
@@ -260,6 +262,42 @@ describe("commits that do not wait for the disk", () => {
         })
       )
     ).toEqual([{ setting: "off", written: ["character_evidence_run_costs"] }]);
+  });
+
+  it("waits when Cutting Edges are read, alone or beside other moves", async () => {
+    // Break caught: the dossier takes "Cutting Edges collected" from this
+    // stored step for as long as the run is the newest, and nothing after it
+    // would show that a crash forgot it.
+    const batches = [
+      ["blizzard_achievements"],
+      ["warcraft_logs_history", "blizzard_achievements"],
+      ["blizzard_achievements", "warcraft_logs_history"]
+    ];
+    for (const ids of batches) {
+      await postgres.pool.query("TRUNCATE character_evidence_runs CASCADE");
+      const runId = await reserved([
+        "warcraft_logs_history",
+        "blizzard_achievements",
+        "publication"
+      ]);
+      const moveAll = (state: "active" | "completed") =>
+        repositories.evidence.recordPhaseTransitions!(
+          runId,
+          ids.map((id) => ({
+            id,
+            state,
+            startedAt: at,
+            completedAt: state === "active" ? null : at,
+            limitationCode: null
+          }))
+        );
+      expect(await commitsOf(() => moveAll("active"))).toMatchObject([
+        { setting: "off" }
+      ]);
+      expect(await commitsOf(() => moveAll("completed"))).toEqual([
+        { setting: "on", written: ["character_evidence_run_phases"] }
+      ]);
+    }
   });
 
   it("refuses an illegal phase move with nothing written", async () => {
