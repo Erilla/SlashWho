@@ -2,6 +2,7 @@ import { createBlizzardClient } from "@slashwho/blizzard";
 import { createRaiderIoClient } from "@slashwho/raiderio";
 import {
   failureReporter,
+  recordVisitorTokenUse,
   timeoutCounter,
   upstreamThrottleRecord,
   type DossierGatewayOverrides,
@@ -11,6 +12,7 @@ import {
 import type { WebConfig } from "./config";
 import type { ProviderCredentials } from "./account-credentials";
 import { webLogger } from "./logger";
+import { visitorTokenCache } from "./visitor-token-cache";
 
 /**
  * A visitor-supplied client reports throttling exactly as the container's
@@ -44,7 +46,9 @@ export function readCredentialOverrides(
       baseUrl: config.dossier.blizzardBaseUrl,
       onThrottle: throttleReporter("blizzard"),
       onFailure: failureReporter(webLogger, "blizzard", "visitor"),
-      onTimeout: timeoutCounter("blizzard")
+      onTimeout: timeoutCounter("blizzard"),
+      tokenCache: visitorTokenCache(),
+      onTokenUse: recordVisitorTokenUse
     });
   }
 

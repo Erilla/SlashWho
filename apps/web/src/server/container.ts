@@ -8,6 +8,7 @@ import {
   logFailure,
   recordDatabasePoolCheckout,
   recordDatabasePoolExhaustion,
+  recordVisitorTokenUse,
   failureReporter,
   throttleReporter,
   timeoutCounter,
@@ -16,6 +17,8 @@ import {
   type BotDossierService,
   type SearchService,
   type StructuredLogger,
+  type TokenCache,
+  type TokenUse,
   type UpstreamFailureObserver
 } from "@slashwho/application";
 import {
@@ -50,6 +53,7 @@ import {
 } from "./collection-monitor";
 import { webLogger } from "./logger";
 import { shareWebPool } from "./pool-counts";
+import { visitorTokenCache } from "./visitor-token-cache";
 import {
   createCharacterIdResolver,
   type CharacterIdResolver
@@ -195,6 +199,8 @@ export type WebContainerDependencies = Readonly<{
     onThrottle?(event: { retryAfterMs: number | undefined }): void;
     onFailure?: UpstreamFailureObserver;
     onTimeout?(): void;
+    tokenCache?: TokenCache;
+    onTokenUse?(use: TokenUse): void;
   }): Pick<WarcraftLogsGateway, "resolveCharacterById">;
   createApplicantDossierService(options: {
     repositories: Pick<
@@ -371,7 +377,14 @@ export async function createWebContainer(
           ...credentials,
           onThrottle: throttleReporter(webLogger, "warcraftlogs"),
           onFailure: failureReporter(webLogger, "warcraftlogs", keySource),
-          onTimeout: timeoutCounter("warcraftlogs")
+          onTimeout: timeoutCounter("warcraftlogs"),
+          // The server's own gateway is built once and keeps its own token.
+          ...(keySource === "visitor"
+            ? {
+                tokenCache: visitorTokenCache(),
+                onTokenUse: recordVisitorTokenUse
+              }
+            : {})
         })
     });
     webLogger.info({

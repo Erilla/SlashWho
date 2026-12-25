@@ -19,10 +19,13 @@ import {
   responseFailureEvent,
   type ThrottleObserver,
   type TimeoutObserver,
+  type TokenCache,
+  type TokenUse,
   type UpstreamCallKind,
   type UpstreamError,
   type UpstreamFailure,
   type UpstreamFailureCause,
+  type UpstreamFailureEvent,
   type UpstreamFailureObserver
 } from "@slashwho/upstream-http";
 
@@ -69,6 +72,14 @@ export type CreateBlizzardClientOptions = Readonly<{
   onTimeout?: TimeoutObserver;
   /** Called for each request that failed, token included (#895). */
   onFailure?: UpstreamFailureObserver;
+  /**
+   * Shares this client's OAuth token with later clients built from the same
+   * credentials (#857). Only for a visitor's own credentials, whose client
+   * lives for one request: the service's own clients must not be given one.
+   */
+  tokenCache?: TokenCache;
+  /** Called for each caller given a token, by how it came by it (#857). */
+  onTokenUse?: (use: TokenUse) => void;
 }>;
 
 /**
@@ -89,6 +100,14 @@ type CachedPlayableClassNames = Readonly<{
 // refresh bounds the maximum patch staleness without retaining any profile,
 // roster, or fingerprint material.
 const PLAYABLE_CLASS_CACHE_TTL_MS = 24 * 60 * 60 * 1_000;
+
+/** A 401: our token refused, and what to report if nothing replaces it. */
+class RefusedToken {
+  constructor(
+    readonly failure: UpstreamFailure,
+    readonly event: UpstreamFailureEvent
+  ) {}
+}
 
 type BodyReader = (response: Response) => Promise<unknown>;
 
@@ -220,7 +239,9 @@ export function createBlizzardClient(
     clientId: options.clientId,
     clientSecret: options.clientSecret,
     onThrottle: options.onThrottle,
-    onFailure: options.onFailure
+    onFailure: options.onFailure,
+    tokenCache: options.tokenCache,
+    onTokenUse: options.onTokenUse
   });
   const cachedClassNames = new Map<
     CharacterKey["region"],
@@ -243,28 +264,42 @@ export function createBlizzardClient(
     waitForSlot?: BlizzardSlotWait,
     readBody: BodyReader = readJson
   ): Promise<T> {
-    const token = await accessToken(signal);
-    await onProfileRequest?.();
-    signal?.throwIfAborted();
-    if (!limiter) {
-      return send(callKind, url, token, normalize, signal, readBody);
+    const attempt = async (token: string): Promise<T | RefusedToken> => {
+      await onProfileRequest?.();
+      signal?.throwIfAborted();
+      if (!limiter) {
+        return send(callKind, url, token, normalize, signal, readBody);
+      }
+      const acquire = () => limiter.acquire(signal);
+      const release = await (waitForSlot ? waitForSlot(acquire) : acquire());
+      // The slot is held until the body is read, so a slow body still counts
+      // against the requests in flight.
+      try {
+        return await send(callKind, url, token, normalize, signal, readBody);
+      } finally {
+        release();
+      }
+    };
+
+    const token = await accessToken(() => tokens.token(signal));
+    let outcome = await attempt(token);
+    // A cached token can have been revoked since an earlier request, so a
+    // refusal is worth one more try with a fresh one. A client without a
+    // cache asked for its token itself, and reports the refusal as it is.
+    if (outcome instanceof RefusedToken && options.tokenCache) {
+      const fresh = await accessToken(() => tokens.refresh(token, signal));
+      if (fresh !== null) outcome = await attempt(fresh);
     }
-    const acquire = () => limiter.acquire(signal);
-    const release = await (waitForSlot ? waitForSlot(acquire) : acquire());
-    // The slot is held until the body is read, so a slow body still counts
-    // against the requests in flight.
-    try {
-      return await send(callKind, url, token, normalize, signal, readBody);
-    } finally {
-      release();
-    }
+    if (!(outcome instanceof RefusedToken)) return outcome;
+    reportFailure(options.onFailure, outcome.event);
+    throw createBlizzardError(outcome.failure);
   }
 
   // A token request its own deadline ended is counted as a timeout, as the
   // Warcraft Logs transport counts its own, then thrown as it always was.
-  async function accessToken(signal?: AbortSignal): Promise<string> {
+  async function accessToken<T>(ask: () => Promise<T>): Promise<T> {
     try {
-      return await tokens.token(signal);
+      return await ask();
     } catch (error) {
       if (
         isUpstreamFailure(error) &&
@@ -284,7 +319,7 @@ export function createBlizzardClient(
     normalize: (value: unknown) => T | null,
     signal: AbortSignal | undefined,
     readBody: BodyReader
-  ): Promise<T> {
+  ): Promise<T | RefusedToken> {
     signal?.throwIfAborted();
     // Started once the slot is held, so queue wait is never charged to it,
     // and covering the body read, which is where a large body stalls. The
@@ -319,10 +354,11 @@ export function createBlizzardClient(
     signal?.throwIfAborted();
     if (!response.ok) {
       const failure = responseFailure(response, options.onThrottle);
-      reportFailure(
-        options.onFailure,
-        responseFailureEvent(callKind, response)
-      );
+      const event = responseFailureEvent(callKind, response);
+      if (event?.failureKind === "auth_rejected") {
+        return new RefusedToken(failure, event);
+      }
+      reportFailure(options.onFailure, event);
       throw createBlizzardError(failure);
     }
 

@@ -41,6 +41,7 @@ import {
   operatorMutation
 } from "./operator-auth-test-fixture";
 import { webPoolCounts } from "./pool-counts";
+import { visitorTokenCache } from "./visitor-token-cache";
 
 // Mocked so the upstream_throttle test below can assert against a plain
 // spy instead of parsing pino's serialized output; production code is
@@ -1245,4 +1246,48 @@ it("lets a failed readiness query reach the caller instead of swallowing it (#86
   await expect(container.ready()).resolves.toBe(true);
   fail = true;
   await expect(container.ready()).rejects.toMatchObject({ code: "57P01" });
+});
+
+it("gives the visitors' token cache to visitors' clients alone (#857)", async () => {
+  // Break caught: the server's own clients picking up the cache would mix the
+  // service's tokens with those of keys visitors supply.
+  const { dependencies } = timedStartupDependencies({ ms: 0 });
+  const blizzard = vi.fn<(options: object) => never>(() => ({}) as never);
+  const warcraftLogs = vi.fn((options: { clientId: string }) => {
+    void options;
+    return {
+      resolveCharacterById: async () =>
+        ({ kind: "limitation", code: "not_found" }) as const
+    };
+  });
+  const config = startupConfig();
+  const container = await createWebContainer(
+    {
+      ...config,
+      dossier: {
+        ...config.dossier,
+        warcraftLogs: { clientId: "own-id", clientSecret: "own-secret" }
+      }
+    },
+    {
+      ...dependencies,
+      createBlizzardGateway: blizzard,
+      createWarcraftLogsGateway: warcraftLogs
+    }
+  );
+  await container.characterIds.resolve(1);
+  await container.characterIds.resolve(1, {
+    clientId: "visitor-id",
+    clientSecret: "visitor-secret"
+  });
+
+  expect(blizzard).toHaveBeenCalledOnce();
+  expect(blizzard.mock.calls[0]![0]).not.toHaveProperty("tokenCache");
+  const [own, visitor] = warcraftLogs.mock.calls.map(([options]) => options);
+  expect(own).toMatchObject({ clientId: "own-id" });
+  expect(own).not.toHaveProperty("tokenCache");
+  expect(visitor).toMatchObject({
+    clientId: "visitor-id",
+    tokenCache: visitorTokenCache()
+  });
 });

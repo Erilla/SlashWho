@@ -2,6 +2,8 @@ import type { CharacterKey } from "@slashwho/domain";
 import type {
   ThrottleObserver,
   TimeoutObserver,
+  TokenCache,
+  TokenUse,
   UpstreamFailureObserver
 } from "@slashwho/upstream-http";
 
@@ -40,6 +42,14 @@ export type CreateWarcraftLogsClientOptions = Readonly<{
   onTimeout?: TimeoutObserver;
   /** Called for each request that failed, token included (#895). */
   onFailure?: UpstreamFailureObserver;
+  /**
+   * Shares this client's OAuth token with later clients built from the same
+   * credentials (#857). Only for a visitor's own credentials, whose client
+   * lives for one request: the service's own clients must not be given one.
+   */
+  tokenCache?: TokenCache;
+  /** Called for each caller given a token, by how it came by it (#857). */
+  onTokenUse?: (use: TokenUse) => void;
   /** Times each request for `onRequest`. Injected so tests control it. */
   monotonic?: () => number;
 }>;
@@ -64,7 +74,9 @@ export function createWarcraftLogsClient(
       ? {}
       : { requestDeadlineMs: options.requestDeadlineMs }),
     ...(options.onTimeout ? { onTimeout: options.onTimeout } : {}),
-    ...(options.onFailure ? { onFailure: options.onFailure } : {})
+    ...(options.onFailure ? { onFailure: options.onFailure } : {}),
+    ...(options.tokenCache ? { tokenCache: options.tokenCache } : {}),
+    ...(options.onTokenUse ? { onTokenUse: options.onTokenUse } : {})
   });
   const ctx: ClientContext = {
     graphql,

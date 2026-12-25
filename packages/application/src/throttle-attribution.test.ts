@@ -12,11 +12,13 @@ import {
   failureReporter,
   recordDatabasePoolCheckout,
   recordUpstreamTimeout,
+  recordVisitorTokenUse,
   throttleFields,
   throttleReporter,
   timeoutCounter,
   timeoutFields,
   upstreamThrottleRecord,
+  VISITOR_TOKEN_FIELDS,
   type ThrottleUnit
 } from "./throttle-attribution";
 
@@ -189,6 +191,30 @@ describe("upstream timeout counts (#893)", () => {
     expect(Object.keys(scope.totals()).sort()).toEqual(
       [...timeoutFields].sort()
     );
+  });
+});
+
+describe("visitor token use (#857)", () => {
+  it("counts each request's own part in a shared exchange", async () => {
+    const [mine, theirs] = [
+      createMeasurementScope(() => 0),
+      createMeasurementScope(() => 0)
+    ];
+    await Promise.all([
+      asUnit({ correlationId: "mine" }, mine, async () => {
+        recordVisitorTokenUse("exchange");
+        recordVisitorTokenUse("reuse");
+      }),
+      asUnit({ correlationId: "theirs" }, theirs, async () => {
+        recordVisitorTokenUse("reuse");
+      })
+    ]);
+    expect(mine.totals()).toEqual({
+      [VISITOR_TOKEN_FIELDS.exchange]: 1,
+      [VISITOR_TOKEN_FIELDS.reuse]: 1
+    });
+    expect(theirs.totals()).toEqual({ [VISITOR_TOKEN_FIELDS.reuse]: 1 });
+    expect(() => recordVisitorTokenUse("reuse")).not.toThrow();
   });
 });
 

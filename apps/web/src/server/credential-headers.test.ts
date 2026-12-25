@@ -1,4 +1,8 @@
-import { createMeasurementScope } from "@slashwho/application";
+import {
+  attributeThrottlesTo,
+  bindThrottleScope,
+  createMeasurementScope
+} from "@slashwho/application";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -89,6 +93,95 @@ describe("resolveCredentialOverrides", () => {
     expect(credentials.resolve).toHaveBeenCalledTimes(3);
     for (const call of credentials.resolve.mock.calls) {
       expect(call[2]).toBe(scope);
+    }
+  });
+});
+
+describe("a visitor's Blizzard token (#857)", () => {
+  /** One web request: its own overrides, read and measured on its own scope. */
+  async function visit(
+    secret: string,
+    source: "headers" | "account" = "headers"
+  ) {
+    const scope = createMeasurementScope();
+    const values = { clientId: "reuse-id", clientSecret: secret };
+    const request = new Request("https://example.test/api/dossiers", {
+      headers:
+        source === "headers"
+          ? {
+              "x-blizzard-client-id": values.clientId,
+              "x-blizzard-client-secret": values.clientSecret
+            }
+          : {}
+    });
+    let failed = false;
+    await attributeThrottlesTo({ correlationId: "c-1" }, async () => {
+      bindThrottleScope(scope);
+      const overrides = await resolveCredentialOverrides(
+        request,
+        source === "account" ? { kind: "account", accountId: "alice" } : null,
+        {
+          resolve: async (_account, provider) =>
+            provider === "blizzard" ? { values, version: 1 } : null
+        },
+        config,
+        scope
+      );
+      await overrides
+        .blizzard!.getCompletedAchievements({
+          region: "eu",
+          realm: "silvermoon",
+          name: "sentinel"
+        })
+        .catch(() => {
+          failed = true;
+        });
+    });
+    const { visitorTokenExchanges, visitorTokenReuses } = scope.totals();
+    return { failed, visitorTokenExchanges, visitorTokenReuses };
+  }
+
+  it("is reused by the visitor's next request, and never for another secret", async () => {
+    const records: unknown[] = [];
+    const keep = (record: unknown) => void records.push(record);
+    vi.spyOn(webLogger, "info").mockImplementation(keep);
+    vi.spyOn(webLogger, "warn").mockImplementation(keep);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (!String(input).endsWith("/token")) {
+        return Response.json({ achievements: [] });
+      }
+      const basic = new Headers(init?.headers).get("authorization")!.slice(6);
+      return Buffer.from(basic, "base64").toString() === "reuse-id:good-secret"
+        ? Response.json({ access_token: "reuse-token", expires_in: 86_400 })
+        : new Response("", { status: 401 });
+    });
+    try {
+      await expect(visit("good-secret")).resolves.toEqual({
+        failed: false,
+        visitorTokenExchanges: 1,
+        visitorTokenReuses: undefined
+      });
+      const reused = {
+        failed: false,
+        visitorTokenExchanges: undefined,
+        visitorTokenReuses: 1
+      };
+      await expect(visit("good-secret")).resolves.toEqual(reused);
+      // A key saved to an account takes the same path.
+      await expect(visit("good-secret", "account")).resolves.toEqual(reused);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(visit("bad-secret")).resolves.toEqual({
+          failed: true,
+          visitorTokenExchanges: 1,
+          visitorTokenReuses: undefined
+        });
+      }
+      expect(records).toHaveLength(2);
+      expect(JSON.stringify(records)).not.toMatch(
+        /reuse-(id|token)|(good|bad)-secret|[A-Za-z0-9+/]{43}=/
+      );
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 });

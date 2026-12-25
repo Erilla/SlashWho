@@ -197,6 +197,11 @@ const allowlist = new Set([
   // `timeoutFields` by the logger test.
   "blizzardTimeoutCalls",
   "warcraftLogsTimeoutCalls",
+  // How the request came by the OAuth tokens of a visitor's own key (#857):
+  // exchanges started, and tokens reused. Counts; pinned to
+  // `VISITOR_TOKEN_FIELDS` by the logger test.
+  "visitorTokenExchanges",
+  "visitorTokenReuses",
   // Upstream requests that failed, in total and by closed kind (#895).
   // Counts; pinned to `failureFields` by the logger test.
   "raiderIoFailedCalls",

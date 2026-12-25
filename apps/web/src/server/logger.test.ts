@@ -11,6 +11,7 @@ import {
   throttleFields,
   TIER_SEARCH_COUNT_FIELDS,
   timeoutFields,
+  VISITOR_TOKEN_FIELDS,
   WORK_MEMORY_FIELDS,
   WORK_USAGE_FIELDS
 } from "@slashwho/application";
@@ -177,6 +178,8 @@ const expectedPerformanceFields = [
   "warcraftLogsRetryAfterMaxMs",
   "blizzardTimeoutCalls",
   "warcraftLogsTimeoutCalls",
+  "visitorTokenExchanges",
+  "visitorTokenReuses",
   "raiderIoFailedCalls",
   "raiderIoFailedNetworkCalls",
   "raiderIoFailedAuthCalls",
@@ -775,6 +778,12 @@ it("allowlists every upstream timeout count a web request can be charged", () =>
   expect(timeoutFields.filter((field) => !allowedFields.has(field))).toEqual(
     []
   );
+});
+
+it("allowlists both visitor token counts (#857)", () => {
+  const fields: string[] = Object.values(VISITOR_TOKEN_FIELDS);
+  expect(fields).toEqual(["visitorTokenExchanges", "visitorTokenReuses"]);
+  expect(fields.filter((field) => !allowedFields.has(field))).toEqual([]);
 });
 
 it("writes every upstream_failure field and failure count (#895)", () => {
