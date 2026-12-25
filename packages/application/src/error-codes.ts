@@ -81,6 +81,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "evidence_cache_capacity",
   "evidence_job_credential_encryption_key_required",
   "evidence_phase_plan_invalid",
+  "evidence_phase_storage_diverged",
   "evidence_phase_transition_invalid",
   "evidence_phase_unknown",
   "evidence_points_budget_low",

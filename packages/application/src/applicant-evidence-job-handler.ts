@@ -1752,6 +1752,8 @@ export function createApplicantEvidenceJobHandler(
                     plan: phasePlan,
                     initialPhases: reservedPhases,
                     now,
+                    reload: async () =>
+                      (await evidence.listPhases?.(run.id)) ?? [],
                     persist: async (phases) => {
                       const changed = phases.filter(
                         (item) => item.state !== "pending"

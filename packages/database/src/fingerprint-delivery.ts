@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { CharacterKey } from "@slashwho/domain";
 import { lockFingerprintSweeps, lockRoot } from "./locks";
-import { withTransaction } from "./sql";
+import {
+  commitWithoutWaiting,
+  waitForDiskAtCommit,
+  withTransaction
+} from "./sql";
 import { createDiscoveryRunRepositories } from "./discovery-runs";
 import { createSnapshotRepositories } from "./snapshots";
 import {
@@ -116,7 +120,7 @@ function fencedPool(
     await bindAdmission(client);
     const fence = currentFence();
     if (!fence) return;
-    await client.query(
+    const consumed = await client.query(
       `UPDATE fingerprint_sweep_admissions a SET consumed_at = now()
       FROM discovery_runs r WHERE a.id = $1 AND r.id = a.discovery_run_id
         AND a.execution_token = $2 AND a.consumed_at IS NULL
@@ -126,6 +130,9 @@ function fencedPool(
               AND state.normalized_name = a.normalized_name AND state.continuation_failures >= 5)))`,
       [fence.admissionId, fence.token]
     );
+    // The write this ends with may be a charge, whose commit does not wait;
+    // retiring the delivery has to (#1029).
+    if (consumed.rowCount) await waitForDiskAtCommit(client);
     await client.query(
       `UPDATE fingerprint_sweep_reservations reservation
       SET released_at = now(), release_reason = 'delivery_consumed'
@@ -227,13 +234,15 @@ function executionRepositories(
         ]
       );
       const row = bound.rows[0];
-      if (row)
+      if (row) {
+        await waitForDiskAtCommit(client);
         fence = {
           admissionId: row.id,
           runId: input.runId,
           key,
           token: row.execution_token
         };
+      }
     }
   );
   const sweeps = createFingerprintSweepRepositories(scoped).fingerprintSweeps;
@@ -394,9 +403,12 @@ export function createFingerprintDeliveryRepository(
         : null;
     },
     async markDispatched(admissionId, at) {
+      // Lost in a database crash, the backlog sends the job again, and only one
+      // of the two deliveries is accepted (#1029).
       await pool.query(
         `UPDATE fingerprint_sweep_admissions SET dispatched_at = $2
-        WHERE id = $1 AND consumed_at IS NULL AND dispatched_at IS NULL`,
+        WHERE id = $1 AND consumed_at IS NULL AND dispatched_at IS NULL
+        RETURNING ${commitWithoutWaiting}`,
         [admissionId, at]
       );
     },

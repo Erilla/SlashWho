@@ -196,7 +196,8 @@ describe("evidence phase ledger", () => {
               throw new Error("character_evidence_phase_not_found");
           }
           for (const { id, state } of phases) stored.set(id, state);
-        }
+        },
+        reload: async () => [...stored].map(([id, state]) => ({ id, state }))
       });
       return { ledger, stored, writes, failing };
     }
@@ -324,6 +325,59 @@ describe("evidence phase ledger", () => {
       ).rejects.toThrow("write_failed");
       await ledger.skipPending();
       expect(stored.get("warcraft_logs_ranking_identities")).toBe("completed");
+    });
+
+    it("sends again what a database crash made storage forget (#1029)", async () => {
+      // Break caught: phase writes do not wait for the disk. With one start
+      // forgotten, storage refused its end and every later phase with it, so
+      // a run could publish Cutting Edges and still read as never collected.
+      const { ledger, stored } = storedLedger();
+      await ledger.transition("warcraft_logs_identity_resolution", "active");
+      await ledger.transition("warcraft_logs_identity_resolution", "completed");
+      await ledger.transition("warcraft_logs_history", "active");
+      stored.set("warcraft_logs_identity_resolution", "pending");
+      stored.set("warcraft_logs_history", "pending");
+
+      await ledger.transitionAll([
+        { id: "warcraft_logs_history", state: "limited", limitationCode: "x" },
+        { id: "warcraft_logs_tier_bests", state: "active" }
+      ]);
+      await ledger.transition("warcraft_logs_tier_bests", "completed");
+
+      expect(Object.fromEntries(stored)).toMatchObject({
+        warcraft_logs_identity_resolution: "completed",
+        warcraft_logs_history: "limited",
+        warcraft_logs_tier_bests: "completed"
+      });
+    });
+
+    it("does not notice when a phase's last move is forgotten", async () => {
+      // Accepted (#1029): nothing later touches the phase, so nothing is
+      // refused, and the progress shown stays a step behind. The one step read
+      // after publication, `blizzard_achievements` completed, is stored with a
+      // commit that waits for the disk instead.
+      const { ledger, stored } = storedLedger();
+      await ledger.transition("warcraft_logs_identity_resolution", "active");
+      await ledger.transition("warcraft_logs_identity_resolution", "completed");
+      stored.set("warcraft_logs_identity_resolution", "active");
+
+      await ledger.transition("warcraft_logs_history", "active");
+      await ledger.transition("warcraft_logs_history", "completed");
+      expect(Object.fromEntries(stored)).toMatchObject({
+        warcraft_logs_identity_resolution: "active",
+        warcraft_logs_history: "completed"
+      });
+    });
+
+    it("gives up when storage holds a state nothing may follow", async () => {
+      const { ledger, stored, writes } = storedLedger();
+      await ledger.transition("warcraft_logs_identity_resolution", "active");
+      // Nothing may follow `failed`, so storage refuses the second try too.
+      stored.set("warcraft_logs_identity_resolution", "failed");
+      await expect(
+        ledger.transition("warcraft_logs_identity_resolution", "completed")
+      ).rejects.toThrow("evidence_phase_storage_diverged");
+      expect(writes).toHaveLength(2);
     });
 
     it("resumes from stored phases, reopening a limited one", async () => {

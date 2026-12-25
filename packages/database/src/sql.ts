@@ -63,4 +63,30 @@ export function one<Row extends QueryResultRow>(
   return row;
 }
 
+/**
+ * For the `RETURNING` of a write whose commit need not wait for the disk
+ * (#1029): `synchronous_commit` off, for the transaction the write is in and no
+ * longer, so a pooled connection goes back as it was. In `RETURNING` it costs
+ * no round trip, works with or without an explicit BEGIN, and does nothing when
+ * the write touches no row.
+ *
+ * A committed write is visible to everyone at once either way. What changes is
+ * that a database crash can forget the last moments of them, about 0.6 s. WAL
+ * is flushed in order, so any later commit that waits saves these too.
+ *
+ * Never in a transaction with a publication, an account, key, session or
+ * suppression write, or anything another system is told of afterwards.
+ * `async-commit.test.ts` lists every use.
+ */
+export const commitWithoutWaiting =
+  "set_config('synchronous_commit', 'off', true)";
+
+/**
+ * Undoes `commitWithoutWaiting` for the rest of the current transaction, for a
+ * step that must be durable and may share one with a write that need not be.
+ */
+export async function waitForDiskAtCommit(client: PoolClient): Promise<void> {
+  await client.query("SET LOCAL synchronous_commit TO DEFAULT");
+}
+
 export type Queryable = Pick<Pool | PoolClient, "query">;
