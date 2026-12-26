@@ -12,7 +12,11 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ApplicantDossier, CharacterKey } from "@slashwho/contracts";
+import {
+  applicantDossierSchema,
+  type ApplicantDossier,
+  type CharacterKey
+} from "@slashwho/contracts";
 import {
   clearStoredCredentials,
   writeStoredCredentials
@@ -1001,6 +1005,53 @@ describe("DossierPageClient live evidence", () => {
       expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
     }
   );
+
+  it.each([
+    ["an empty body", ""],
+    ["a truncated body", JSON.stringify(expanded).slice(0, -40)],
+    ["a body that is not JSON", "<html></html>"],
+    ["no root", JSON.stringify({ ...expanded, root: undefined })],
+    ["no characters", JSON.stringify({ ...expanded, characters: undefined })],
+    ["no raids", JSON.stringify({ ...expanded, raids: undefined })],
+    [
+      "a boss state this page does not know",
+      JSON.stringify(expanded).replace('"state":"kill"', '"state":"withheld"')
+    ]
+  ])("reports %s as unexpected on the first read", async (_name, body) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body))
+    );
+    render(
+      <DossierPageClient
+        identity={identity}
+        initialDossier={null}
+        jobId={null}
+      />
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The dossier returned an unexpected response."
+    );
+    expect(screen.queryByText("Expanded evidence")).not.toBeInTheDocument();
+  });
+
+  it("does not run the full contract over a dossier it reads", async () => {
+    const full = vi.spyOn(applicantDossierSchema, "safeParse");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(expanded))
+    );
+    render(
+      <DossierPageClient
+        identity={identity}
+        initialDossier={null}
+        jobId={null}
+      />
+    );
+    expect(await screen.findByText("Expanded evidence")).toBeVisible();
+    expect(full).not.toHaveBeenCalled();
+    full.mockRestore();
+  });
 
   it("does not poll initially terminal evidence even with gathering research", async () => {
     vi.useFakeTimers();

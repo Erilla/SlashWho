@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  applicantDossierSchema,
   dossierBossEvidenceSchema,
   dossierRefreshResponseSchema,
   dossierResearchStatusSchema,
@@ -43,6 +42,7 @@ import {
 } from "../../../../../lib/boss-evidence-store";
 import { createConnectionsWatch } from "../../../../../lib/connections-watch";
 import { createDiscoveryJobPollSchedule } from "../../../../../lib/discovery-job-poll-schedule";
+import { dossierCheck } from "../../../../../lib/dossier-check";
 import { createEvidenceRunWatch } from "../../../../../lib/evidence-run-watch";
 import { patchEvidenceProgress } from "../../../../../lib/evidence-progress-patch";
 import { raiderIoCharacterUrl } from "../../../../../lib/dossier-path";
@@ -330,7 +330,7 @@ function DossierPageState({
   const readFullDossier = useCallback(
     async (path: string, init: DossierRequestInit = {}) => {
       const startedAt = performance.now();
-      const result = await fetchDossierApi(path, applicantDossierSchema, init);
+      const result = await fetchDossierApi(path, dossierCheck, init);
       if (result.kind === "ok")
         fullReadDurations.current.set(
           result.data,
@@ -464,15 +464,11 @@ function DossierPageState({
     // initial view in place.
     async function readKnownDossier() {
       const sequence = ++requestSequence.current;
-      const result = await fetchFirstDossierRead(
-        dossierApi,
-        applicantDossierSchema,
-        {
-          cache: "no-store",
-          headers: dossierReadHeaders("first"),
-          signal: controller.signal
-        }
-      );
+      const result = await fetchFirstDossierRead(dossierApi, dossierCheck, {
+        cache: "no-store",
+        headers: dossierReadHeaders("first"),
+        signal: controller.signal
+      });
       if (
         result.kind !== "ok" ||
         controller.signal.aborted ||
@@ -575,15 +571,11 @@ function DossierPageState({
 
     async function readCurrentOrStartResearch() {
       try {
-        const result = await fetchFirstDossierRead(
-          dossierApi,
-          applicantDossierSchema,
-          {
-            cache: "no-store",
-            headers: dossierReadHeaders("first"),
-            signal: controller.signal
-          }
-        );
+        const result = await fetchFirstDossierRead(dossierApi, dossierCheck, {
+          cache: "no-store",
+          headers: dossierReadHeaders("first"),
+          signal: controller.signal
+        });
         if (controller.signal.aborted) return;
         if (result.kind === "unexpected") {
           setError(unexpectedDossierMessage);
