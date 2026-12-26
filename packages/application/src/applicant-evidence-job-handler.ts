@@ -317,6 +317,8 @@ export type ApplicantEvidenceStore = {
   stagedCollection(runId: string): Promise<StagedEvidenceCollection | null>;
   /** Former names explicitly linked to this character by a reviewer. */
   historicAliases?(key: CharacterKey): Promise<readonly CharacterKey[]>;
+  /** Whether `historicAliases` leaves one out for an active suppression. */
+  withholdsHistoricAlias?(key: CharacterKey): Promise<boolean>;
   /**
    * Remembers the stable Warcraft Logs character ID the run's key resolved to.
    * Optional so a store without it still collects, reading by name.
@@ -1742,6 +1744,10 @@ export function createApplicantEvidenceJobHandler(
         activeContext.signal.throwIfAborted();
         const historicAliases =
           (await evidence.historicAliases?.(run.key)) ?? [];
+        // A former name that is not read cannot confirm what was stored
+        // through it, so stored reports the scan does not meet are carried.
+        const aliasWithheld =
+          (await evidence.withholdsHistoricAlias?.(run.key)) ?? false;
         const {
           parseOnlyResume,
           targeted,
@@ -2143,7 +2149,7 @@ export function createApplicantEvidenceJobHandler(
                       ),
                       // One request is one page, with none left to re-read
                       // with. What it leaves unread is carried instead (#847).
-                      ...(requestCap === 1
+                      ...(requestCap === 1 || aliasWithheld
                         ? { leaveStoredReportsUnread: true }
                         : {})
                     }

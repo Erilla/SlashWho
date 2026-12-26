@@ -4,6 +4,8 @@ Removal means internal suppression from future discovery and dossier reads. It d
 
 A removed character is also hidden from other characters' dossiers: they no longer appear on any Raider.IO kill roster. Their roster rows are kept, and filtered out whenever a dossier is read, so the roster's player and role counts still include them. When the suppression expires, they appear on those rosters again.
 
+Former names follow the same rules as connected characters. While a character is suppressed, its name is not shown as another character's former name, not searched for in Warcraft Logs, and not accepted as a new one. Existing links are kept and filtered when read, so they return when the suppression expires. A tier best that links to that name's rankings page is left out too. Kills already collected through the name stay on the connected character's dossier, without the name.
+
 ## Connecting the maintainer shell
 
 `ops:removals` is a repository command that runs on the maintainer's machine, so it needs a `DATABASE_URL` that resolves from outside Railway's network.

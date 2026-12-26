@@ -9,6 +9,7 @@ import { getContainer } from "../../../../../../../server/container";
 import {
   apiError,
   jsonNoStore,
+  publicReadAuthorizationResponse,
   resolveCharacterRoute,
   withHttpRequest
 } from "../../../../../../../server/http";
@@ -57,7 +58,11 @@ async function change(
     } catch {
       return apiError("invalid_character_url");
     }
-    const { dossiers } = await getContainer();
+    const { dossiers, searches } = await getContainer();
+    const refusal = publicReadAuthorizationResponse(
+      await searches.authorizeConnectionMutation(request.headers, scope)
+    );
+    if (refusal) return refusal;
     const result =
       method === "POST"
         ? await dossiers.addHistoricAlias(
