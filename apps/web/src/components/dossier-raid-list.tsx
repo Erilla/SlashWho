@@ -96,7 +96,12 @@ function ReportLinks({
   detail: KillDetail | undefined;
   failed: boolean;
 }) {
-  if (!detail)
+  // The reports of a menu that is open. A newer dossier takes a panel's
+  // evidence away until it has been read again, which must not take a menu
+  // out of the visitor's hands (#1058). Anything not in use shows as loading.
+  const [inUse, setInUse] = useState<readonly DossierReport[] | null>(null);
+  const reports = detail?.reports ?? (failed ? null : inUse);
+  if (!reports)
     return (
       <UnreadReports
         evidenceState="kill"
@@ -106,8 +111,10 @@ function ReportLinks({
     );
   // Display text for an empty list: a kill with no public report, such as one
   // known only from Raider.IO's logged encounter (#732). Never a count of 0.
-  if (detail.reports.length === 0) return <>{NO_PUBLIC_LOGS}</>;
-  return <ReportControl evidenceState="kill" reports={detail.reports} />;
+  if (reports.length === 0) return <>{NO_PUBLIC_LOGS}</>;
+  return (
+    <ReportControl evidenceState="kill" onUse={setInUse} reports={reports} />
+  );
 }
 
 /**
@@ -138,13 +145,14 @@ function UnreadReports({
   );
 }
 
-function ReportControl({
-  evidenceState,
-  reports
-}: {
+type ReportControlProps = Readonly<{
   evidenceState: "kill" | "wipe";
   reports: readonly DossierReport[];
-}) {
+  /** Told the reports of a menu while it is open, and `null` once it is not. */
+  onUse?: ((reports: readonly DossierReport[] | null) => void) | undefined;
+}>;
+
+function ReportControl({ evidenceState, reports, onUse }: ReportControlProps) {
   if (reports.length === 1) {
     return (
       <UpstreamIconLink
@@ -155,7 +163,9 @@ function ReportControl({
       />
     );
   }
-  return <ReportMenu evidenceState={evidenceState} reports={reports} />;
+  return (
+    <ReportMenu evidenceState={evidenceState} onUse={onUse} reports={reports} />
+  );
 }
 
 function reportName(report: {
@@ -186,13 +196,16 @@ function guildReportsFirst(reports: readonly DossierReport[]) {
   );
 }
 
-function ReportMenu({
-  evidenceState,
-  reports
-}: {
-  evidenceState: "kill" | "wipe";
-  reports: readonly DossierReport[];
-}) {
+/** Closes the report menu that opened last; one is open at a time. */
+let closeLastMenu: (() => void) | null = null;
+
+/**
+ * Opens on hover, focus or a click. Focus outranks the pointer: a menu stays
+ * open while it or its trigger holds focus, wherever the pointer or the page
+ * moves (#1058), and hovering another trigger then opens nothing. Clicking or
+ * focusing that trigger does, because it moves the focus.
+ */
+function ReportMenu({ evidenceState, reports, onUse }: ReportControlProps) {
   const [open, setOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState<{
     left: number;
@@ -209,12 +222,23 @@ function ReportMenu({
 
   useEffect(() => setIsBrowser(true), []);
 
-  useEffect(
-    () => () => {
-      if (closeTimer.current !== null) clearTimeout(closeTimer.current);
-    },
-    []
-  );
+  const cancelClose = useCallback(() => {
+    if (closeTimer.current !== null) clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+  }, []);
+  const closeMenu = useCallback(() => {
+    cancelClose();
+    if (closeLastMenu === closeMenu) closeLastMenu = null;
+    setOpen(false);
+  }, [cancelClose]);
+
+  useEffect(() => closeMenu, [closeMenu]);
+
+  useEffect(() => {
+    if (!open || !onUse) return;
+    onUse(reports);
+    return () => onUse(null);
+  }, [onUse, open, reports]);
 
   useEffect(() => {
     if (!open) {
@@ -258,30 +282,32 @@ function ReportMenu({
     };
   }, [count, open]);
 
-  const cancelClose = () => {
-    if (closeTimer.current !== null) {
-      clearTimeout(closeTimer.current);
-      closeTimer.current = null;
-    }
-  };
-  const openMenu = () => {
-    cancelClose();
-    setOpen(true);
-  };
-  const closeMenu = () => {
-    cancelClose();
-    setOpen(false);
-  };
-  const scheduleClose = () => {
-    cancelClose();
-    closeTimer.current = setTimeout(closeMenu, 120);
-  };
   const containsMenuFocus = (target: EventTarget | null) =>
     target instanceof Node &&
     (triggerRef.current?.contains(target) || menuRef.current?.contains(target));
+  const openMenu = () => {
+    cancelClose();
+    if (closeLastMenu !== closeMenu) closeLastMenu?.();
+    closeLastMenu = closeMenu;
+    setOpen(true);
+  };
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimer.current = setTimeout(() => {
+      if (!containsMenuFocus(document.activeElement)) closeMenu();
+    }, 120);
+  };
 
   return (
-    <span className="dossier-report-menu">
+    <span
+      className="dossier-report-menu"
+      // Reaches here from the menu as well, though it is drawn elsewhere.
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        triggerRef.current?.focus();
+        closeMenu();
+      }}
+    >
       <button
         aria-controls={menuId}
         aria-describedby={tooltipId}
@@ -291,12 +317,20 @@ function ReportMenu({
         onBlur={(event) => {
           if (!containsMenuFocus(event.relatedTarget)) scheduleClose();
         }}
-        onClick={openMenu}
-        onFocus={openMenu}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") closeMenu();
+        onClick={(event) => {
+          // Safari does not focus a button that is clicked.
+          event.currentTarget.focus();
+          openMenu();
         }}
-        onPointerEnter={openMenu}
+        onFocus={openMenu}
+        onPointerEnter={() => {
+          if (
+            !document.activeElement?.closest(
+              ".dossier-report-menu-list, .dossier-report-menu-trigger[aria-expanded=true]"
+            )
+          )
+            openMenu();
+        }}
         onPointerLeave={scheduleClose}
         ref={triggerRef}
         type="button"

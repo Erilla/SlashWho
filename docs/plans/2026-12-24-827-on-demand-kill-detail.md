@@ -185,4 +185,6 @@ Commits: #826's duplicates; the version; the smaller load; the detail read; the 
 1. #826 is included, as its own commit.
 2. Any version that is not current is refused.
 3. On an update, an open panel shows "loading" rather than old evidence.
+   One exception since #1058: a kill's report menu that is open keeps its links
+   until the new ones are read, or the read fails.
 4. The known difference in section 5 is accepted.
