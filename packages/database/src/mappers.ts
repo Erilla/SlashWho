@@ -1,4 +1,8 @@
-import type { EvidenceRunOrigin, PublicErrorCode } from "@slashwho/contracts";
+import type {
+  DiscoveryStart,
+  EvidenceRunOrigin,
+  PublicErrorCode
+} from "@slashwho/contracts";
 import type { CharacterKey } from "@slashwho/domain";
 import type {
   Account,
@@ -36,6 +40,7 @@ export interface RunRow {
   completed_at: Date | null;
   snapshot_id: string | null;
   completion_seen_at: Date | null;
+  started_from: DiscoveryStart | null;
 }
 
 export interface OperatorRow {
@@ -306,6 +311,7 @@ export function mapRun(row: RunRow): DiscoveryRun {
     startedAt: row.started_at,
     completedAt: row.completed_at,
     snapshotId: row.snapshot_id,
+    startedFrom: row.started_from,
     completionSeenAt: row.completion_seen_at
   };
 }

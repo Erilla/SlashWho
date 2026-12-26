@@ -23,6 +23,21 @@ describe("allowlistedRecord", () => {
     });
   });
 
+  it("keeps an event's own fields on that event alone", () => {
+    const record = allowlistedRecord(fields, {
+      eventFields: new Map([["sweep_queued", new Set(["name"])]]),
+      reportDropped: true
+    });
+    expect(record({ event: "sweep_queued", name: "root", realm: "r" })).toEqual(
+      { event: "sweep_queued", name: "root", droppedFields: ["realm"] }
+    );
+    expect(record({ event: "http_request", name: "root" })).toEqual({
+      event: "http_request",
+      droppedFields: ["name"]
+    });
+    expect(record({ name: "root" })).toEqual({ droppedFields: ["name"] });
+  });
+
   it("sanitizes only what it kept", () => {
     const seen: Record<string, unknown>[] = [];
     const record = allowlistedRecord(fields, {

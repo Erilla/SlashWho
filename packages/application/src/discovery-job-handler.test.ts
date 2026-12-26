@@ -1,6 +1,7 @@
 import { levelOf, recordingLogger } from "./test-support/recording-logger";
 import type {
   CreateSnapshotInput,
+  DiscoveryCycleCost,
   DiscoveryRun,
   FingerprintAdmission,
   FingerprintSweepCursor,
@@ -166,6 +167,7 @@ function createMemoryRepositories(): Repositories {
       limitationCode: string | null;
       historicalGuilds: readonly CharacterGuild[];
       excludedTournamentCharacterIds: readonly string[];
+      publishedCycles: number;
     }
   >();
   // Mirrors `fingerprint_sweep_states.continuation_failures`: incremented by a
@@ -615,7 +617,7 @@ function createMemoryRepositories(): Repositories {
       async collectedKeys() {
         return [];
       },
-      async recordHistoricRankLookup() {},
+      async recordHistoricRankLookups() {},
       async listResumable() {
         return [];
       },
@@ -725,6 +727,7 @@ function createMemoryRepositories(): Repositories {
     cursor: FingerprintSweepCursor
   ) {
     if (cursor.advanced) continuationFailures.delete(keyId(key));
+    const previous = sweepCursors.get(keyId(key));
     if (cursor.resumeAfter === null) {
       sweepCursors.delete(keyId(key));
       return;
@@ -736,7 +739,9 @@ function createMemoryRepositories(): Repositories {
       limitationCode: cursor.limitationCode,
       historicalGuilds: cursor.historicalGuilds ?? [],
       excludedTournamentCharacterIds:
-        cursor.excludedTournamentCharacterIds ?? []
+        cursor.excludedTournamentCharacterIds ?? [],
+      publishedCycles:
+        previous?.runId === runId ? previous.publishedCycles + 1 : 1
     });
   }
 
@@ -1959,6 +1964,25 @@ describe("discovery job handler", () => {
     expect(sweptKeys).toEqual([]);
   });
 
+  it("says what started the run, on its record (#881)", async () => {
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const claim = repositories.runs.claim.bind(repositories.runs);
+    repositories.runs.claim = async (id, attempt) => {
+      const claimed = await claim(id, attempt);
+      return claimed && { ...claimed, startedFrom: "sweep" };
+    };
+    const events: Record<string, unknown>[] = [];
+
+    await handlerFor(repositories, new MutableGateway(), {
+      logger: recordingLogger((event) => events.push(event))
+    }).execute(run.id, delivery());
+
+    expect(events).toEqual([
+      expect.objectContaining({ event: "discovery_run", startedFrom: "sweep" })
+    ]);
+  });
+
   it("emits one allowlisted operational record per completed discovery", async () => {
     // Break caught: a production discovery could succeed or fail with nothing
     // operable in the logs, or could log private lookup values while becoming visible.
@@ -1978,6 +2002,7 @@ describe("discovery job handler", () => {
         region: "eu",
         realm: "silvermoon",
         name: "root",
+        startedFrom: null,
         attempt: 2,
         outcome: "snapshot",
         state: "complete",
@@ -1992,8 +2017,15 @@ describe("discovery job handler", () => {
         fingerprintUsedRequests: 0,
         fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0,
-        fingerprintSetupMs: 0,
-        fingerprintSetupRequests: 0,
+        fingerprintSetupMs: null,
+        fingerprintSetupRequests: null,
+        fingerprintSweepMs: null,
+        fingerprintReservationId: null,
+        fingerprintContinuation: false,
+        fingerprintCycleIndex: 1,
+        fingerprintHistoricalGuilds: null,
+        fingerprintEligibleCandidates: null,
+        fingerprintRemainingCandidates: null,
         dbMs: 0,
         dbCallMs: 0,
         // A redelivery resets the guild-read count an earlier attempt stored.
@@ -2323,6 +2355,7 @@ describe("discovery job handler", () => {
         region: "eu",
         realm: "silvermoon",
         name: "root",
+        startedFrom: null,
         attempt: 1,
         outcome: "character_not_found",
         state: null,
@@ -2337,8 +2370,15 @@ describe("discovery job handler", () => {
         fingerprintUsedRequests: 0,
         fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0,
-        fingerprintSetupMs: 0,
-        fingerprintSetupRequests: 0,
+        fingerprintSetupMs: null,
+        fingerprintSetupRequests: null,
+        fingerprintSweepMs: null,
+        fingerprintReservationId: null,
+        fingerprintContinuation: false,
+        fingerprintCycleIndex: 1,
+        fingerprintHistoricalGuilds: null,
+        fingerprintEligibleCandidates: null,
+        fingerprintRemainingCandidates: null,
         dbMs: 0,
         dbCallMs: 0,
         dbCalls: 5,
@@ -4114,6 +4154,262 @@ function recordingConnections() {
   };
 }
 
+describe("what each cycle cost (#883)", () => {
+  const costsOf = (repositories: Repositories) => {
+    const costs: DiscoveryCycleCost[] = [];
+    const store = {
+      record: vi.fn(async (cost: DiscoveryCycleCost) => {
+        costs.push(cost);
+      }),
+      clearExpired: vi.fn(async () => 0)
+    };
+    repositories.discoveryCycleCosts = store;
+    return { costs, store };
+  };
+
+  it("records a first cycle and the continuation that follows it", async () => {
+    // Break caught: a chain's cost could only be rebuilt from rotating logs,
+    // which never said which cycle a line was or how much roster it had left.
+    const harness = handlerHarness({
+      roster: rosterOf(100),
+      sweepRequestCap: 50
+    });
+    const { costs } = costsOf(harness.repositories);
+    await harness.handler.execute(harness.runId);
+    await harness.handler.execute(
+      harness.runId,
+      undefined,
+      continuation(harness)
+    );
+    await harness.handler.execute(
+      harness.runId,
+      undefined,
+      continuation(harness)
+    );
+
+    // A roster read is two requests and the root's one, leaving 47 candidates.
+    expect(costs).toMatchObject([
+      {
+        runId: harness.runId,
+        reservationId: "harness-reservation-1",
+        continuation: false,
+        cycleIndex: 1,
+        outcome: "snapshot",
+        failure: null,
+        failureStatus: null,
+        requestsUsed: 50,
+        historicalGuilds: 0,
+        eligibleCandidates: 100,
+        remainingCandidates: 53,
+        blizzardCalls: 49
+      },
+      {
+        reservationId: "harness-reservation-2",
+        continuation: true,
+        cycleIndex: 2,
+        eligibleCandidates: 53,
+        remainingCandidates: 6
+      },
+      {
+        reservationId: "harness-reservation-3",
+        continuation: true,
+        cycleIndex: 3,
+        eligibleCandidates: 6,
+        remainingCandidates: 0
+      }
+    ]);
+    for (const cost of costs) {
+      expect(cost.setupMs).toEqual(expect.any(Number));
+      expect(cost.sweepMs).toEqual(expect.any(Number));
+      expect(cost.dbCalls).toBeGreaterThan(0);
+    }
+  });
+
+  it("carries the same figures as the log record", async () => {
+    const harness = handlerHarness({
+      roster: rosterOf(10),
+      sweepRequestCap: 50
+    });
+    const { costs } = costsOf(harness.repositories);
+    const events: Record<string, unknown>[] = [];
+    let clock = 0;
+    await handlerFor(harness.repositories, new MutableGateway(), {
+      blizzardGateway: harness.blizzardGateway,
+      logger: recordingLogger((event) => events.push(event)),
+      monotonic: () => (clock += 1)
+    }).execute(harness.runId, delivery());
+
+    const line = events.find((event) => event.event === "discovery_run")!;
+    expect(costs).toEqual([
+      {
+        runId: line.runId,
+        reservationId: line.fingerprintReservationId,
+        attempt: line.attempt,
+        continuation: line.fingerprintContinuation,
+        cycleIndex: line.fingerprintCycleIndex,
+        outcome: line.outcome,
+        failure: null,
+        failureStatus: null,
+        requestsUsed: line.fingerprintUsedRequests,
+        historicalGuilds: line.fingerprintHistoricalGuilds,
+        eligibleCandidates: line.fingerprintEligibleCandidates,
+        remainingCandidates: line.fingerprintRemainingCandidates,
+        durationMs: line.durationMs,
+        queueWaitMs: line.queueWaitMs,
+        setupMs: line.fingerprintSetupMs,
+        sweepMs: line.fingerprintSweepMs,
+        blizzardCalls: line.blizzardCalls,
+        blizzardCallMs: line.blizzardCallMs,
+        blizzardMaxCallMs: line.blizzardMaxCallMs,
+        // The fake has no limiter, so nothing measured a wait.
+        blizzardLimiterWaitMs: null,
+        dbCalls: line.dbCalls,
+        dbMs: line.dbMs
+      }
+    ]);
+    expect(costs[0]!.sweepMs).toBeGreaterThan(0);
+  });
+
+  it("records a failed attempt beside its retry, leaving what it never measured null", async () => {
+    // Break caught: a failed attempt's figures overwritten by the retry's, or
+    // a roster never listed stored as an empty one.
+    const harness = handlerHarness({ roster: rosterOf(10) });
+    const { costs } = costsOf(harness.repositories);
+    vi.spyOn(harness.blizzardGateway, "getGuildRoster").mockRejectedValueOnce(
+      Object.assign(new Error("blizzard_forbidden"), { kind: "forbidden" })
+    );
+    await expect(
+      harness.handler.execute(harness.runId, delivery(1))
+    ).rejects.toMatchObject({ retryable: true });
+    await harness.handler.execute(harness.runId, delivery(2));
+
+    expect(costs).toMatchObject([
+      {
+        reservationId: "harness-reservation-1",
+        attempt: 1,
+        cycleIndex: 1,
+        outcome: "retrying",
+        failure: "forbidden",
+        failureStatus: "4xx",
+        setupMs: expect.any(Number),
+        eligibleCandidates: null,
+        remainingCandidates: null,
+        sweepMs: null
+      },
+      {
+        reservationId: "harness-reservation-2",
+        attempt: 2,
+        cycleIndex: 1,
+        outcome: "snapshot",
+        failure: null,
+        eligibleCandidates: 10
+      }
+    ]);
+  });
+
+  it("records an attempt that ended before it held a reservation", async () => {
+    const repositories = createMemoryRepositories();
+    const { costs } = costsOf(repositories);
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const gateway = new MutableGateway();
+    gateway.failure = Object.assign(new Error("raiderio_transient"), {
+      kind: "transient",
+      status: 503
+    });
+    await expect(
+      handlerFor(repositories, gateway).execute(run.id, delivery())
+    ).rejects.toMatchObject({ retryable: true });
+
+    expect(costs).toMatchObject([
+      {
+        reservationId: null,
+        outcome: "retrying",
+        failure: "transient",
+        failureStatus: "5xx",
+        requestsUsed: 0,
+        historicalGuilds: null,
+        setupMs: null,
+        blizzardCalls: null,
+        blizzardCallMs: null,
+        blizzardMaxCallMs: null
+      }
+    ]);
+  });
+
+  it("gives a continuation that found no chain no cycle number", async () => {
+    const harness = handlerHarness({ roster: rosterOf(10) });
+    await harness.handler.execute(harness.runId);
+    const { costs } = costsOf(harness.repositories);
+    await harness.handler.execute(
+      harness.runId,
+      undefined,
+      continuation(harness)
+    );
+    expect(costs).toMatchObject([
+      {
+        outcome: "continuation_without_cursor",
+        continuation: true,
+        cycleIndex: null,
+        reservationId: null
+      }
+    ]);
+  });
+
+  it("changes nothing about a run whose cost cannot be stored", async () => {
+    const harness = handlerHarness({ roster: rosterOf(10) });
+    const { store } = costsOf(harness.repositories);
+    const events: Record<string, unknown>[] = [];
+    const order: string[] = [];
+    store.record.mockImplementation(async () => {
+      order.push(
+        (await harness.repositories.snapshots.getCurrent(rootKey))
+          ? "published"
+          : "unpublished"
+      );
+      throw new Error("private-value");
+    });
+    await handlerFor(harness.repositories, new MutableGateway(), {
+      blizzardGateway: harness.blizzardGateway,
+      logger: recordingLogger((event) => events.push(event))
+    }).execute(harness.runId, delivery());
+
+    // Only ever written once the snapshot is out.
+    expect(order).toEqual(["published"]);
+    await expect(
+      harness.repositories.runs.find(harness.runId)
+    ).resolves.toMatchObject({ status: "complete", attempt: 1 });
+    expect(events.map((event) => event.event)).toEqual([
+      "discovery_run",
+      "discovery_cycle_cost_record_failed"
+    ]);
+    expect(JSON.stringify(events)).not.toContain("private-value");
+  });
+
+  it("stops waiting for a cost that does not store", async () => {
+    // Break caught: a hung write would hold a finished run's worker slot.
+    const harness = handlerHarness({ roster: rosterOf(10) });
+    const { store } = costsOf(harness.repositories);
+    store.record.mockImplementation(() => new Promise(() => {}));
+    const events: Record<string, unknown>[] = [];
+    vi.useFakeTimers();
+    try {
+      const execution = handlerFor(harness.repositories, new MutableGateway(), {
+        blizzardGateway: harness.blizzardGateway,
+        logger: recordingLogger((event) => events.push(event))
+      }).execute(harness.runId, delivery());
+      await vi.advanceTimersByTimeAsync(1_000);
+      await execution;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(events.at(-1)).toMatchObject({
+      event: "discovery_cycle_cost_record_failed",
+      errorCode: "discovery_cycle_cost_record_timed_out"
+    });
+  });
+});
+
 describe("observation writes after publication", () => {
   it("writes a Raider.IO publication after it commits", async () => {
     const repositories = createMemoryRepositories();
@@ -4290,6 +4586,46 @@ describe("observation writes after publication", () => {
       family: "fingerprint",
       decision: "added_only",
       reason: "unread"
+    });
+  });
+
+  it("reads a former guild on an accented realm by Blizzard's realm slug", async () => {
+    // Break caught: Warcraft Logs' accented spelling reached the Blizzard
+    // client, which refused it, so every run of the character failed (#1039).
+    const harness = handlerHarness({ roster: rosterOf(1) });
+    harness.repositories.evidence.getCompleted = async () =>
+      ({
+        kills: ["aggra-português", "Aggra-Portugues", "pozzo-delleternità"].map(
+          (realm) => ({ guild: { name: "Old Guild", region: "eu", realm } })
+        )
+      }) as never;
+
+    await harness.handler.execute(harness.runId);
+
+    expect(harness.blizzardGateway.historicalGuildRosterCalls).toEqual([
+      "eu/aggra-portugues/Old Guild",
+      "eu/pozzo-delleternita/Old Guild"
+    ]);
+    expect(harness.snapshots.created).toHaveLength(1);
+  });
+
+  it("publishes when a former guild cannot be addressed", async () => {
+    const harness = handlerHarness({ roster: rosterOf(1) });
+    const connections = recordingConnections();
+    harness.repositories.characterConnections = connections.repository;
+    harness.repositories.evidence.getCompleted = async () =>
+      ({
+        kills: [{ guild: { name: "Gone", region: "eu", realm: "гордунни" } }]
+      }) as never;
+
+    await harness.handler.execute(harness.runId);
+
+    expect(harness.blizzardGateway.historicalGuildRosterCalls).toEqual([]);
+    expect(harness.snapshots.created).toHaveLength(1);
+    expect(connections.writes[0]!.families[1]).toMatchObject({
+      family: "fingerprint",
+      decision: "added_only",
+      reason: "skipped_guild"
     });
   });
 

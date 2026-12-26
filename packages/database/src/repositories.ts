@@ -2,6 +2,7 @@ import type {
   DiscoveryRunStatus,
   EvidenceRunOrigin,
   EvidenceRunRequestOrigin,
+  DiscoveryStart,
   FingerprintReleaseReason,
   PublicErrorCode,
   SnapshotState
@@ -18,12 +19,7 @@ import type { GroupReadRepository } from "./group-reads";
 import type { SweepProgress } from "./sweep-progress";
 
 export type CallerClass = "anonymous" | "bot";
-/**
- * What started a discovery run nobody's API key did (#886): a visitor's
- * search, a page refreshing the stale group it opened, a character added to a
- * dossier, or a dossier visit that found a sweep due. A closed set.
- */
-export type DiscoveryStart = "search" | "page" | "connection" | "sweep";
+export type { DiscoveryStart };
 export type EvidenceRunStatus =
   "queued" | "running" | "retrying" | "complete" | "partial" | "failed";
 export type DiscoverySource =
@@ -43,6 +39,8 @@ export interface DiscoveryRun {
   startedAt: Date | null;
   completedAt: Date | null;
   snapshotId: string | null;
+  /** What started the run; null when nothing recorded it. */
+  startedFrom?: DiscoveryStart | null;
   /** When a page was first told the run had finished (#886); null if none was. */
   completionSeenAt?: Date | null;
 }
@@ -1718,10 +1716,18 @@ export interface EvidenceRepository {
    * for members past the display ceiling (#939).
    */
   collectedKeys(keys: readonly CharacterKey[]): Promise<CharacterKey[]>;
-  /** Records a successful legacy rank fallback on the published kill itself. */
-  recordHistoricRankLookup(
-    killId: string,
-    rank: number | null,
+  /**
+   * Records answered legacy rank lookups on the published kills themselves, in
+   * one statement (#822). A null rank means Raider.IO was asked and has none;
+   * a kill it could not answer for must be left out.
+   *
+   * A kill already checked, or not on a published run, is left alone, and a
+   * stored rank is never replaced. A kill another transaction holds is passed
+   * over and stays unchecked unless that one records it, so a later read
+   * retries it.
+   */
+  recordHistoricRankLookups(
+    lookups: readonly Readonly<{ killId: string; rank: number | null }>[],
     checkedAt: Date
   ): Promise<void>;
   /**
@@ -1900,11 +1906,13 @@ export interface EvidenceRepository {
   }): Promise<Readonly<{ settled: number; active: number }>>;
   /**
    * Persisted runs, projected only to the fields the operator monitor displays:
-   * every unsettled and failed run, plus the `completedLimit` most recently
-   * completed ones. Completed runs accumulate forever, so they alone are paged.
+   * every active run, plus the `completedLimit` most recently completed and
+   * the `failedLimit` most recently failed ones. Both settled sets accumulate
+   * forever, so each is limited by its own; active runs are never cut short.
    */
   listForMonitor(options: {
     completedLimit: number;
+    failedLimit: number;
   }): Promise<readonly EvidenceMonitorRun[]>;
   /**
    * Every run `reserve` currently counts as active, oldest first, with the two
@@ -2066,6 +2074,8 @@ export interface FingerprintSweepRepository {
      */
     runId: string;
     limitationCode: string | null;
+    /** How many of that run's cycles have published (#883). */
+    publishedCycles: number;
   } | null>;
   /**
    * Counts one continuation cycle that re-enqueued without advancing the
@@ -2137,7 +2147,11 @@ export interface SearchReservationRepository {
      * this call creates. A value that is not a uuid is written as null.
      */
     correlationId?: string | null | undefined;
-    /** What asked for this run (#886), written only on a run this creates. */
+    /**
+     * What asked for this run (#886). A run this creates keeps it as its start,
+     * which nothing rewrites. When a `search` or `page` joins an active run no
+     * visitor's page started, the first of them is kept beside it (#881).
+     */
     startedFrom?: DiscoveryStart | undefined;
   }): Promise<SearchReservationResult>;
   checkAllowance?(input: {
@@ -2628,6 +2642,8 @@ export interface Repositories {
   groupReads: GroupReadRepository;
   /** Optional so test repositories need not carry it; waits then show no time. */
   evidenceWaits?: import("./evidence-waits").EvidenceWaitRepository;
+  /** Optional for the same reason; a run without it records no cost. */
+  discoveryCycleCosts?: import("./discovery-cycle-costs").DiscoveryCycleCostRepository;
   fingerprintDeliveries?: import("./fingerprint-delivery").FingerprintDeliveryRepository;
   /** Optional for the same reason; a web without it keeps no timings. */
   webRequestTimings?: import("./web-request-timings").WebRequestTimingRepository;

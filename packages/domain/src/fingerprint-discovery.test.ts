@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { CharacterKey } from "./character-key";
 import {
+  canonicalCharacterId,
   discoverFingerprintMatches,
   type FingerprintCandidate,
   type FingerprintGateway
@@ -293,6 +294,67 @@ describe("discoverFingerprintMatches", () => {
     expect(outcome).toMatchObject({
       kind: "matched",
       skippedHistoricalGuilds: 1
+    });
+  });
+
+  it.each([
+    ["a realm outside the slug form", { name: "Gone", realm: "гордунни" }],
+    ["a realm still accented", { name: "Gone", realm: "aggra-português" }],
+    ["no name", { name: " ", realm: "draenor" }]
+  ])(
+    "skips and counts a historical guild with %s, never asking for it",
+    async (_reason, identity) => {
+      // Break caught: the client refused such a guild with an error that is not
+      // a "not found", so one stored guild failed every run of the root (#1039).
+      const kept = { name: "Kept", region: "eu" as const, realm: "draenor" };
+      const gateway = gatewayFor([], {
+        [keyId(root)]: fingerprint(200),
+        [keyId(matchingKey)]: fingerprint(200)
+      });
+      const asked = vi.fn(async () => [candidate(matchingKey)]);
+      const outcome = await discoverFingerprintMatches(
+        root,
+        { ...gateway, getGuildRosterByIdentity: asked },
+        {
+          ...options,
+          requestCap: 10,
+          historicalGuilds: [{ ...identity, region: "eu" }, kept]
+        }
+      );
+
+      expect(outcome).toMatchObject({
+        kind: "matched",
+        characters: [{ key: matchingKey }],
+        skippedHistoricalGuilds: 1
+      });
+      expect(asked.mock.calls).toEqual([[kept, undefined]]);
+    }
+  );
+
+  it.each([
+    ["an upstream failure", { kind: "transient", status: 503 }],
+    ["a fault of our own", new Error("invalid_guild_identity")]
+  ])("still fails on %s for a guild it can address", async (_reason, error) => {
+    const gateway = gatewayFor([], { [keyId(root)]: fingerprint(200) });
+    const outcome = await discoverFingerprintMatches(
+      root,
+      {
+        ...gateway,
+        getGuildRosterByIdentity: async () => {
+          throw error;
+        }
+      },
+      {
+        ...options,
+        requestCap: 10,
+        retryDelayMs: () => 0,
+        historicalGuilds: [{ name: "Kept", region: "eu", realm: "draenor" }]
+      }
+    );
+
+    expect(outcome).toMatchObject({
+      kind: "failure",
+      code: "upstream_unavailable"
     });
   });
 
@@ -1495,6 +1557,72 @@ describe("discoverFingerprintMatches", () => {
       const own = setupGateway({}, () => 5);
       await sweep(own.gateway, { requestCap: 7 });
       expect(own.seen.peak).toBe(1);
+    });
+
+    it("counts the candidates listed, and those left past the cursor (#883)", async () => {
+      // Break caught: a chain's cost could not say how much of a roster each
+      // cycle had to read, or how much it left to the next.
+      const members = Array.from({ length: 6 }, (_, index) =>
+        key(`member${String.fromCharCode(97 + index)}`)
+      );
+      // The root and another region's character are listed but never read.
+      const roster = [
+        root,
+        { ...members[0]!, region: "us" as const },
+        ...members
+      ].map((member) => candidate(member));
+      const gateway = gatewayFor(roster, {
+        [keyId(root)]: fingerprint(200),
+        ...Object.fromEntries(
+          members.map((member) => [keyId(member), fingerprint(1)])
+        )
+      });
+      const counts = async (
+        overrides: Partial<Parameters<typeof discoverFingerprintMatches>[2]>,
+        from = gateway
+      ) => {
+        const seen: { eligible: number; remaining: number }[] = [];
+        const outcome = await discoverFingerprintMatches(root, from, {
+          ...options,
+          onCandidates: (count) => seen.push(count),
+          retryDelayMs: () => 0,
+          ...overrides
+        });
+        return { kind: outcome.kind, last: seen.at(-1) };
+      };
+
+      expect(await counts({ requestCap: 100 })).toEqual({
+        kind: "matched",
+        last: { eligible: 6, remaining: 0 }
+      });
+      // Two setup reads, then four candidates.
+      expect(await counts({ requestCap: 6 })).toEqual({
+        kind: "capped",
+        last: { eligible: 6, remaining: 2 }
+      });
+      expect(
+        await counts({
+          requestCap: 3,
+          resumeAfter: canonicalCharacterId(members[3]!)
+        })
+      ).toEqual({ kind: "capped", last: { eligible: 2, remaining: 1 } });
+      // Nothing kept: every candidate is still to read.
+      const failing = {
+        ...gateway,
+        getAchievementFingerprint: async (wanted: CharacterKey) => {
+          if (wanted.name === root.name) return fingerprint(200);
+          throw { kind: "transient", status: 429 };
+        }
+      };
+      expect(await counts({ requestCap: 100 }, failing)).toEqual({
+        kind: "failure",
+        last: { eligible: 6, remaining: 6 }
+      });
+      // Capped before the roster was read: never listed, so never counted.
+      expect(await counts({ requestCap: 1 })).toEqual({
+        kind: "capped",
+        last: undefined
+      });
     });
 
     it("says when setup has settled, however it ended", async () => {

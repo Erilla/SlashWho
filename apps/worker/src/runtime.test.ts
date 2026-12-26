@@ -505,6 +505,10 @@ function runtimeFakes(
       void cutoff;
       return 7;
     }),
+    discoveryCycleCosts: vi.fn(async (cutoff: Date) => {
+      void cutoff;
+      return 9;
+    }),
     webRequestTimings: vi.fn(async (cutoff: Date) => {
       void cutoff;
       return 8;
@@ -559,6 +563,10 @@ function runtimeFakes(
     async (): Promise<StagedEvidenceCollection | null> => null
   );
   const repositories = {
+    discoveryCycleCosts: {
+      async record() {},
+      clearExpired: cleanup.discoveryCycleCosts
+    },
     webRequestTimings: {
       async record() {},
       clearExpired: cleanup.webRequestTimings
@@ -2483,11 +2491,14 @@ describe("worker runtime", () => {
     const ageMs = Date.now() - cutoff.getTime();
     expect(ageMs).toBeGreaterThanOrEqual(28 * 24 * 60 * 60_000 - 5_000);
     expect(ageMs).toBeLessThan(28 * 24 * 60 * 60_000 + 5_000);
+    // A discovery cycle's cost is kept exactly as long (#883).
+    expect(fakes.cleanup.discoveryCycleCosts.mock.calls).toEqual([[cutoff]]);
     // A count, never a run id or a character key, like the two beside it.
     expect(logged).toContainEqual(
       expect.objectContaining({
         event: "evidence_cache_cleanup",
-        removedRunCosts: 7
+        removedRunCosts: 7,
+        removedDiscoveryCycleCosts: 9
       })
     );
     await runtime.stop();
@@ -3154,6 +3165,7 @@ describe("worker runtime", () => {
         activeRunKeysCleared: 1,
         removedCollectionStages: expect.any(Number),
         removedRunCosts: 7,
+        removedDiscoveryCycleCosts: 9,
         removedWebRequestTimings: 8,
         // cleanupExpired's counts and the searches recovered (#873).
         removedRateLimits: 2,

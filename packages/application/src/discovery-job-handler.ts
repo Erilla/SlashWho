@@ -1,8 +1,10 @@
 import { StaleFingerprintDeliveryError } from "@slashwho/database/fingerprint-delivery-error";
 import type {
   DiscoverCharacterJob,
+  DiscoveryStart,
   DiscoveryWorkContext,
   JobTelemetry,
+  DiscoveryCycleOutcome,
   ObservationWriteInput,
   CharacterGroupMerge,
   FingerprintReleaseReason,
@@ -19,6 +21,7 @@ import {
   discoverCharacter,
   discoverFingerprintMatches,
   failureCause,
+  foldRealm,
   type CharacterGuild,
   type CharacterKey,
   type DiscoveryOutcome,
@@ -166,6 +169,12 @@ export type DiscoveryExecutionContext = DiscoveryWorkContext &
     usage?: WorkWindow["usage"];
   };
 
+/**
+ * The longest a run's end waits for its cost to be stored (#883). A slow
+ * database must not hold the worker; a write left behind may still land.
+ */
+const COST_RECORD_WAIT_MS = 1_000;
+
 /** See `StructuredLogger` for which level a record is written at. */
 export type DiscoveryLogger = StructuredLogger;
 
@@ -279,8 +288,10 @@ type DiscoveryRunRecord = {
   region: string;
   realm: string;
   name: string;
+  /** What started the run (#881); null when nothing recorded it. */
+  startedFrom: DiscoveryStart | null;
   attempt: number;
-  outcome: string;
+  outcome: DiscoveryCycleOutcome;
   state: string | null;
   limitationCode: string | null;
   characterCount: number;
@@ -301,10 +312,25 @@ type DiscoveryRunRecord = {
   fingerprintDurationMs: number;
   /**
    * How long the cycle spent on the reads it needs before any candidate, their
-   * budget writes included, and the requests it had used by then (#839).
+   * budget writes included, and the requests it had used by then (#839). Null
+   * when no cycle got that far.
    */
-  fingerprintSetupMs: number;
-  fingerprintSetupRequests: number;
+  fingerprintSetupMs: number | null;
+  fingerprintSetupRequests: number | null;
+  /** Reading the candidates, from the end of setup. Null if none were listed. */
+  fingerprintSweepMs: number | null;
+  /** The sweep cycle this was (#883). Null when it never held a reservation. */
+  fingerprintReservationId: string | null;
+  fingerprintContinuation: boolean;
+  /**
+   * One more than the cycles this run had published, so a failed cycle and its
+   * retry share a number. Null for a continuation that found no chain of its own.
+   */
+  fingerprintCycleIndex: number | null;
+  fingerprintHistoricalGuilds: number | null;
+  /** The candidates the cycle had to read, and those past the cursor it ended with. */
+  fingerprintEligibleCandidates: number | null;
+  fingerprintRemainingCandidates: number | null;
   /**
    * What an unexpected error was, on the attempt that hit one: class plus a
    * code-authored identifier, never the message (#870).
@@ -449,12 +475,14 @@ function historicalGuildsFromEvidence(
       // Rows stored before WCL supplied a guild region cannot safely address a
       // Blizzard namespace. They remain display evidence, just not sweep input.
       if (!guild?.region) continue;
-      const id = `${guild.region}/${guild.realm}/${guild.name}`;
+      // Kills keep Warcraft Logs' spelling, which Blizzard does not answer to.
+      const realm = foldRealm(guild.realm);
+      const id = `${guild.region}/${realm}/${guild.name}`;
       if (!guilds.has(id)) {
         guilds.set(id, {
           name: guild.name,
           region: guild.region,
-          realm: guild.realm
+          realm
         });
       }
     }
@@ -590,6 +618,75 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
     } catch {
       // Best effort only.
     }
+  }
+
+  /**
+   * Keeps the record's figures where a query can read them (#883). Best effort:
+   * it never throws and never waits longer than `COST_RECORD_WAIT_MS`. It uses
+   * the plain repositories, not the delivery's fenced ones, so it takes no sweep
+   * lock and a delivery that has lost its work still leaves its cost.
+   */
+  async function recordCycleCost(
+    record: DiscoveryRunRecord,
+    totals: ReturnType<MeasurementScope["totals"]>
+  ): Promise<void> {
+    const costs = options.repositories.discoveryCycleCosts;
+    if (!costs) return;
+    const failed = (error: unknown) => {
+      try {
+        logFailure(
+          options.logger,
+          { event: "discovery_cycle_cost_record_failed", runId: record.runId },
+          error
+        );
+      } catch {
+        // Best effort only: this runs in the handler's `finally`.
+      }
+    };
+    // A total the scope never observed is not measured, not a zero.
+    const measured = (field: string) => {
+      const value = totals[field];
+      return typeof value === "number" ? value : null;
+    };
+    const written = bestEffort(
+      () =>
+        costs.record({
+          runId: record.runId,
+          reservationId: record.fingerprintReservationId,
+          attempt: record.attempt,
+          continuation: record.fingerprintContinuation,
+          cycleIndex: record.fingerprintCycleIndex,
+          outcome: record.outcome,
+          failure: record.failure ?? null,
+          failureStatus: record.status ?? null,
+          requestsUsed: record.fingerprintUsedRequests,
+          historicalGuilds: record.fingerprintHistoricalGuilds,
+          eligibleCandidates: record.fingerprintEligibleCandidates,
+          remainingCandidates: record.fingerprintRemainingCandidates,
+          durationMs: record.durationMs,
+          queueWaitMs: record.queueWaitMs,
+          setupMs: record.fingerprintSetupMs,
+          sweepMs: record.fingerprintSweepMs,
+          blizzardCalls: measured("blizzardCalls"),
+          blizzardCallMs: measured("blizzardCallMs"),
+          blizzardMaxCallMs: measured("blizzardMaxCallMs"),
+          blizzardLimiterWaitMs: measured("blizzardLimiterWaitMs"),
+          dbCalls: measured("dbCalls"),
+          dbMs: measured("dbMs")
+        }),
+      failed
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      written,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          failed(new Error("discovery_cycle_cost_record_timed_out"));
+          resolve();
+        }, COST_RECORD_WAIT_MS);
+      })
+    ]);
+    clearTimeout(timer);
   }
 
   return {
@@ -741,6 +838,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         region: run.rootKey.region,
         realm: run.rootKey.realm,
         name: run.rootKey.name,
+        startedFrom: run.startedFrom ?? null,
         attempt: context.attempt,
         outcome: "unknown",
         state: null,
@@ -755,8 +853,15 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         fingerprintUsedRequests: 0,
         fingerprintChargedRequests: 0,
         fingerprintDurationMs: 0,
-        fingerprintSetupMs: 0,
-        fingerprintSetupRequests: 0
+        fingerprintSetupMs: null,
+        fingerprintSetupRequests: null,
+        fingerprintSweepMs: null,
+        fingerprintReservationId: null,
+        fingerprintContinuation: job?.continuation === true,
+        fingerprintCycleIndex: job?.continuation ? null : 1,
+        fingerprintHistoricalGuilds: null,
+        fingerprintEligibleCandidates: null,
+        fingerprintRemainingCandidates: null
       };
 
       /**
@@ -835,6 +940,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
           record.outcome = "continuation_superseded";
           return;
         }
+        if (resume) record.fingerprintCycleIndex = resume.publishedCycles + 1;
 
         /**
          * The job lifetime bounds one delivery of one run, measured from that
@@ -1018,6 +1124,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
             if (admission.kind === "admitted") {
               const fingerprintStartedAt = monotonic();
               let reservationActive = true;
+              record.fingerprintReservationId = admission.reservationId;
               record.fingerprintReservedRequests = admission.requestCap;
               if (
                 admission.committedRequests !== undefined &&
@@ -1079,7 +1186,9 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                 const historicalGuilds = resume
                   ? resume.historicalGuilds
                   : (newRootGuilds ?? (await readHistoricalGuilds()));
+                record.fingerprintHistoricalGuilds = historicalGuilds.length;
                 const setupStartedAt = monotonic();
+                let setupEndedAt = setupStartedAt;
                 const sweep = await discoverFingerprintMatches(
                   run.rootKey,
                   adaptedGateway,
@@ -1093,19 +1202,30 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                     signal: context.signal,
                     historicalGuilds,
                     onSetupSettled: () => {
+                      setupEndedAt = monotonic();
                       record.fingerprintSetupMs = Math.max(
                         0,
-                        Math.round(monotonic() - setupStartedAt)
+                        Math.round(setupEndedAt - setupStartedAt)
                       );
                       record.fingerprintSetupRequests =
                         record.fingerprintUsedRequests;
+                    },
+                    onCandidates: ({ eligible, remaining }) => {
+                      record.fingerprintEligibleCandidates = eligible;
+                      record.fingerprintRemainingCandidates = remaining;
                     },
                     ...(fingerprint.readConcurrency === undefined
                       ? {}
                       : { readConcurrency: fingerprint.readConcurrency }),
                     ...(resume ? { resumeAfter: resume.resumeAfter } : {})
                   }
-                );
+                ).finally(() => {
+                  if (record.fingerprintEligibleCandidates === null) return;
+                  record.fingerprintSweepMs = Math.max(
+                    0,
+                    Math.round(monotonic() - setupEndedAt)
+                  );
+                });
 
                 if (sweep.kind === "failure") {
                   recordCause(sweep);
@@ -1517,8 +1637,9 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         );
         throw retryableError(schedule.retryAfterMs);
       } finally {
+        record.durationMs = Math.max(0, Math.round(monotonic() - observedAt));
+        const totals = scope.totals();
         if (options.logger) {
-          record.durationMs = Math.max(0, Math.round(monotonic() - observedAt));
           // An attempt that hit an unexpected error is a failure the
           // queue carries on from, whatever outcome it then reached.
           const usage = context.usage?.();
@@ -1526,14 +1647,17 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
             const { overlapping, ...figures } = usage;
             Object.assign(record, figures, { overlappingJobs: overlapping });
           }
-          const line = { ...record, ...scope.totals() };
+          const line = { ...record, ...totals };
           if (record.errorName === undefined && record.failure === undefined)
             options.logger.info(line);
           else options.logger.warn(line);
         }
-        if (pendingWrite) {
-          await writeCommittedObservations(pendingWrite, context.signal);
-        }
+        // Together, so neither waits for the other.
+        await Promise.all([
+          recordCycleCost(record, totals),
+          pendingWrite &&
+            writeCommittedObservations(pendingWrite, context.signal)
+        ]);
       }
     }
   };

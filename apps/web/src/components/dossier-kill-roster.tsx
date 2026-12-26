@@ -1,4 +1,5 @@
 import type { DossierKillRoster as Roster } from "@slashwho/contracts";
+import { foldRealm } from "@slashwho/domain/character-key";
 
 import { classColourModifier } from "./dossier-character-name";
 
@@ -41,7 +42,7 @@ function realmName(slug: string): string {
 }
 
 function sameRealm(a: string, b: string): boolean {
-  const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const fold = (value: string) => foldRealm(value).replace(/[^a-z0-9]/g, "");
   return fold(a) === fold(b);
 }
 

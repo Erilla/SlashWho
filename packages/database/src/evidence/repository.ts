@@ -1523,17 +1523,36 @@ export function createEvidenceRepositories(
         return loadLatestRaiderIoFirstKills(pool, key);
       },
 
-      async recordHistoricRankLookup(killId, rank, checkedAt) {
+      async recordHistoricRankLookups(lookups, checkedAt) {
+        // One kill can be listed twice, and UPDATE ... FROM would then pick
+        // either entry; DISTINCT ON keeps a known rank over a null one.
+        // SKIP LOCKED means two reads writing the same kills never wait for,
+        // or deadlock with, each other or the prune.
         await pool.query(
-          `UPDATE character_mythic_kills AS kill
-              SET historic_world_rank = COALESCE(kill.historic_world_rank, $2),
+          `WITH lookup AS (
+             SELECT DISTINCT ON (id) id, rank
+               FROM unnest($1::uuid[], $2::integer[]) AS entry(id, rank)
+              ORDER BY id, rank NULLS LAST
+           ), unchecked AS (
+             SELECT kill.id, lookup.rank
+               FROM lookup
+               JOIN character_mythic_kills AS kill ON kill.id = lookup.id
+               JOIN character_evidence_runs AS run
+                 ON run.id = kill.evidence_run_id
+              WHERE run.status IN ('complete', 'partial')
+                AND kill.historic_rank_checked_at IS NULL
+                FOR NO KEY UPDATE OF kill SKIP LOCKED
+           )
+           UPDATE character_mythic_kills AS kill
+              SET historic_world_rank = COALESCE(kill.historic_world_rank, unchecked.rank),
                   historic_rank_checked_at = COALESCE(kill.historic_rank_checked_at, $3)
-             FROM character_evidence_runs AS run
-            WHERE kill.id = $1
-              AND kill.evidence_run_id = run.id
-              AND run.status IN ('complete', 'partial')
-              AND kill.historic_rank_checked_at IS NULL`,
-          [killId, rank, checkedAt]
+             FROM unchecked
+            WHERE kill.id = unchecked.id`,
+          [
+            lookups.map((lookup) => lookup.killId),
+            lookups.map((lookup) => lookup.rank),
+            checkedAt
+          ]
         );
       },
 
@@ -2091,7 +2110,7 @@ export function createEvidenceRepositories(
         return { settled, active };
       },
 
-      async listForMonitor({ completedLimit }) {
+      async listForMonitor({ completedLimit, failedLimit }) {
         const result = await pool.query<{
           region: CharacterKey["region"];
           realm_slug: string;
@@ -2113,8 +2132,9 @@ export function createEvidenceRepositories(
         }>(
           // One query rather than one per run: a large dossier queues hundreds.
           // The run id stays inside the join and never reaches the projection.
-          // Completed runs are the only set that grows without bound, so only
-          // they are limited, newest first to match the outer ordering.
+          // Settled runs are never deleted, so completed and failed runs both
+          // grow without bound: each has its own limit, newest first to match
+          // the outer ordering. Active runs are always returned in full.
           `WITH runs AS (
              (SELECT id, region, realm_slug, normalized_name, status, origin,
                      root_region, root_realm_slug, root_normalized_name,
@@ -2122,7 +2142,7 @@ export function createEvidenceRepositories(
                      parse_limitation_code, retry_after_at, error_code,
                      created_at, started_at, completed_at
                 FROM character_evidence_runs
-               WHERE status NOT IN ('complete', 'partial'))
+               WHERE status IN ('queued', 'running', 'retrying'))
              UNION ALL
              (SELECT id, region, realm_slug, normalized_name, status, origin,
                      root_region, root_realm_slug, root_normalized_name,
@@ -2133,6 +2153,16 @@ export function createEvidenceRepositories(
                WHERE status IN ('complete', 'partial')
                ORDER BY completed_at DESC NULLS LAST, id DESC
                LIMIT $1)
+             UNION ALL
+             (SELECT id, region, realm_slug, normalized_name, status, origin,
+                     root_region, root_realm_slug, root_normalized_name,
+                     evidence_version, attempt, limitation_code,
+                     parse_limitation_code, retry_after_at, error_code,
+                     created_at, started_at, completed_at
+                FROM character_evidence_runs
+               WHERE status = 'failed'
+               ORDER BY completed_at DESC NULLS LAST, id DESC
+               LIMIT $2)
            )
            SELECT runs.region, runs.realm_slug, runs.normalized_name,
                   runs.status, runs.origin, runs.root_region,
@@ -2167,7 +2197,7 @@ export function createEvidenceRepositories(
                      END ASC NULLS LAST,
                      runs.completed_at DESC NULLS LAST,
                      runs.id DESC`,
-          [completedLimit]
+          [completedLimit, failedLimit]
         );
         return result.rows.map((row) => ({
           key: {

@@ -19,7 +19,7 @@ import { createDossierGateways } from "../../../../packages/application/src/doss
 import { withHttpRequest } from "./http";
 import { expect, it } from "vitest";
 
-import { allowedFields, createWebLogger } from "./logger";
+import { allowedFields, createWebLogger, eventFields } from "./logger";
 
 // The base, non-performance fields already covered by the redaction test
 // above -- excluded from the exhaustive performance-field sweep below.
@@ -698,7 +698,22 @@ it("allowlists every field a web-path record is written with (#864)", () => {
   expect(written).toContain("stage");
   // A record the scan cannot read would otherwise pass unchecked.
   expect(unreadable).toEqual([]);
-  expect([...written].filter((field) => !allowedFields.has(field))).toEqual([]);
+  const ownFields = [...eventFields.values()].flatMap((own) => [...own]);
+  expect(
+    [...written].filter(
+      (field) => !allowedFields.has(field) && !ownFields.includes(field)
+    )
+  ).toEqual([]);
+});
+
+it("lets one event alone name a character (#881)", () => {
+  // Break caught: a second event, or the general list, gaining these would let
+  // an `http_request` say whose dossier a visitor read.
+  expect([...eventFields].map(([event, own]) => [event, [...own]])).toEqual([
+    ["connected_character_sweep_queued", ["region", "realm", "name", "reused"]]
+  ]);
+  for (const field of ["region", "realm", "name"])
+    expect(allowedFields.has(field)).toBe(false);
 });
 
 it("reads a record's keys, not its values or nested payloads", () => {

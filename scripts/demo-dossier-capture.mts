@@ -101,7 +101,7 @@ export async function captureDemoDossier(
       dependencies.fetch
     );
     if (!evidence) continue;
-    // Minified: `/demo` serialises the whole capture into every page load.
+    // Minified: the capture is committed, and built into the web server.
     for (const [output, value] of [
       [outputs.dossier, dossier],
       [outputs.evidence, evidence]

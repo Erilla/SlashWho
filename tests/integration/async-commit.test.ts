@@ -250,6 +250,30 @@ describe("commits that do not wait for the disk", () => {
     expect(await mark()).toEqual([]);
   });
 
+  it("records that a page joined a sweep's run without waiting, once", async () => {
+    // The reservation itself must wait: the job is queued straight after it.
+    const reserve = (startedFrom: "sweep" | "search") =>
+      commitsOf(() =>
+        repositories.searchReservations.reserve({
+          key: root,
+          callerClass: "anonymous",
+          callerBucketHash: "join",
+          limit: 10,
+          at,
+          expiresAt: new Date(at.getTime() + 60_000),
+          freshnessCutoff: at,
+          startedFrom
+        })
+      );
+    expect(await reserve("sweep")).toEqual([
+      { setting: "on", written: ["discovery_runs", "rate_limit_events"] }
+    ]);
+    expect(await reserve("search")).toEqual([
+      { setting: "off", written: ["discovery_runs"] }
+    ]);
+    expect(await reserve("search")).toEqual([]);
+  });
+
   it("records an evidence run's progress without waiting", async () => {
     const runId = await reserved();
     expect(await commitsOf(() => phaseMove(runId, "active"))).toEqual([
@@ -274,6 +298,38 @@ describe("commits that do not wait for the disk", () => {
         })
       )
     ).toEqual([{ setting: "off", written: ["character_evidence_run_costs"] }]);
+  });
+
+  it("records what a discovery cycle cost without waiting", async () => {
+    const { runId, reservationId } = await admitted();
+    expect(
+      await commitsOf(() =>
+        repositories.discoveryCycleCosts!.record({
+          runId,
+          reservationId,
+          attempt: 1,
+          continuation: false,
+          cycleIndex: 1,
+          outcome: "snapshot",
+          failure: null,
+          failureStatus: null,
+          requestsUsed: 1,
+          historicalGuilds: null,
+          eligibleCandidates: null,
+          remainingCandidates: null,
+          durationMs: 1,
+          queueWaitMs: null,
+          setupMs: null,
+          sweepMs: null,
+          blizzardCalls: null,
+          blizzardCallMs: null,
+          blizzardMaxCallMs: null,
+          blizzardLimiterWaitMs: null,
+          dbCalls: null,
+          dbMs: null
+        })
+      )
+    ).toEqual([{ setting: "off", written: ["discovery_cycle_costs"] }]);
   });
 
   it("waits when Cutting Edges are read, alone or beside other moves", async () => {

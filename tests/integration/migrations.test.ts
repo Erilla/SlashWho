@@ -72,6 +72,7 @@ describe("database migrations", () => {
       "character_terminal_tiers",
       "character_tier_best_parses",
       "characters",
+      "discovery_cycle_costs",
       "discovery_runs",
       "dossier_character_exclusions",
       "dossier_searches",
@@ -195,7 +196,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-60).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-62).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -256,7 +257,9 @@ describe("database migrations", () => {
       { idx: 88, tag: "0089_discovery_run_sweep_sealed_at" },
       { idx: 89, tag: "0090_evidence_run_step_timings" },
       { idx: 90, tag: "0091_discovery_run_completion_seen" },
-      { idx: 91, tag: "0094_web_request_timings" }
+      { idx: 91, tag: "0092_discovery_run_joined" },
+      { idx: 92, tag: "0093_discovery_cycle_costs" },
+      { idx: 93, tag: "0094_web_request_timings" }
     ]);
   });
 
@@ -508,6 +511,61 @@ describe("database migrations", () => {
           limitation_query: null
         }))
       );
+    } finally {
+      await stop();
+    }
+  });
+
+  it("leaves stored runs' starts as they were, and takes the old app's writes (#881)", async () => {
+    // Break caught: the old web and worker still run while this deploys, and
+    // a backfill would guess at who started a run nobody recorded.
+    const { pool, stop } = await startPostgres();
+    try {
+      await runMigrationsThrough(pool, "0091_discovery_run_completion_seen");
+      const starts = ["search", "page", "connection", "sweep", null];
+      const oldAppWrites = async (when: string) => {
+        for (const start of starts)
+          await pool.query(
+            `INSERT INTO discovery_runs
+               (root_region, root_realm_slug, root_normalized_name,
+                caller_class, started_from)
+             VALUES ('eu', 'hyjal', $1, $2, $3)`,
+            [`${when}${start}`, start === null ? "bot" : "anonymous", start]
+          );
+      };
+      await oldAppWrites("before");
+
+      await runMigrations(pool);
+
+      await oldAppWrites("after");
+      const { rows } = await pool.query(
+        "SELECT started_from, joined_from, joined_at FROM discovery_runs ORDER BY root_normalized_name"
+      );
+      const sorted = ["connection", null, "page", "search", "sweep"];
+      expect(rows).toEqual(
+        [...sorted, ...sorted].map((started_from) => ({
+          started_from,
+          joined_from: null,
+          joined_at: null
+        }))
+      );
+
+      const set = (assignment: string) =>
+        pool.query(`UPDATE discovery_runs SET ${assignment}`);
+      await set("started_from = 'applicant_sheet'");
+      await set("started_from = 'bot'");
+      await expect(set("started_from = 'free text'")).rejects.toThrow(
+        "discovery_runs_started_from_check"
+      );
+      await set("joined_from = 'page', joined_at = now()");
+      for (const broken of [
+        "joined_from = 'sweep'",
+        "joined_from = NULL",
+        "joined_at = NULL"
+      ])
+        await expect(set(broken)).rejects.toThrow(
+          "discovery_runs_joined_check"
+        );
     } finally {
       await stop();
     }

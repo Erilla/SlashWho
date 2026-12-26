@@ -11,7 +11,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ApplicantDossier } from "@slashwho/contracts";
+import type {
+  ApplicantDossier,
+  DossierBossEvidence
+} from "@slashwho/contracts";
 
 /** Evidence panels build their contents only once opened. */
 function openEvidencePanels(container: HTMLElement = document.body) {
@@ -183,46 +186,55 @@ describe("DossierPageClient", () => {
   it("renders source-labelled characters, historic evidence, and every limitation", async () => {
     // Break caught: a dossier could flatten evidence, omit provenance, or hide an
     // unavailable source that explains why a field has no value.
+    const bossEvidence: Record<string, Record<string, DossierBossEvidence>> = {
+      "nerub-ar-palace": {
+        ansurek: {
+          publishedVersion: "g.test",
+          kills: [
+            {
+              killedAt: "2025-01-14T20:30:00.000Z",
+              reportUrl: "https://www.warcraftlogs.com/reports/abc123",
+              reports: [
+                {
+                  reportUrl: "https://www.warcraftlogs.com/reports/abc123",
+                  source: "guild_log",
+                  uploader: null,
+                  guild: {
+                    name: "Arachnid",
+                    region: "eu",
+                    realm: "Silvermoon"
+                  }
+                }
+              ]
+            }
+          ],
+          wipes: []
+        },
+        sikran: {
+          publishedVersion: "g.test",
+          kills: [
+            {
+              killedAt: "2025-01-10T20:30:00.000Z",
+              reportUrl: null,
+              reports: []
+            }
+          ],
+          wipes: []
+        }
+      }
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        const [, raidId, bossId] = /raids\/([^/]+)\/bosses\/([^?]+)/.exec(
+          path
+        )!;
+        return Response.json(bossEvidence[raidId!]![bossId!]);
+      })
+    );
     render(
       <DossierPageClient
         identity={dossier.root}
-        bossEvidence={{
-          "nerub-ar-palace": {
-            ansurek: {
-              publishedVersion: "g.test",
-              kills: [
-                {
-                  killedAt: "2025-01-14T20:30:00.000Z",
-                  reportUrl: "https://www.warcraftlogs.com/reports/abc123",
-                  reports: [
-                    {
-                      reportUrl: "https://www.warcraftlogs.com/reports/abc123",
-                      source: "guild_log",
-                      uploader: null,
-                      guild: {
-                        name: "Arachnid",
-                        region: "eu",
-                        realm: "Silvermoon"
-                      }
-                    }
-                  ]
-                }
-              ],
-              wipes: []
-            },
-            sikran: {
-              publishedVersion: "g.test",
-              kills: [
-                {
-                  killedAt: "2025-01-10T20:30:00.000Z",
-                  reportUrl: null,
-                  reports: []
-                }
-              ],
-              wipes: []
-            }
-          }
-        }}
         initialDossier={dossier}
         jobId={null}
       />

@@ -35,6 +35,12 @@ export { createPostgresRepositories } from "./postgres-repositories";
 export type { GroupRead, GroupReadRepository } from "./group-reads";
 export type { SweepProgress } from "./sweep-progress";
 export type { EvidenceRunWait, EvidenceWaitRepository } from "./evidence-waits";
+export { discoveryCycleOutcomes } from "./discovery-cycle-costs";
+export type {
+  DiscoveryCycleCost,
+  DiscoveryCycleCostRepository,
+  DiscoveryCycleOutcome
+} from "./discovery-cycle-costs";
 export type { CharacterGroupMerge } from "./repositories";
 export { groupMemberFacts } from "./group-reads";
 export { countingComponents } from "./character-connections";
@@ -110,6 +116,7 @@ export type {
   EvidenceSchedulingReads,
   CreateSnapshotInput,
   DiscoveryRun,
+  DiscoveryStart,
   DiscoverySource,
   EvidenceCollectionDomain,
   EvidenceRepository,

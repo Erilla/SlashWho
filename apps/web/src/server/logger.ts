@@ -1,8 +1,9 @@
 import { createAllowlistLogger } from "@slashwho/application";
 import pino, { type DestinationStream, type Logger } from "pino";
 
-// This Set is the sole control keeping character names, realms, URLs,
-// request bodies, and upstream payloads out of the logs. It is kept
+// This Set, with the one event's fields below it, is the sole control keeping
+// character names, realms, URLs, request bodies, and upstream payloads out of
+// the logs. It is kept
 // module-private and mutable; only a read-only view of it (below) is ever
 // exported, so no consumer -- present or future -- can `.add`/`.delete` its
 // way into changing what this service is willing to log.
@@ -278,6 +279,16 @@ const allowlist = new Set([
   "navLoadMs"
 ]);
 
+// The one web record that names a character (#881): the canonical key the
+// worker's `discovery_run` logs for the same `runId`, and whether the run was
+// already active. Kept on this event alone, so no `http_request` can carry them.
+export const eventFields: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    "connected_character_sweep_queued",
+    new Set(["region", "realm", "name", "reused"])
+  ]
+]);
+
 // Exported so the logger test can assert every listed field actually
 // survives serialization, without the test's own list drifting from this
 // allowlist (a typo here or there would otherwise pass silently). Typed as
@@ -293,7 +304,10 @@ export function createWebLogger(destination?: DestinationStream): Logger {
   // `droppedFields`, as the worker's are, so a field missing from the list
   // shows up instead of vanishing (#864). Names only: every web record is
   // built from fixed keys, and the value never leaves the formatter.
-  return createAllowlistLogger(allowlist, destination, { reportDropped: true });
+  return createAllowlistLogger(allowlist, destination, {
+    reportDropped: true,
+    eventFields
+  });
 }
 
 export const webLogger =

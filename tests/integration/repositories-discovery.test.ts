@@ -526,7 +526,9 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
       limitationCode: "privacy_hidden",
       historicalGuilds: [],
       // Continuations do no discovery, so the exclusion must survive here.
-      excludedTournamentCharacterIds: ["eu/draenor/tournamentalt"]
+      excludedTournamentCharacterIds: ["eu/draenor/tournamentalt"],
+      // The next cycle numbers itself from this (#883).
+      publishedCycles: 1
     });
   });
 

@@ -31,6 +31,7 @@ import {
 } from "../lib/character-visibility";
 import { formatUtcDate } from "../lib/date-format";
 import type { RaidLinkContext } from "../lib/dossier-path";
+import { killsInOrder } from "../lib/dossier-kills";
 import { reportKey, sortWipes } from "../lib/dossier-wipes";
 import type {
   CollectingCharacters,
@@ -619,14 +620,6 @@ type KillEvidenceProps = Readonly<{
   linkContext: RaidLinkContext;
 }>;
 
-function killsInOrder<Shown extends Kill>(kills: readonly Shown[]): Shown[] {
-  return [...kills].sort(
-    (a, b) =>
-      a.killedAt.localeCompare(b.killedAt) ||
-      (a.reportUrl ?? "").localeCompare(b.reportUrl ?? "")
-  );
-}
-
 function killsWithWipes(
   kills: readonly DetailedKill[],
   wipes: readonly DossierWipe[]
@@ -666,15 +659,17 @@ function KillEvidenceRows({
   sentBoss,
   filter,
   read,
+  leadingKillsOnly,
   loading,
   linkContext
 }: Omit<KillEvidenceProps, "boss" | "source"> &
-  Readonly<{ read: BossEvidenceState }>) {
+  Readonly<{ read: BossEvidenceState; leadingKillsOnly: boolean }>) {
   const failed = read.state === "failed";
   // Evidence is listed against the kills as they were sent, so it is put
   // beside them before the viewer's filter takes any away.
   const sent: readonly DetailedKill[] = (
-    sentBoss.state === "kill" ? sentBoss.firstKills : []
+    read.evidence?.firstKills ??
+    (sentBoss.state === "kill" ? sentBoss.firstKills : [])
   ).map((kill, index) => ({ ...kill, detail: read.evidence?.kills[index] }));
   const sentWipes = read.evidence?.wipes ?? [];
   const rows = killsWithWipes(
@@ -786,6 +781,11 @@ function KillEvidenceRows({
           </div>
         );
       })}
+      {leadingKillsOnly && !read.evidence ? (
+        <p className="dossier-boss-state">
+          {failed ? "There may be other kills." : "Loading other kills…"}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -843,6 +843,7 @@ function KillEvidence({
         {(read) => (
           <KillEvidenceRows
             filter={filter}
+            leadingKillsOnly={source.leadingKillsOnly ?? false}
             linkContext={linkContext}
             loading={loading}
             read={read}

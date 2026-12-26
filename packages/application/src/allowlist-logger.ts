@@ -8,6 +8,11 @@ export type AllowlistLoggerOptions = Readonly<{
    */
   patterns?: readonly RegExp[];
   /**
+   * Fields kept on one event alone, by its `event` name. For a record that must
+   * name what no other record of the service may.
+   */
+  eventFields?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
    * Applied to the fields that were kept. A kept field can still hold an
    * object, so this is where a denylist backstop over nested values goes.
    */
@@ -22,7 +27,7 @@ export type AllowlistLoggerOptions = Readonly<{
 
 /**
  * The record a logger built with `fields` writes: only the named fields, and
- * whatever `patterns` admits, then `sanitize`.
+ * whatever `patterns` and `eventFields` admit, then `sanitize`.
  */
 export function allowlistedRecord(
   fields: ReadonlySet<string>,
@@ -32,10 +37,14 @@ export function allowlistedRecord(
   const allowed = (key: string) =>
     fields.has(key) || patterns.some((pattern) => pattern.test(key));
   return (record) => {
+    const own =
+      typeof record.event === "string"
+        ? options.eventFields?.get(record.event)
+        : undefined;
     const kept: Record<string, unknown> = {};
     const dropped: string[] = [];
     for (const [key, value] of Object.entries(record)) {
-      if (allowed(key)) kept[key] = value;
+      if (allowed(key) || own?.has(key)) kept[key] = value;
       else dropped.push(key);
     }
     const sanitized = options.sanitize ? options.sanitize(kept) : kept;

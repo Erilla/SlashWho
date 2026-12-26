@@ -98,6 +98,8 @@ const allowlist = new Set([
   "region",
   "realm",
   "name",
+  // discovery_run: what started the run, a closed class (#881).
+  "startedFrom",
   "characterCount",
   "guildReadsDropped",
   "limitationCode",
@@ -108,6 +110,15 @@ const allowlist = new Set([
   "fingerprintSetupMs",
   "fingerprintSetupRequests",
   "fingerprintDurationMs",
+  // discovery_run: which cycle of its chain it was, and how much of the roster
+  // it had and left (#883). Counts, a flag and the reservation's random id.
+  "fingerprintReservationId",
+  "fingerprintContinuation",
+  "fingerprintCycleIndex",
+  "fingerprintHistoricalGuilds",
+  "fingerprintEligibleCandidates",
+  "fingerprintRemainingCandidates",
+  "fingerprintSweepMs",
   // discovery_run: the backoff a failed continuation cycle waits before the
   // next, beside its closed `failure` and `status` (#882).
   "continuationDelayMs",
@@ -206,6 +217,7 @@ const allowlist = new Set([
   "removedFingerprintRequests",
   "removedCollectionStages",
   "removedRunCosts",
+  "removedDiscoveryCycleCosts",
   "removedWebRequestTimings",
   // evidence_prune: superseded runs pruned, the copies removed by table, and
   // the write-ahead log seen meanwhile (#898). Counts only.

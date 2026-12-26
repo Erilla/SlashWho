@@ -449,7 +449,7 @@ function policyFixture(
       async collectedKeys() {
         return [];
       },
-      async recordHistoricRankLookup() {},
+      async recordHistoricRankLookups() {},
       async listResumable() {
         return [];
       },
@@ -602,9 +602,13 @@ describe("search freshness policy", () => {
   });
 
   describe("fingerprint_sweep_scheduled (#862)", () => {
-    const setup = () => {
+    const setup = (options: { enqueueFailsOnce?: boolean } = {}) => {
       const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-      const fixture = policyFixture({ current: snapshot(now), logger });
+      const fixture = policyFixture({
+        ...options,
+        current: snapshot(now),
+        logger
+      });
       const group = () => fixture.repositories.groupReads.read(key, now);
       const sweep = (read: Awaited<ReturnType<typeof group>>) =>
         fixture.service.scheduleConnectedCharacterSweep!(
@@ -624,6 +628,15 @@ describe("search freshness policy", () => {
       enqueued,
       dbCalls,
       dbMs: expect.any(Number)
+    });
+    /** The record of a sweep that found or made a run (#881). */
+    const queued = (reused: boolean): Record<string, unknown> => ({
+      event: "connected_character_sweep_queued",
+      runId: "00000000-0000-4000-8000-000000000010",
+      region: key.region,
+      realm: key.realm,
+      name: key.name,
+      reused
     });
 
     it("queues no second sweep while the root's own is still adding members (#796)", async () => {
@@ -650,7 +663,10 @@ describe("search freshness policy", () => {
 
       await sweep(await group());
       // The reservation and its queue mark; the group read was the request's.
-      expect(logger.info).toHaveBeenCalledExactlyOnceWith(line(true, true, 2));
+      expect(logger.info.mock.calls).toEqual([
+        [queued(false)],
+        [line(true, true, 2)]
+      ]);
 
       logger.info.mockClear();
       await sweep(await group());
@@ -670,8 +686,18 @@ describe("search freshness policy", () => {
 
       await sweep(stale);
 
-      expect(logger.info).toHaveBeenCalledExactlyOnceWith(line(true, false, 1));
+      expect(logger.info.mock.calls).toEqual([
+        [queued(true)],
+        [line(true, false, 1)]
+      ]);
       expect(enqueued).toHaveLength(1);
+    });
+
+    it("names no run when the queue refused the sweep's job", async () => {
+      const { logger, group, sweep } = setup({ enqueueFailsOnce: true });
+
+      await expect(sweep(await group())).rejects.toThrow();
+      expect(logger.info).toHaveBeenCalledExactlyOnceWith(line(true, false, 1));
     });
 
     it("records what a check that failed cost, and still fails", async () => {
@@ -1267,7 +1293,7 @@ describe("completion seen by a page (#886)", () => {
     );
   });
 
-  it("names a visitor's search, a page's refresh, an added character and a sweep, but not the bot", async () => {
+  it("names a visitor's search, a page's refresh, an added character, a sweep and the bot", async () => {
     const startOf = async (
       work: (fixture: ReturnType<typeof policyFixture>) => Promise<unknown>
     ) => {
@@ -1298,7 +1324,7 @@ describe("completion seen by a page (#886)", () => {
           })
         })
       )
-    ).toBeUndefined();
+    ).toBe("bot");
   });
 });
 
