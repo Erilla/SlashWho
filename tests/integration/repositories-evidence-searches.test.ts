@@ -2363,7 +2363,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         (match) => match[1] as string
       );
 
-      it("finds exactly the sixteen queries the document describes", () => {
+      it("finds exactly the seventeen queries the document describes", () => {
         expect(queries).toHaveLength(17);
       });
 
