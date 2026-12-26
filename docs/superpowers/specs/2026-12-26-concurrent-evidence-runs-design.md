@@ -388,8 +388,17 @@ Slot B is a second registration on the same queue with pg-boss's
 reader joins, which #844 promotes, can use slot B at once.
 
 Tier searches share priority 20, and one press can queue 50. They get one pg-boss
-group with a local limit of 1, as discovery uses for a character. That also keeps
-two things true:
+group with `localGroupConcurrency: 1`, as discovery uses for a character.
+**Both registrations must pass that option.** pg-boss 12.27.0 counts a group per
+queue name, so the count spans the two slots, but a registration without the
+option neither counts its own jobs nor skips a full group. If only slot B passed
+it, slot A could still run a second tier search beside it.
+
+The count is also per process, so two tier searches can overlap while a deploy
+replaces the worker. That can happen today and is acceptable: it costs some
+repeated guild reads, never evidence.
+
+One at a time also keeps two things true:
 
 - #1048's order, where a press's send order is its run order.
 - The guild attendance cache, which only replays finished walks. A page costs
@@ -425,15 +434,15 @@ it, but a long bulk drain would gain little even with both slots.
 
 ## Migration
 
-Number **0096** (#1049 holds 0095). It adds `evidence_points_holds` and three
+Number **0096**: 0095 landed with #1049. Check again before starting. It adds `evidence_points_holds` and three
 nullable columns on `character_evidence_run_costs`: `allowance_shared`,
 `points_spent_at_most` and `points_hold_wait_ms`. No default and no backfill.
 Null means not recorded. The old worker ignores all of it during a deploy.
 
 ## Pull requests
 
-Each is safe to merge alone. Start after #1048 lands, because PR 3 changes how
-tier searches are queued.
+Each is safe to merge alone. #1048, which changed how tier searches are queued,
+is on `main`, so nothing else has to land first.
 
 1. **Record holds and shared spend.** Migration 0096. Holds are written and
    released but never refuse anything. Updates the two queries in
@@ -450,8 +459,10 @@ tier searches are queued.
 3. **The setting and the second slot.** `EVIDENCE_RUNS_AT_ONCE` accepts 1 or 2,
    and 2 is refused at startup if `EVIDENCE_POINTS_RESERVE` is 0.
    _Tests, on real pg-boss:_ at 1, one registration and today's order; at 2, bulk
-   never fills both, a promoted job uses slot B, and tier searches stay single and
-   in order, retries included; two runs publish while readers see only whole
+   never fills both, a promoted job uses slot B, and tier searches stay single
+   and in order, retries included, whichever slot holds the first (tried once
+   with it in slot A and once in slot B); two runs publish while readers see
+   only whole
    snapshots, with no kill lost; shutdown settles both.
 
 ## Rollout
