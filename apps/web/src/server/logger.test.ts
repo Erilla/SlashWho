@@ -505,6 +505,7 @@ it("keeps the measured roster read step as a named call on http_request", () => 
 const workerOnlySources = new Set([
   "applicant-evidence-job-handler.ts",
   "discovery-job-handler.ts",
+  "fingerprint-read-parts.ts",
   "recover-abandoned-evidence-runs.ts"
 ]);
 
