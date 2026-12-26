@@ -368,6 +368,26 @@ describe("commits that do not wait for the disk", () => {
     }
   });
 
+  it("stores the web's request timings without waiting (#867)", async () => {
+    const totals = (requestCount: number) => ({
+      bucketStart: new Date(Date.UTC(2026, 11, 26, 14)),
+      endpoint: "dossier",
+      status: 200,
+      readKind: "full" as const,
+      writerId: randomUUID(),
+      requestCount,
+      durationMsSum: requestCount,
+      durationMsMax: 1,
+      durationCounts: new Array<number>(47).fill(0),
+      measures: {}
+    });
+    expect(
+      await commitsOf(() =>
+        repositories.webRequestTimings!.record([totals(1), totals(2)])
+      )
+    ).toEqual([{ setting: "off", written: ["web_request_timings"] }]);
+  });
+
   it("refuses an illegal phase move with nothing written", async () => {
     const runId = await reserved();
     expect(

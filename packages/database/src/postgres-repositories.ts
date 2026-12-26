@@ -12,6 +12,7 @@ import { createFingerprintDeliveryRepository } from "./fingerprint-delivery";
 import { createGroupReadRepository } from "./group-reads";
 import { createEvidenceWaitRepository } from "./evidence-waits";
 import { createDiscoveryCycleCostRepository } from "./discovery-cycle-costs";
+import { createWebRequestTimingRepository } from "./web-request-timings";
 
 /** Postgres always has the group read, which every dossier read needs (#932). */
 export function createPostgresRepositories(pool: Pool): Repositories {
@@ -20,6 +21,7 @@ export function createPostgresRepositories(pool: Pool): Repositories {
     evidenceWaits: createEvidenceWaitRepository(pool),
     discoveryCycleCosts: createDiscoveryCycleCostRepository(pool),
     fingerprintDeliveries: createFingerprintDeliveryRepository(pool),
+    webRequestTimings: createWebRequestTimingRepository(pool),
     ...createAccountRepositories(pool),
     ...createOperatorRepositories(pool),
     ...createDiscoveryRunRepositories(pool),

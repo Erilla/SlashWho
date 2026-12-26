@@ -2645,6 +2645,8 @@ export interface Repositories {
   /** Optional for the same reason; a run without it records no cost. */
   discoveryCycleCosts?: import("./discovery-cycle-costs").DiscoveryCycleCostRepository;
   fingerprintDeliveries?: import("./fingerprint-delivery").FingerprintDeliveryRepository;
+  /** Optional for the same reason; a web without it keeps no timings. */
+  webRequestTimings?: import("./web-request-timings").WebRequestTimingRepository;
   accountAuth: AccountAuthRepository;
   accountMail: AccountMailRepository;
   accountTokens: AccountTokenRepository;

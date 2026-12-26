@@ -8,17 +8,21 @@ export async function register(): Promise<void> {
     { installProcessErrorHandlers },
     { webLogger },
     { logWebStart },
-    { startProcessStats }
+    { startProcessStats },
+    { startRequestTimings }
   ] = await Promise.all([
     import("./server/process-errors"),
     import("./server/logger"),
     import("./server/web-start"),
-    import("./server/process-stats")
+    import("./server/process-stats"),
+    import("./server/request-timings")
   ]);
   installProcessErrorHandlers(process, webLogger);
   logWebStart(webLogger, process.uptime());
   // Once a minute, unref'd: it never holds a stopping server open (#877).
   startProcessStats(webLogger);
+  // Likewise, and once more when the process is told to stop (#867).
+  startRequestTimings(webLogger);
 }
 
 /**

@@ -508,6 +508,10 @@ function runtimeFakes(
     discoveryCycleCosts: vi.fn(async (cutoff: Date) => {
       void cutoff;
       return 9;
+    }),
+    webRequestTimings: vi.fn(async (cutoff: Date) => {
+      void cutoff;
+      return 8;
     })
   };
   // The resume sweep's three calls, kept addressable so a test can say what is
@@ -562,6 +566,10 @@ function runtimeFakes(
     discoveryCycleCosts: {
       async record() {},
       clearExpired: cleanup.discoveryCycleCosts
+    },
+    webRequestTimings: {
+      async record() {},
+      clearExpired: cleanup.webRequestTimings
     },
     evidence: {
       clearStaleCredentials: cleanup.evidence,
@@ -2496,6 +2504,31 @@ describe("worker runtime", () => {
     await runtime.stop();
   });
 
+  it("expires the web's request timings at four weeks (#867)", async () => {
+    const fakes = runtimeFakes();
+    const logged: Array<Record<string, unknown>> = [];
+    const runtime = await createWorkerRuntime(config, fakes.dependencies, {
+      info: (record) => logged.push(record),
+      warn: (record) => logged.push(record),
+      error: (record) => logged.push(record)
+    });
+
+    await fakes.maintenanceHandler?.();
+
+    expect(fakes.cleanup.webRequestTimings).toHaveBeenCalledOnce();
+    const [cutoff] = fakes.cleanup.webRequestTimings.mock.calls[0]!;
+    const ageMs = Date.now() - cutoff.getTime();
+    expect(ageMs).toBeGreaterThanOrEqual(28 * 24 * 60 * 60_000 - 5_000);
+    expect(ageMs).toBeLessThan(28 * 24 * 60 * 60_000 + 5_000);
+    expect(logged).toContainEqual(
+      expect.objectContaining({
+        event: "evidence_cache_cleanup",
+        removedWebRequestTimings: 8
+      })
+    );
+    await runtime.stop();
+  });
+
   it("drives a waiting evidence run without a reader", async () => {
     // Break caught: a run that set `retry_after_at` became eligible to resume
     // and nothing scheduled it, so collection continued only when somebody
@@ -3133,6 +3166,7 @@ describe("worker runtime", () => {
         removedCollectionStages: expect.any(Number),
         removedRunCosts: 7,
         removedDiscoveryCycleCosts: 9,
+        removedWebRequestTimings: 8,
         // cleanupExpired's counts and the searches recovered (#873).
         removedRateLimits: 2,
         removedNegativeCache: 3,

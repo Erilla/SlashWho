@@ -53,6 +53,7 @@ import {
 } from "./collection-monitor";
 import { webLogger } from "./logger";
 import { shareWebPool } from "./pool-counts";
+import { sharedRequestTimings } from "./request-timings";
 import { visitorTokenCache } from "./visitor-token-cache";
 import {
   createCharacterIdResolver,
@@ -387,6 +388,7 @@ export async function createWebContainer(
             : {})
         })
     });
+    sharedRequestTimings().storeIn(repositories.webRequestTimings);
     webLogger.info({
       event: "web_container_ready",
       durationMs: elapsedSince(startedAt),

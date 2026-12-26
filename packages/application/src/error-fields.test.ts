@@ -210,6 +210,7 @@ const preservedCodes = [
   "warcraftlogs_not_found",
   "warcraftlogs_schema_drift",
   "warcraftlogs_transient",
+  "web_request_timing_cutoff_invalid",
   "worker_health_probe_invalid",
   "worker_queue_depth_invalid",
   "worker_shutdown"

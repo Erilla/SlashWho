@@ -46,7 +46,8 @@ it("lists every write that commits without waiting for the disk (#1029)", () => 
     "evidence/repository.ts recordPhaseTransitions",
     "fingerprint-delivery.ts markDispatched",
     "fingerprint-sweeps.ts markDispatched",
-    "fingerprint-sweeps.ts recordRequest"
+    "fingerprint-sweeps.ts recordRequest",
+    "web-request-timings.ts record"
   ]);
 });
 

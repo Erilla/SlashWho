@@ -93,7 +93,8 @@ describe("database migrations", () => {
       "snapshot_characters",
       "snapshots",
       "suppressed_characters",
-      "warcraft_logs_character_ids"
+      "warcraft_logs_character_ids",
+      "web_request_timings"
     ]);
 
     const cursor = await pool.query<{ column_name: string }>(`
@@ -195,7 +196,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-61).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-62).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -257,7 +258,8 @@ describe("database migrations", () => {
       { idx: 89, tag: "0090_evidence_run_step_timings" },
       { idx: 90, tag: "0091_discovery_run_completion_seen" },
       { idx: 91, tag: "0092_discovery_run_joined" },
-      { idx: 92, tag: "0093_discovery_cycle_costs" }
+      { idx: 92, tag: "0093_discovery_cycle_costs" },
+      { idx: 93, tag: "0094_web_request_timings" }
     ]);
   });
 
