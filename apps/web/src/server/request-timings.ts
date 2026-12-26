@@ -86,7 +86,6 @@ type Row = {
   status: number;
   readKind: WebRequestTimings["readKind"];
   requestCount: number;
-  storedCount: number;
   durationMsSum: number;
   durationMsMax: number;
   durationCounts: number[];
@@ -120,6 +119,8 @@ export function createRequestTimings(
   const writerId = options.writerId ?? randomUUID();
   const maxRows = options.maxRows ?? REQUEST_TIMINGS_MAX_ROWS;
   const rows = new Map<string, Row>();
+  /** The request count each row was last stored with. */
+  const storedCounts = new WeakMap<Row, number>();
   let store: WebRequestTimingRepository | undefined;
   let leftOut = 0;
   let pending: Promise<void> | undefined;
@@ -149,7 +150,6 @@ export function createRequestTimings(
         status,
         readKind,
         requestCount: 0,
-        storedCount: 0,
         durationMsSum: 0,
         durationMsMax: 0,
         durationCounts: new Array<number>(
@@ -181,15 +181,15 @@ export function createRequestTimings(
   async function write(logger: Pick<StructuredLogger, "warn">): Promise<void> {
     if (store === undefined) return;
     const changed = [...rows.values()].filter(
-      (row) => row.requestCount > row.storedCount
+      (row) => row.requestCount !== storedCounts.get(row)
     );
     if (changed.length > 0) {
       const counts = changed.map((row) => row.requestCount);
       try {
         await store.record(
-          changed.map(({ bucketStart, storedCount: _stored, ...totals }) => ({
-            ...structuredClone(totals),
-            bucketStart: new Date(bucketStart),
+          changed.map((row) => ({
+            ...structuredClone(row),
+            bucketStart: new Date(row.bucketStart),
             writerId
           }))
         );
@@ -205,14 +205,17 @@ export function createRequestTimings(
         return;
       }
       changed.forEach((row, index) => {
-        row.storedCount = counts[index]!;
+        storedCounts.set(row, counts[index]!);
       });
     }
     // A stored hour is kept until the next has passed, so that a clock set
     // back a little adds to its row instead of starting one again from zero.
     const oldest = hourOf(now()) - HOUR_MS;
     for (const [key, row] of rows)
-      if (row.bucketStart < oldest && row.requestCount === row.storedCount)
+      if (
+        row.bucketStart < oldest &&
+        row.requestCount === storedCounts.get(row)
+      )
         rows.delete(key);
     if (leftOut > 0) {
       logger.warn({ event: "web_request_timings_left_out", count: leftOut });
