@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { createDiscoveryJobHandler } from "../../packages/application/src";
 import {
+  CONTINUATION_MAX_YIELD_MS,
   createDiscoveryQueue,
   createPostgresRepositories,
   runMigrations
@@ -519,6 +520,57 @@ describe("durable discovery queue", () => {
     expect(started.at(-1)).toBe(sameCharacter);
     releases.get(third)!();
     releases.get(sameCharacter)!();
+  });
+
+  it("starts a waiting search before older continuations, but not past their limit (#1036)", async () => {
+    // Break caught: a new search queued behind other characters' follow-up
+    // cycles; a continuation that never gets its turn back; and a limit that
+    // counts a retry's backoff, or reaches a job already claimed.
+    const queue = createDiscoveryQueue({ connectionString });
+    cleanup.push(() => queue.stop({ graceful: false, timeoutMs: 1_000 }));
+    await queue.start();
+    const runIdOf = (index: number) =>
+      `00000000-0000-4000-8000-00000001036${index}`;
+    const add = (index: number, continuation: boolean) =>
+      queue.enqueue({
+        runId: runIdOf(index),
+        key: { ...key, name: `waiting${index}` },
+        ...(continuation ? { continuation: true as const } : {})
+      });
+    const aged = await add(1, true);
+    const recent = await add(2, true);
+    const backedOff = await add(3, true);
+    const claimed = await add(4, true);
+    const queued = async () =>
+      (
+        await applicationPool.query<{ id: string; priority: number }>(
+          `SELECT id, priority FROM pgboss.job WHERE name = $1
+           ORDER BY priority DESC, created_on, id`,
+          [queueName]
+        )
+      ).rows;
+    const search = await add(5, false);
+    expect((await queued())[0]).toEqual({ id: search, priority: 10 });
+
+    await applicationPool.query(
+      `UPDATE pgboss.job SET
+         created_on = created_on - interval '1 hour',
+         start_after = CASE id
+           WHEN $1::uuid THEN now() - $4 * interval '1 millisecond'
+           WHEN $2::uuid THEN now() - $4 * interval '1 millisecond'
+           ELSE now() - ($4 - 30000) * interval '1 millisecond' END,
+         state = (CASE id WHEN $2::uuid THEN 'active'
+           WHEN $3::uuid THEN 'retry' ELSE 'created' END)::pgboss.job_state
+       WHERE name = $5 AND id <> $6::uuid`,
+      [aged, claimed, backedOff, CONTINUATION_MAX_YIELD_MS, queueName, search]
+    );
+    const nextSearch = await add(6, false);
+    expect((await queued()).map(({ id }) => id)).toEqual([
+      aged,
+      search,
+      nextSearch,
+      ...[recent, backedOff, claimed]
+    ]);
   });
 
   it("aborts both discovery cycles on shutdown and waits for each to unwind (#842)", async () => {

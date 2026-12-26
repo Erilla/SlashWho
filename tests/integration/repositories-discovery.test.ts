@@ -2,6 +2,7 @@ import { fingerprintReleaseReasons } from "@slashwho/contracts";
 import type { CharacterKey } from "@slashwho/domain";
 import type { Pool } from "pg";
 import {
+  CONTINUATION_MAX_YIELD_MS,
   createDiscoveryQueue,
   type SnapshotCharacterInput,
   type StoredSnapshot
@@ -1630,6 +1631,141 @@ describe("PostgreSQL repositories: discovery runs and snapshots", () => {
     await expect(
       repositories.fingerprintSweeps.requestAdmission(second)
     ).resolves.toMatchObject({ kind: "admitted", requestCap: 3 });
+  });
+
+  describe("a first cycle and a requeued continuation (#1036)", () => {
+    const at = new Date("2026-08-10T12:00:00.000Z");
+    const later = (milliseconds: number) =>
+      new Date(at.getTime() + milliseconds);
+    const chainKey = {
+      region: "eu",
+      realm: "silvermoon",
+      name: "requeuedroot"
+    } as const;
+    const limits = {
+      hourlyBudget: 10,
+      cadenceCutoff: new Date("2026-08-03T12:00:00.000Z")
+    };
+
+    /**
+     * A chain whose cycle failed and was queued again at `at`. Such a row
+     * passes the cadence filter for every run, so it can hold up another's.
+     */
+    async function requeuedChain() {
+      const run = await repositories.runs.createOrReuse(chainKey, "anonymous");
+      await repositories.runs.markRunning(run.id);
+      const first = await repositories.fingerprintSweeps.requestAdmission({
+        ...limits,
+        runId: run.id,
+        key: chainKey,
+        requestCap: 3,
+        at: later(-60_000)
+      });
+      if (first.kind !== "admitted") throw new Error("chain_not_admitted");
+      await repositories.fingerprintSweeps.recordRequest(
+        first.reservationId,
+        1,
+        later(-60_000)
+      );
+      await repositories.snapshots.createAndFinishFingerprintSweep(
+        {
+          runId: run.id,
+          rootKey: chainKey,
+          state: "partial",
+          limitationCode: "fingerprint_sweep_capped",
+          refreshedAt: later(-50_000),
+          characters: [observation(chainKey, "input")]
+        },
+        {
+          reservationId: first.reservationId,
+          finishedAt: later(-50_000),
+          limitationCode: "fingerprint_sweep_capped"
+        },
+        {
+          resumeAfter: JSON.stringify(["eu", "draenor", "valadares"]),
+          limitationCode: null,
+          advanced: true
+        }
+      );
+      await expect(
+        repositories.fingerprintSweeps.requeueContinuation(run.id, {
+          at,
+          notBefore: at
+        })
+      ).resolves.toBe(true);
+      return run.id;
+    }
+
+    async function firstCycle(when: Date, requestCap = 3) {
+      const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+      await repositories.runs.markRunning(run.id);
+      return {
+        runId: run.id,
+        admission: await repositories.fingerprintSweeps.requestAdmission({
+          ...limits,
+          runId: run.id,
+          key: rootKey,
+          requestCap,
+          at: when
+        })
+      };
+    }
+
+    it("admits the first cycle at once, and the chain after it", async () => {
+      // Break caught: with budget to spare, a search made in the moment before
+      // the chain's admission job ran was sent away until the hour's oldest
+      // request expired, here 59 minutes later.
+      const chain = await requeuedChain();
+
+      const search = await firstCycle(later(1_000));
+
+      expect(search.admission).toMatchObject({ kind: "admitted" });
+      await expect(
+        repositories.fingerprintSweeps.admitWaiting(chain, later(2_000))
+      ).resolves.toEqual({ kind: "admitted" });
+    });
+
+    it("puts a chain that has waited its longest back in turn", async () => {
+      // Break caught: searches that keep arriving hold a chain out for good.
+      const chain = await requeuedChain();
+
+      const search = await firstCycle(later(CONTINUATION_MAX_YIELD_MS));
+
+      expect(search.admission).toMatchObject({ kind: "waiting" });
+      await expect(
+        repositories.fingerprintSweeps.admitWaiting(
+          chain,
+          later(CONTINUATION_MAX_YIELD_MS)
+        )
+      ).resolves.toEqual({ kind: "admitted" });
+      await expect(
+        repositories.fingerprintSweeps.admitWaiting(
+          search.runId,
+          later(CONTINUATION_MAX_YIELD_MS)
+        )
+      ).resolves.toEqual({ kind: "admitted" });
+    });
+
+    it("has a chain behind a waiting search look again when its turn is due", async () => {
+      // Break caught: the chain sleeping until the hour's budget frees, long
+      // after no search could still go before it.
+      const chain = await requeuedChain();
+      const search = await firstCycle(later(1_000), 10);
+      expect(search.admission).toMatchObject({ kind: "waiting" });
+
+      await expect(
+        repositories.fingerprintSweeps.admitWaiting(chain, later(2_000))
+      ).resolves.toMatchObject({
+        kind: "waiting",
+        retryAt: later(CONTINUATION_MAX_YIELD_MS)
+      });
+      await expect(
+        repositories.fingerprintSweeps.admitWaiting(
+          chain,
+          later(CONTINUATION_MAX_YIELD_MS)
+        )
+      ).resolves.toEqual({ kind: "admitted" });
+    });
   });
 
   it("preserves durable claim history when deferring a budget-waiting run", async () => {

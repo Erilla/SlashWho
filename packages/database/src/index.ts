@@ -52,6 +52,10 @@ export {
   operatorCanonicalLoginMaxLength
 } from "./schema";
 export {
+  CONTINUATION_MAX_YIELD_MS,
+  discoveryJobPriority
+} from "./discovery-priority";
+export {
   createDiscoveryQueue,
   DISCOVERY_CYCLES_AT_ONCE,
   evidenceRunPriority,

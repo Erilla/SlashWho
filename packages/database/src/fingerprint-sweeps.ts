@@ -1,5 +1,6 @@
 import type { CharacterGuild, CharacterKey } from "@slashwho/domain";
 import type { Pool, PoolClient } from "pg";
+import { CONTINUATION_MAX_YIELD_MS } from "./discovery-priority";
 import { lockFingerprintSweeps } from "./locks";
 import type {
   FingerprintAdmission,
@@ -83,15 +84,28 @@ async function admitFingerprintWaitingRun(
          OR state.last_published_at <= admission.cadence_cutoff
          OR admission.id = $1
        )
-     ORDER BY admission.requested_at, admission.queue_order
+     -- As the discovery queue orders its jobs (#1036): a first cycle before a
+     -- continuation, until that has yielded for its longest.
+     ORDER BY (
+         admission.dispatch_kind IS NOT DISTINCT FROM 'continuation'
+         AND admission.requested_at > $3
+       ), admission.requested_at, admission.queue_order
      LIMIT 1
      FOR UPDATE OF admission`,
-    [bypassCadenceFor ?? null, at]
+    [
+      bypassCadenceFor ?? null,
+      at,
+      new Date(at.getTime() - CONTINUATION_MAX_YIELD_MS)
+    ]
   );
   const candidate = head.rows[0];
   if (!candidate || candidate.id !== admissionId) {
-    const requested = await client.query<{ requested_at: Date }>(
-      `SELECT requested_at FROM fingerprint_sweep_admissions WHERE id = $1`,
+    const requested = await client.query<{
+      requested_at: Date;
+      dispatch_kind: string | null;
+    }>(
+      `SELECT requested_at, dispatch_kind
+       FROM fingerprint_sweep_admissions WHERE id = $1`,
       [admissionId]
     );
     const requestedAt = requested.rows[0]?.requested_at;
@@ -105,9 +119,19 @@ async function admitFingerprintWaitingRun(
         blockedSince: requestedAt
       };
     }
+    const budgetFreesAt = await fingerprintRetryAt(client, at);
+    // A continuation behind a first cycle moves up when it stops yielding,
+    // which may be long before the budget next frees.
+    const yieldsUntil =
+      requestedAt && requested.rows[0]?.dispatch_kind === "continuation"
+        ? new Date(requestedAt.getTime() + CONTINUATION_MAX_YIELD_MS)
+        : null;
     return {
       kind: "waiting",
-      retryAt: await fingerprintRetryAt(client, at),
+      retryAt:
+        yieldsUntil && yieldsUntil > at && yieldsUntil < budgetFreesAt
+          ? yieldsUntil
+          : budgetFreesAt,
       blockedSince: requestedAt
     };
   }

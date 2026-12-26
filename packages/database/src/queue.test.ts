@@ -53,6 +53,7 @@ vi.mock("pg-boss", async () => {
   };
 });
 
+import { discoveryJobPriority } from "./discovery-priority";
 import {
   applicantSheetTickQueueName,
   createDiscoveryQueue,
@@ -125,6 +126,7 @@ describe("fingerprint admission queue", () => {
       expect.objectContaining({ runId }),
       {
         singletonKey: runId,
+        priority: discoveryJobPriority({}),
         group: { id: JSON.stringify(["eu", "silvermoon", "root"]) }
       }
     );
@@ -428,6 +430,8 @@ describe("job telemetry", () => {
               : continuation
                 ? "private-payload-run:continuation"
                 : "private-payload-run",
+            // Break caught: a continuation that jumps ahead of new searches.
+            priority: continuation ? 0 : 10,
             group: { id: JSON.stringify(["eu", "silvermoon", "root"]) }
           }
         ]
@@ -913,6 +917,8 @@ describe("waking workers for a queued job (#840)", () => {
       .mockResolvedValueOnce(null as never);
     queueFakes.db.executeSql
       .mockResolvedValueOnce({ rows: [{ id: "existing-job" }] } as never)
+      // A search first lifts the continuations that have waited too long.
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: "existing-job" }] } as never);
 
     await expect(queue.enqueueFingerprintAdmission(runId)).resolves.toBe(
