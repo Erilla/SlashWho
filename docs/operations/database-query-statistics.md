@@ -335,13 +335,15 @@ None of the settings in the issue had to be left out, given the first four.
   can log at most four such statements a second, so a dossier read's database
   time bounds it: 3 seconds of it is at most 12 entries, and 1 second at most 4.
   Most entries are under 1 kB and 20 lines, the
-  longest about 9 kB and 143 lines. Background work, such as the nightly
+  longest about 9 kB and 143 lines. Background work, such as the hourly
   cleanup, adds its own. After a day, count the `duration:` lines. If they crowd
   out other lines, raise the limit to `'500ms'` rather than turning it off.
 - **The other three** write a line only when the event happens.
 
-To guess the number of lines before enabling the log, this is a lower bound
-from the counters:
+To guess the number of lines before enabling the log, count the calls of
+statements that are slow on average. It is rough and can err either way: it
+misses the odd slow call of a fast statement, and counts the fast calls of a
+slow one.
 
 ```sql
 SELECT sum(calls) AS calls, min(stats_since) AS since
