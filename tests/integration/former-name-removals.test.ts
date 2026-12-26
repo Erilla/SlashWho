@@ -82,6 +82,97 @@ describe("former names and removals", () => {
     expect(await count("character_alias_recollections")).toBe(0);
   });
 
+  // The removal is stored as `old-realm` / `formér` (NFC). Each of these
+  // names the same character.
+  const spellings: [string, CharacterKey][] = [
+    ["as stored", former],
+    ["without the realm's hyphen", { ...former, realm: "oldrealm" }],
+    ["with a doubled hyphen", { ...former, realm: "old--realm" }],
+    ["with a trailing hyphen", { ...former, realm: "old-realm-" }],
+    [
+      "with the accent as two code points",
+      { ...former, name: former.name.normalize("NFD") }
+    ],
+    [
+      "with both",
+      { region: "eu", realm: "oldrealm", name: former.name.normalize("NFD") }
+    ]
+  ];
+
+  it.each(spellings)(
+    "applies one canonical spelling to a name %s",
+    async (_, spelt) => {
+      // Added while nothing is suppressed: shown and collected.
+      await expect(add(spelt)).resolves.toBe("added");
+      await expect(evidence().historicAliases!(rootKey)).resolves.toEqual([
+        spelt
+      ]);
+      await publish({
+        historicAliasProgress: [
+          {
+            key: spelt,
+            historyScanResumePage: 7,
+            historyComplete: false,
+            parseWorkOutstanding: false
+          }
+        ],
+        tierBests: [
+          {
+            raidId: mythicKill().raidId,
+            raidName: mythicKill().raidName,
+            bossId: "2",
+            bossName: "Boss 2",
+            rankingsUrl: `https://www.warcraftlogs.com/character/${spelt.region}/${spelt.realm}/${encodeURIComponent(spelt.name)}#zone=42&boss=2&difficulty=5`,
+            performance: mythicKill().performance
+          }
+        ]
+      });
+      const seen = async () => ({
+        aliases: (await evidence().historicAliasesOf([rootKey])).length,
+        progress: (await evidence().storedEvidenceTiers(rootKey))
+          .historicAliasProgress?.length,
+        bests: (await evidence().getCompleted(rootKey))!.tierBests.length,
+        withheld: await evidence().withholdsHistoricAlias!(rootKey)
+      });
+      const visible = { aliases: 1, progress: 1, bests: 1, withheld: false };
+      expect(await seen()).toEqual(visible);
+
+      await suppress();
+      expect(await seen()).toEqual({
+        aliases: 0,
+        progress: 0,
+        bests: 0,
+        withheld: true
+      });
+      await expect(add(spelt)).resolves.toBe("missing");
+      await expect(remove(spelt)).resolves.toBe("missing");
+
+      await lift();
+      expect(await seen()).toEqual(visible);
+      await expect(remove(spelt)).resolves.toBe("removed");
+    }
+  );
+
+  it("keeps other names, realms and regions apart", async () => {
+    await suppress();
+    const others: CharacterKey[] = [
+      { ...former, name: "former" },
+      { ...former, realm: "older-realm" },
+      { ...former, region: "us" },
+      { region: "eu", realm: "twisting-nether", name: "ordinary" }
+    ];
+    for (const alias of others) await expect(add(alias)).resolves.toBe("added");
+    await expect(evidence().historicAliases!(rootKey)).resolves.toHaveLength(
+      others.length
+    );
+  });
+
+  it("removes a name whichever form its accent was stored in", async () => {
+    await add({ ...former, name: former.name.normalize("NFD") });
+    await expect(remove(former)).resolves.toBe("removed");
+    expect(await count("character_historic_aliases")).toBe(0);
+  });
+
   it("answers the same whether or not the name was linked before", async () => {
     await add(former);
     await suppress();

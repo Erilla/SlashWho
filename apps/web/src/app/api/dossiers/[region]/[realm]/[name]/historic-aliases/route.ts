@@ -58,6 +58,10 @@ async function change(
     } catch {
       return apiError("invalid_character_url");
     }
+    // Only a new name is held to a well-formed realm slug, so one stored
+    // before this rule can still be removed.
+    if (method === "POST" && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(alias.realm))
+      return apiError("invalid_character_url");
     const { dossiers, searches } = await getContainer();
     const refusal = publicReadAuthorizationResponse(
       await searches.authorizeConnectionMutation(request.headers, scope)

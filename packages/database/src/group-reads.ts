@@ -20,6 +20,11 @@ import { activeRunSql } from "./discovery-runs";
 import type { DiscoveryRun, StoredSnapshot } from "./repositories";
 import { loadSnapshot, loadSnapshots } from "./snapshots";
 import { withConsistentRead, type Queryable } from "./sql";
+import {
+  characterColumns,
+  connectedColumns,
+  suppressionActive
+} from "./suppression-sql";
 
 /**
  * One row of a page's rejected list: a character "Not the same person" cut
@@ -125,9 +130,7 @@ export async function loadRootsInProgress(
     active: boolean;
   }>(
     `SELECT c.id,
-      EXISTS (SELECT 1 FROM suppressed_characters s
-        WHERE s.region = c.region AND s.realm_slug = c.realm_slug AND s.normalized_name = c.normalized_name
-        AND (s.expires_at IS NULL OR s.expires_at > now())) AS suppressed,
+      ${suppressionActive(characterColumns("c"))} AS suppressed,
       EXISTS (SELECT 1 FROM discovery_runs r
         WHERE r.root_region = c.region AND r.root_realm_slug = c.realm_slug AND r.root_normalized_name = c.normalized_name
         AND r.status IN ${activeRunSql})
@@ -198,9 +201,7 @@ export async function loadGroupRead(
     SELECT c.id, m.group_id FROM characters c
     LEFT JOIN character_group_members m ON m.character_id = c.id
     WHERE c.region = $1 AND c.realm_slug = $2 AND c.normalized_name = $3
-      AND NOT EXISTS (SELECT 1 FROM suppressed_characters s WHERE s.region = c.region
-        AND s.realm_slug = c.realm_slug AND s.normalized_name = c.normalized_name
-        AND (s.expires_at IS NULL OR s.expires_at > $4))`,
+      AND NOT ${suppressionActive(characterColumns("c"), "$4")}`,
       params
     )
   ).rows[0];
@@ -257,9 +258,7 @@ export async function loadGroupRead(
     suppressed: boolean;
   }>(
     `
-    SELECT c.*, m.group_id, EXISTS (SELECT 1 FROM suppressed_characters s
-      WHERE s.region = c.region AND s.realm_slug = c.realm_slug AND s.normalized_name = c.normalized_name
-      AND (s.expires_at IS NULL OR s.expires_at > $2)) AS suppressed
+    SELECT c.*, m.group_id, ${suppressionActive(characterColumns("c"), "$2")} AS suppressed
     FROM characters c LEFT JOIN character_group_members m ON m.character_id = c.id WHERE c.id = ANY($1::uuid[])`,
     [ids, at]
   );
@@ -314,9 +313,7 @@ export async function loadGroupRead(
       m.excluded_at IS NOT NULL AS excluded, to_jsonb(m)->>'origin' AS origin
     FROM manual_dossier_connections m LEFT JOIN characters c ON c.region = m.connected_region
       AND c.realm_slug = m.connected_realm_slug AND c.normalized_name = m.connected_normalized_name
-    WHERE m.root_character_id = ANY($1::uuid[]) AND NOT EXISTS (SELECT 1 FROM suppressed_characters s
-      WHERE s.region = m.connected_region AND s.realm_slug = m.connected_realm_slug AND s.normalized_name = m.connected_normalized_name
-      AND (s.expires_at IS NULL OR s.expires_at > $2))`,
+    WHERE m.root_character_id = ANY($1::uuid[]) AND NOT ${suppressionActive(connectedColumns("m"), "$2")}`,
     [ids, at]
   );
   const exclusionRows = await client.query<{ maker: string; target: string }>(
@@ -487,9 +484,7 @@ export async function loadGroupRead(
     FROM character_connections r JOIN characters c ON c.id = r.rejected_character_id
     LEFT JOIN warcraft_logs_character_ids w ON w.region = c.region AND w.realm_slug = c.realm_slug AND w.normalized_name = c.normalized_name
     WHERE r.kind = 'rejected' AND r.rejected_from_character_id = $1
-      AND NOT EXISTS (SELECT 1 FROM suppressed_characters s WHERE s.region = c.region
-        AND s.realm_slug = c.realm_slug AND s.normalized_name = c.normalized_name
-        AND (s.expires_at IS NULL OR s.expires_at > $2))
+      AND NOT ${suppressionActive(characterColumns("c"), "$2")}
     ORDER BY c.display_name, c.id`,
     [root.id, at]
   );

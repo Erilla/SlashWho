@@ -2370,9 +2370,17 @@ export function createApplicantDossierService(options: {
   }
 
   return {
-    async addHistoricAlias(root, character, alias, scope) {
+    async addHistoricAlias(root, character, typed, scope) {
       const repositories = scopedRepositories(scope);
-      if (canonicalCharacterId(character) === canonicalCharacterId(alias))
+      // A typed accent can arrive as two code points; store the usual one.
+      const alias = { ...typed, name: typed.name.normalize("NFC") };
+      if (
+        canonicalCharacterId(alias) ===
+        canonicalCharacterId({
+          ...character,
+          name: character.name.normalize("NFC")
+        })
+      )
         return "self";
       if (character.region !== alias.region) return "missing";
       if (!(await isConnectedToDossier(repositories, root, character)))

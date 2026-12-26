@@ -4875,6 +4875,22 @@ describe("manually connected characters", () => {
     expect(repositories.evidence.addHistoricAlias).not.toHaveBeenCalled();
   });
 
+  it("stores a former name's accent in one form, and compares it so", async () => {
+    const { dossiers, repositories } = fixture();
+    const usual = { region: "eu", realm: "neptulon", name: "érilla" } as const;
+    const typed = { ...usual, name: usual.name.normalize("NFD") };
+    await expect(dossiers.addHistoricAlias(root, alt, typed)).resolves.toBe(
+      "added"
+    );
+    expect(repositories.evidence.addHistoricAlias).toHaveBeenCalledWith(
+      alt,
+      usual
+    );
+    await expect(dossiers.addHistoricAlias(root, usual, typed)).resolves.toBe(
+      "self"
+    );
+  });
+
   it("excludes a discovered character from evidence while retaining its row", async () => {
     const { dossiers, repositories } = fixture();
     (

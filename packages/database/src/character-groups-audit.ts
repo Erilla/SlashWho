@@ -16,6 +16,11 @@ import {
   type StrengthLink
 } from "@slashwho/domain";
 import { withConsistentRead } from "./sql";
+import {
+  characterColumns,
+  connectedColumns,
+  suppressionActive
+} from "./suppression-sql";
 
 /** One `character_connection_write_log` row (#738). */
 export type CharacterGroupsLedgerRow = Readonly<{
@@ -291,13 +296,7 @@ async function load(
            AND target.realm_slug = manual.connected_realm_slug
            AND target.normalized_name = manual.connected_normalized_name
        )
-       AND NOT EXISTS (
-         SELECT 1 FROM suppressed_characters suppression
-         WHERE suppression.region = manual.connected_region
-           AND suppression.realm_slug = manual.connected_realm_slug
-           AND suppression.normalized_name = manual.connected_normalized_name
-           AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-       )`
+       AND NOT ${suppressionActive(connectedColumns("manual"))}`
   );
   const manualCreatedRows = await client.query<{
     created_at: Date;
@@ -315,11 +314,7 @@ async function load(
   const suppressedRows = await client.query<{ id: string }>(
     `SELECT character.id
      FROM characters character
-     JOIN suppressed_characters suppression
-       ON suppression.region = character.region
-      AND suppression.realm_slug = character.realm_slug
-      AND suppression.normalized_name = character.normalized_name
-     WHERE suppression.expires_at IS NULL OR suppression.expires_at > now()`
+     WHERE ${suppressionActive(characterColumns("character"))}`
   );
   const suppressed = new Set(suppressedRows.rows.map((row) => row.id));
 

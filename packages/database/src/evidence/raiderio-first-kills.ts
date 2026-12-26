@@ -15,6 +15,7 @@ import type {
   SummarisedRaiderIoLoggedEncounter
 } from "../repositories";
 import { withTransaction, type Queryable } from "../sql";
+import { suppressionActive } from "../suppression-sql";
 import { insertEvidenceRows } from "./rows";
 
 // `bigint` columns arrive from `pg` as text; every id here is far below 2^53.
@@ -155,14 +156,7 @@ const encounterColumns = `logged_encounter_id, unavailable_code, raid_slug, boss
 
 // The test `snapshots.ts` applies to a dossier's own characters, so a removed
 // character never appears on anyone else's dossier.
-const memberNotSuppressed = `NOT EXISTS (
-          SELECT 1
-            FROM suppressed_characters suppression
-           WHERE suppression.region = member.region
-             AND suppression.realm_slug = member.realm
-             AND suppression.normalized_name = member.normalized_name
-             AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-        )`;
+const memberNotSuppressed = `NOT ${suppressionActive({ region: "member.region", realm: "member.realm", name: "member.normalized_name" })}`;
 
 async function selectEncounterRows(
   client: Queryable,

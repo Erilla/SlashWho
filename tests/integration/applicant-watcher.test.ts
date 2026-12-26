@@ -159,6 +159,25 @@ it("recalls suppression at observation after expiry cleanup", async () => {
   ).toBe(false);
 });
 
+it("compares a name in one canonical spelling when reading that history", async () => {
+  const repositories = createPostgresRepositories(pool);
+  const key = {
+    region: "eu" as const,
+    realm: "twisting-nether",
+    name: "éxample"
+  };
+  await repositories.suppressions.suppress(key, "test", null);
+  const at = new Date(Date.now() + 1000);
+  for (const spelt of [
+    { ...key, realm: "twistingnether" },
+    { ...key, name: key.name.normalize("NFD") }
+  ])
+    expect(await wasSuppressedAt(pool, spelt, at)).toBe(true);
+  expect(await wasSuppressedAt(pool, { ...key, name: "example" }, at)).toBe(
+    false
+  );
+});
+
 it("settles a deferred ID using suppression from its first poll", async () => {
   const repositories = createPostgresRepositories(pool);
   const key = { region: "eu" as const, realm: "example", name: "deferred" };

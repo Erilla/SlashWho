@@ -6,6 +6,8 @@ A removed character is also hidden from other characters' dossiers: they no long
 
 Former names follow the same rules as connected characters. While a character is suppressed, its name is not shown as another character's former name, not searched for in Warcraft Logs, and not accepted as a new one. Existing links are kept and filtered when read, so they return when the suppression expires. A tier best that links to that name's rankings page is left out too. Kills already collected through the name stay on the connected character's dossier, without the name.
 
+Every one of these checks compares names in one canonical spelling: the realm without its hyphens, and the name in Unicode NFC. Region and name must otherwise match exactly.
+
 ## Connecting the maintainer shell
 
 `ops:removals` is a repository command that runs on the maintainer's machine, so it needs a `DATABASE_URL` that resolves from outside Railway's network.
@@ -55,7 +57,7 @@ corepack pnpm ops:removals -- audit "https://raider.io/characters/eu/silvermoon/
 corepack pnpm ops:removals -- verify "https://raider.io/characters/eu/silvermoon/Ryii"
 ```
 
-The command prints only the canonical character identity and whether suppression is active. `verify` exits with status 2 when it is inactive. Confirm the character no longer appears in a new dossier read.
+The command prints only the canonical character identity and whether suppression is active. `verify` exits with status 2 when it is inactive. A warning on standard error means that no stored character has exactly that region, realm and name: check the spelling, unless the character has never been searched. After `expire`, a warning can also say that another spelling is still suppressed. Confirm the character no longer appears in a new dossier read.
 
 ## Production suppression
 

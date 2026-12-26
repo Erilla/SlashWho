@@ -97,3 +97,26 @@ describe.each([
     );
   });
 });
+
+describe("a former name's realm", () => {
+  it.each(["old--realm", "-old-realm", "old-realm-", "-"])(
+    "is refused when %s is not a well-formed slug, without charging",
+    async (realm) => {
+      const response = await POST(request("POST", { ...body, realm }), context);
+      expect(response.status).toBe(400);
+      expect(safeApiErrorSchema.parse(await response.json()).error.code).toBe(
+        "invalid_character_url"
+      );
+      expect(steps).toEqual([]);
+    }
+  );
+
+  it("can still be removed when it was stored in another form", async () => {
+    result = "removed";
+    const response = await DELETE(
+      request("DELETE", { ...body, realm: "old--realm" }),
+      context
+    );
+    expect(response.status).toBe(200);
+  });
+});
