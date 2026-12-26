@@ -81,6 +81,7 @@ import {
 import { DossierGuildHistory } from "../../../../../components/dossier-guild-history";
 import { DossierHeaderIdentity } from "../../../../../components/dossier-header-identity";
 import { DossierLimitations } from "../../../../../components/dossier-limitations";
+import { DossierLoadReporter } from "../../../../../components/dossier-load-reporter";
 import { DossierRaidList } from "../../../../../components/dossier-raid-list";
 import { DossierRateLimitCountdown } from "../../../../../components/dossier-rate-limit-countdown";
 import { DossierRefreshControl } from "../../../../../components/dossier-refresh-control";
@@ -252,7 +253,9 @@ async function readBossEvidence(
   schema: DossierSchema<BossEvidenceRead>,
   init: RequestInit
 ): Promise<BossEvidenceAnswer> {
-  const result = await parseDossierResponse(await fetch(path, init), schema);
+  const result = await parseDossierResponse(fetch(path, init), schema, {
+    endpoint: "dossier_boss_evidence"
+  });
   if (result.kind === "ok") return { kind: "ready", evidence: result.data };
   if (result.kind === "unexpected") return { kind: "failed" };
   if (result.response.status === 409) return { kind: "stale" };
@@ -328,9 +331,15 @@ function DossierPageState({
   const lastRead = useRef({ dossier: initialDossier, at: Date.now() });
   const fullReadDurations = useRef(new WeakMap<ApplicantDossier, number>());
   const readFullDossier = useCallback(
-    async (path: string, init: DossierRequestInit = {}) => {
+    async (
+      path: string,
+      init: DossierRequestInit = {},
+      endpoint: "dossier" | "dossier_initial" = "dossier"
+    ) => {
       const startedAt = performance.now();
-      const result = await fetchDossierApi(path, applicantDossierSchema, init);
+      const result = await fetchDossierApi(path, applicantDossierSchema, init, {
+        endpoint
+      });
       if (result.kind === "ok")
         fullReadDurations.current.set(
           result.data,
@@ -441,11 +450,15 @@ function DossierPageState({
     const controller = new AbortController();
 
     async function readInitialDossier() {
-      const result = await readFullDossier(`${dossierApi}?scope=initial`, {
-        cache: "no-store",
-        headers: dossierReadHeaders("first"),
-        signal: controller.signal
-      });
+      const result = await readFullDossier(
+        `${dossierApi}?scope=initial`,
+        {
+          cache: "no-store",
+          headers: dossierReadHeaders("first"),
+          signal: controller.signal
+        },
+        "dossier_initial"
+      );
       if (controller.signal.aborted || hasExpandedDossier.current) return;
       if (result.kind === "refused") {
         setInitialError(apiError(result.response, result.body));
@@ -538,7 +551,8 @@ function DossierPageState({
             }),
             cache: "no-store",
             signal: controller.signal
-          }
+          },
+          { endpoint: "dossier_start" }
         );
         if (controller.signal.aborted) return;
         if (result.kind !== "ok") {
@@ -775,7 +789,8 @@ function DossierPageState({
         const result = await fetchDossierApi(
           jobApi,
           dossierResearchStatusSchema,
-          { cache: "no-store", signal: controller.signal }
+          { cache: "no-store", signal: controller.signal },
+          { endpoint: "dossier_research_status" }
         );
         if (stopped || controller.signal.aborted) return;
         if (
@@ -875,7 +890,7 @@ function DossierPageState({
           // No credentials: the route reads no provider, so the visitor's
           // keys have no reason to travel with every ask.
           progress = await parseDossierResponse(
-            await fetch(
+            fetch(
               evidenceRunsApiPath(
                 watched,
                 hasLiveTierSearch(lastRead.current.dossier)
@@ -885,7 +900,8 @@ function DossierPageState({
                 signal
               }
             ),
-            evidenceRunProgressResponseSchema
+            evidenceRunProgressResponseSchema,
+            { endpoint: "dossier_evidence_runs" }
           );
         } catch (caught) {
           if (!signal.aborted) setPollUnavailable(true);
@@ -1087,7 +1103,7 @@ function DossierPageState({
         dossierApiPath(identity, "tiers", raidId, "search"),
         dossierTierSearchResponseSchema,
         { method: "POST" },
-        { answers: [409, 503] }
+        { answers: [409, 503], endpoint: "dossier_tier_search" }
       );
       if (result.kind === "refused" && result.response.status === 429) {
         setTierLimit({
@@ -1196,6 +1212,15 @@ function DossierPageState({
     >
       <main className="page-shell dossier-page">
         <DossierEvidenceAnnouncer dossier={dossier} ref={announcer} />
+        {frozenEvidencePath ? null : (
+          <DossierLoadReporter
+            characterCount={dossier ? dossier.characters.length : null}
+            researching={activeJobId !== null}
+            rootOnly={rootOnly}
+            pollUnavailable={pollUnavailable}
+            unreachable={visibleError === unreachableDossierMessage}
+          />
+        )}
         <header className="dossier-heading">
           <div ref={identityRef}>
             <p className="eyebrow">Applicant dossier</p>
@@ -1230,7 +1255,8 @@ function DossierPageState({
                   const result = await fetchDossierApi(
                     dossierApiPath(identity, "refresh"),
                     dossierRefreshResponseSchema,
-                    { method: "POST" }
+                    { method: "POST" },
+                    { endpoint: "dossier_refresh" }
                   );
                   if (result.kind !== "ok") throw new Error("refresh_failed");
                   await refreshDossier();

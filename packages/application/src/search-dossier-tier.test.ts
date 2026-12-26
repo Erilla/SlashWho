@@ -1,4 +1,4 @@
-import type { CallerCharge } from "@slashwho/database";
+import type { CallerCharge, TierSearchSignals } from "@slashwho/database";
 import type { CharacterKey } from "@slashwho/domain";
 import { supportedRaidCatalogue } from "@slashwho/domain";
 import { describe, expect, it, vi } from "vitest";
@@ -41,7 +41,10 @@ type Reservation =
  * A store that answers each character's reservation as its own, so one
  * character's state can only reach another through the code under test.
  */
-function harness(reservations: Readonly<Record<string, Reservation>>) {
+function harness(
+  reservations: Readonly<Record<string, Reservation>>,
+  tierSearchSignals?: () => Promise<readonly TierSearchSignals[]>
+) {
   let runs = 0;
   const reserveTierSearch = vi.fn(
     async ({
@@ -95,7 +98,9 @@ function harness(reservations: Readonly<Record<string, Reservation>>) {
     async (runId: string) => `job-${runId}`
   );
   const scope = createMeasurementScope();
+  const warn = vi.fn();
   return {
+    warn,
     /** The outcome counts the request's record would carry. */
     counts: () =>
       Object.fromEntries(
@@ -120,11 +125,16 @@ function harness(reservations: Readonly<Record<string, Reservation>>) {
         raidId: options.raidId ?? eternalPalace,
         at,
         repositories: {
-          evidence: { reserveTierSearch, markEnqueued } as never
+          evidence: {
+            reserveTierSearch,
+            markEnqueued,
+            ...(tierSearchSignals ? { tierSearchSignals } : {})
+          } as never
         },
         queue: { enqueueCharacterEvidence, promoteCharacterEvidence: vi.fn() },
         charge: options.charge,
         scope,
+        logger: { warn },
         ...(options.limit === undefined ? {} : { limit: options.limit })
       })
   };
@@ -134,6 +144,207 @@ const subject = (key: CharacterKey, aliases?: readonly CharacterKey[]) => ({
   key,
   displayName: key.name.charAt(0).toUpperCase() + key.name.slice(1),
   ...(aliases ? { aliases } : {})
+});
+
+/** What is stored about a character; by default nothing but its name. */
+const stored = (
+  key: CharacterKey,
+  overrides: Partial<TierSearchSignals> = {}
+): TierSearchSignals => ({
+  key,
+  active: false,
+  formerNameAddedAt: null,
+  knownGuilds: 0,
+  storedEncounters: [],
+  newestSearch: null,
+  attendanceSkipped: false,
+  lastRequests: null,
+  lastAttendanceRequests: null,
+  ...overrides
+});
+const raided = {
+  raidName: "The Eternal Palace",
+  bossName: "Queen Azshara",
+  journalBossId: null
+};
+const settledAt = new Date(at.getTime() - 3 * TIER_SEARCH_SPACING_MS);
+const settledUntil = new Date(at.getTime() + 4 * TIER_SEARCH_SPACING_MS);
+const settled = (key: CharacterKey, overrides = {}) =>
+  stored(key, {
+    lastRequests: 8,
+    newestSearch: {
+      status: "complete",
+      createdAt: settledAt,
+      currentVersion: true,
+      wholeRankedWalk: true,
+      attendanceOutcome: "complete",
+      attendanceRequests: 0
+    },
+    ...overrides
+  });
+
+describe("the order a press queues its searches in (#851)", () => {
+  const heavy = character("heavy");
+  const guilds = character("guilds");
+  const cheap = character("cheap");
+  const unknown = character("unknown");
+  const mixed = async () => [
+    stored(heavy, { lastRequests: 120, storedEncounters: [raided] }),
+    stored(guilds, { knownGuilds: 2, storedEncounters: [raided] }),
+    stored(unknown),
+    stored(cheap, { lastRequests: 5 })
+  ];
+  const queuedOrder = (test: ReturnType<typeof harness>) =>
+    test.reserveTierSearch.mock.calls.map(([input]) => input.key.name);
+
+  it("queues the cheap ones first and answers in the dossier's order", async () => {
+    // Break caught: a heavy character early in the dossier held up every
+    // short search behind it for minutes.
+    const test = harness({}, mixed);
+
+    const result = await test.search(
+      [heavy, guilds, unknown, cheap, fresh].map((key) => subject(key))
+    );
+
+    // `fresh` has no signals at all, so it is as unknown as `unknown`.
+    expect(queuedOrder(test)).toEqual([
+      "cheap",
+      "unknown",
+      "fresh",
+      "guilds",
+      "heavy"
+    ]);
+    if (result.kind !== "searched") throw new Error("not_searched");
+    expect(result.characters.map((item) => item.key.name)).toEqual([
+      "heavy",
+      "guilds",
+      "unknown",
+      "cheap",
+      "fresh"
+    ]);
+  });
+
+  it("gives every run the one priority a tier search has", async () => {
+    const test = harness({}, mixed);
+
+    await test.search([heavy, cheap].map((key) => subject(key)));
+
+    const priorities = (
+      test.enqueueCharacterEvidence.mock.calls as unknown as [
+        string,
+        { priority: number }
+      ][]
+    ).map(([, meta]) => meta.priority);
+    expect(priorities).toEqual([20, 20]);
+  });
+
+  it("never gives a heavy character's place to a cheap one past the limit", async () => {
+    // Otherwise a large dossier's short searches, free again every day, would
+    // take every place and its long ones would never run.
+    const test = harness({}, mixed);
+
+    const result = await test.search(
+      [heavy, unknown, cheap].map((key) => subject(key)),
+      { limit: 2 }
+    );
+
+    expect(queuedOrder(test)).toEqual(["unknown", "heavy"]);
+    if (result.kind !== "searched") throw new Error("not_searched");
+    expect(result.characters.map((item) => item.outcome.kind)).toEqual([
+      "queued",
+      "queued",
+      "over_limit"
+    ]);
+  });
+
+  it("goes on in the dossier's order when the signals cannot be read", async () => {
+    const test = harness({}, async () => {
+      throw new Error("connection lost for someone");
+    });
+
+    const result = await test.search([subject(heavy), subject(cheap)]);
+
+    expect(queuedOrder(test)).toEqual(["heavy", "cheap"]);
+    expect(result.kind).toBe("searched");
+    expect(test.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "tier_search_signals_read_failed" })
+    );
+    expect(JSON.stringify(test.warn.mock.calls)).not.toContain("someone");
+  });
+});
+
+describe("characters an earlier search settles (#851)", () => {
+  const charge: CallerCharge = {
+    callerBucketHash: "tier-search:test",
+    limit: 1,
+    expiresAt: new Date(at.getTime() + 60 * 60 * 1_000)
+  };
+
+  it("answers one without a run, beside one that only looks settled", async () => {
+    const test = harness({}, async () => [
+      settled(ryii),
+      settled(alt, { storedEncounters: [raided] })
+    ]);
+
+    const result = await test.search([subject(ryii), subject(alt)], {
+      limit: 1,
+      charge
+    });
+
+    if (result.kind !== "searched") throw new Error("not_searched");
+    // The settled one took no place, so the limit of one reached the other.
+    expect(result.characters.map((item) => item.outcome)).toEqual([
+      {
+        kind: "settled",
+        searchedAt: settledAt,
+        searchableAgainAt: settledUntil
+      },
+      { kind: "queued" }
+    ]);
+    expect(
+      test.reserveTierSearch.mock.calls.map(([input]) => [
+        input.key.name,
+        input.charge
+      ])
+    ).toEqual([["alt", charge]]);
+    expect(test.counts()).toMatchObject({
+      tierSearchSettled: 1,
+      tierSearchQueued: 1,
+      tierSearchRecent: 0
+    });
+    expect(dossierTierSearchResponse(result.characters)).toMatchObject({
+      reserved: true,
+      body: { state: "queued", searchableAgainAt: null }
+    });
+  });
+
+  it("reserves, queues and charges nothing when every character is settled", async () => {
+    const test = harness({}, async () => [settled(ryii), settled(alt)]);
+
+    const result = await test.search([subject(ryii), subject(alt)], {
+      charge
+    });
+
+    expect(test.reserveTierSearch).not.toHaveBeenCalled();
+    expect(test.enqueueCharacterEvidence).not.toHaveBeenCalled();
+    if (result.kind !== "searched") throw new Error("not_searched");
+    const answered = {
+      outcome: "settled",
+      searchedAt: settledAt.toISOString(),
+      searchableAgainAt: settledUntil.toISOString()
+    };
+    expect(dossierTierSearchResponse(result.characters)).toEqual({
+      reserved: false,
+      body: {
+        state: "searched",
+        searchableAgainAt: settledUntil.toISOString(),
+        characters: [
+          { key: ryii, displayName: "Ryii", ...answered },
+          { key: alt, displayName: "Alt", ...answered }
+        ]
+      }
+    });
+  });
 });
 
 describe("searching a dossier tier for every character", () => {
@@ -370,7 +581,8 @@ describe("searching a dossier tier for every character", () => {
       tierSearchBusy: 0,
       tierSearchNoEvidence: 0,
       tierSearchOverLimit: 0,
-      tierSearchFailed: 0
+      tierSearchFailed: 0,
+      tierSearchSettled: 0
     };
     const inFlight = (status: string, raidId: string | null) => ({
       kind: "active" as const,

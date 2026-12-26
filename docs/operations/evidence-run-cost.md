@@ -704,7 +704,9 @@ it queues, or tries to queue and fails, count: a character that is cooling down,
 has nothing collected takes no place, so a later press reaches the characters
 after it. Characters a press cannot reach are reported as not queued, never
 dropped. A press can therefore spend up to that many runs' tier-search caps,
-spread across the worker's hourly allowance.
+spread across the worker's hourly allowance. Since #851 it queues its short
+searches first, and answers a character an earlier search has settled without a
+run: see [tier-search-press.md](tier-search-press.md).
 
 It is reserved only by that explicit request, never by a read, a resume or a
 retry, and at most once per tier per character a day. The one exception is a

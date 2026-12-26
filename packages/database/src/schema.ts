@@ -1175,7 +1175,16 @@ export const discoveryCycleCosts = pgTable(
     blizzardMaxCallMs: integer("blizzard_max_call_ms"),
     blizzardLimiterWaitMs: integer("blizzard_limiter_wait_ms"),
     dbCalls: integer("db_calls"),
-    dbMs: integer("db_ms")
+    dbMs: integer("db_ms"),
+    // The fingerprint reads' share of the calls above, by part (#718).
+    blizzardFingerprintRequests: integer("blizzard_fingerprint_requests"),
+    blizzardFingerprintResponseMs: integer("blizzard_fingerprint_response_ms"),
+    blizzardFingerprintBodyMs: integer("blizzard_fingerprint_body_ms"),
+    blizzardFingerprintParses: integer("blizzard_fingerprint_parses"),
+    blizzardFingerprintParseMs: integer("blizzard_fingerprint_parse_ms"),
+    blizzardFingerprintMaxPendingParses: integer(
+      "blizzard_fingerprint_max_pending_parses"
+    )
   },
   (table) => [
     unique("discovery_cycle_costs_reservation_attempt_key").on(

@@ -326,7 +326,8 @@ describe("dossier tier search route", () => {
         tierSearchBusy: 0,
         tierSearchNoEvidence: 1,
         tierSearchOverLimit: 0,
-        tierSearchFailed: 0
+        tierSearchFailed: 0,
+        tierSearchSettled: 0
       });
 
       authorization = {
@@ -358,6 +359,26 @@ describe("dossier tier search route", () => {
     await expect(response.json()).resolves.toMatchObject({
       state: "searched",
       searchableAgainAt: "2026-09-24T06:00:00.000Z"
+    });
+  });
+
+  it("answers a settled tier with when it was really searched", async () => {
+    result = searched({
+      kind: "settled",
+      searchedAt: new Date("2026-09-20T06:00:00.000Z"),
+      searchableAgainAt: new Date("2026-09-27T06:00:00.000Z")
+    });
+
+    const response = await POST(request(), context());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toMatchObject({
+      state: "searched",
+      searchableAgainAt: "2026-09-27T06:00:00.000Z",
+      characters: [
+        { outcome: "settled", searchedAt: "2026-09-20T06:00:00.000Z" }
+      ]
     });
   });
 

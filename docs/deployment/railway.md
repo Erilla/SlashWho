@@ -328,8 +328,9 @@ answered with: `queued`, `running`, `searched`, `busy`, `failed` or
 | `tierSearchNoEvidence`    | had no stored evidence to add to                          |
 | `tierSearchOverLimit`     | were past the most one press may queue                    |
 | `tierSearchFailed`        | could not be reserved or queued because of an error       |
+| `tierSearchSettled`       | were answered from an older search that found nothing     |
 
-All eight are written together, zeros included, and add up to `count` when the
+All nine are written together, zeros included, and add up to `count` when the
 press was answered with a state. A press refused before it reached a character
 has none of them: absent is not zero. Two presses carry counts but no state or
 `count`: one that failed for every character (a 500 with `code`
@@ -345,7 +346,7 @@ for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   const row = { status: r.status, state: r.tierSearchState, code: r.code,
     limiter: r.limiter, count: r.count };
   for (const name of ["Queued", "AlreadyQueued", "Running", "Recent", "Busy",
-    "NoEvidence", "OverLimit", "Failed"]) row[name] = r["tierSearch" + name];
+    "NoEvidence", "OverLimit", "Failed", "Settled"]) row[name] = r["tierSearch" + name];
   rows.push(row);
 }
 console.table(rows);'
