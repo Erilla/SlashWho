@@ -628,6 +628,7 @@ describe("worker logger", () => {
         activeRunKeysCleared: 0,
         removedCollectionStages: 0,
         removedRunCosts: 0,
+        removedWebRequestTimings: 0,
         // cleanupExpired's counts and the searches recovered (#873).
         removedRateLimits: 1,
         removedNegativeCache: 2,

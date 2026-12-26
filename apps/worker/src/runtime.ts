@@ -137,6 +137,8 @@ const ABANDONED_EVIDENCE_RUN_RETENTION_MS = 8 * 60 * 60_000;
  * deployment nobody is running any more.
  */
 const EVIDENCE_RUN_COST_RETENTION_MS = 28 * 24 * 60 * 60_000;
+/** How long the web's hourly request timings are kept (#867): as long. */
+const WEB_REQUEST_TIMING_RETENTION_MS = EVIDENCE_RUN_COST_RETENTION_MS;
 /**
  * How long a run nothing has ever touched -- no job id, never claimed -- may
  * stay active before recovery releases it. `reserve` inserts the row and
@@ -1516,6 +1518,7 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
     | undefined;
   let removedCollectionStages: number | undefined;
   let removedRunCosts: number | undefined;
+  let removedWebRequestTimings: number | undefined;
   let expired: Awaited<ReturnType<typeof cleanupExpired>> | undefined;
   let recoveredSearches: number | undefined;
   // On the injected logger rather than console.info: this record passes
@@ -1531,6 +1534,7 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
       activeRunKeysCleared: clearedCredentials?.active,
       removedCollectionStages,
       removedRunCosts,
+      removedWebRequestTimings,
       removedRateLimits: expired?.rateLimits,
       removedNegativeCache: expired?.negativeCache,
       removedSuppressions: expired?.suppressions,
@@ -1558,6 +1562,10 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
     removedRunCosts = await repositories.evidence.clearExpiredRunCosts(
       new Date(Date.now() - EVIDENCE_RUN_COST_RETENTION_MS)
     );
+    removedWebRequestTimings =
+      await repositories.webRequestTimings?.clearExpired(
+        new Date(Date.now() - WEB_REQUEST_TIMING_RETENTION_MS)
+      );
     recoveredSearches = await recoverPendingSearches(repositories, queue);
   } catch (error) {
     record({ error });
