@@ -11,7 +11,6 @@ import {
   safeApiErrorSchema,
   type ApplicantDossier,
   type CharacterKey,
-  type DossierBossEvidence,
   type EvidenceRunProgressResponse
 } from "@slashwho/contracts";
 import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
@@ -34,12 +33,13 @@ import {
   fetchDossierApi,
   parseDossierResponse,
   type DossierApiResult,
-  type DossierRequestInit
+  type DossierRequestInit,
+  type DossierSchema
 } from "../../../../../lib/dossier-api";
 import {
   createBossEvidenceStore,
   type BossEvidenceAnswer,
-  type BossRef
+  type BossEvidenceRead
 } from "../../../../../lib/boss-evidence-store";
 import { createConnectionsWatch } from "../../../../../lib/connections-watch";
 import { createDiscoveryJobPollSchedule } from "../../../../../lib/discovery-job-poll-schedule";
@@ -51,6 +51,7 @@ import {
   type DossierReadTrigger
 } from "../../../../../lib/dossier-read-trigger";
 import { fetchFirstDossierRead } from "../../../../../lib/early-dossier-read";
+import { frozenBossEvidenceSchema } from "../../../../../lib/frozen-boss-evidence";
 import { evidenceFilter } from "../../../../../lib/character-visibility";
 import { dossierTitle } from "../../../../../lib/dossier-title";
 import {
@@ -95,12 +96,11 @@ type DossierPageClientProps = Readonly<{
   initialDossier: ApplicantDossier | null;
   jobId: string | null;
   /**
-   * Every boss's evidence, for a dossier that is not read from the API: by
-   * raid and then boss. Absent where each panel reads its own.
+   * Where a frozen dossier's evidence files are, by raid and then boss (#837).
+   * Such a dossier lists only the kills its closed cards can lead with, and is
+   * never read from the API. Absent for a live dossier.
    */
-  bossEvidence?: Readonly<
-    Record<string, Readonly<Record<string, DossierBossEvidence>>>
-  >;
+  frozenEvidencePath?: string;
   /** The demo dossier is read-only, so it offers no way to link characters. */
   canAddCharacters?: boolean;
 }>;
@@ -243,23 +243,16 @@ function apiError(response: Response, body: unknown): string {
 }
 
 /**
- * One boss's evidence, for the dossier version on show. It takes no
+ * One boss's evidence, from the API or a frozen dossier's files. It takes no
  * credentials: the route reads no provider, so the visitor's keys have no
  * reason to travel with it.
  */
 async function readBossEvidence(
-  identity: CharacterKey,
-  { raidId, bossId }: BossRef,
-  version: string,
-  signal: AbortSignal
+  path: string,
+  schema: DossierSchema<BossEvidenceRead>,
+  init: RequestInit
 ): Promise<BossEvidenceAnswer> {
-  const result = await parseDossierResponse(
-    await fetch(
-      `${dossierApiPath(identity, "raids", raidId, "bosses", bossId)}?version=${encodeURIComponent(version)}`,
-      { cache: "no-store", signal }
-    ),
-    dossierBossEvidenceSchema
-  );
+  const result = await parseDossierResponse(await fetch(path, init), schema);
   if (result.kind === "ok") return { kind: "ready", evidence: result.data };
   if (result.kind === "unexpected") return { kind: "failed" };
   if (result.response.status === 409) return { kind: "stale" };
@@ -282,7 +275,7 @@ function DossierPageState({
   identity,
   initialDossier,
   jobId,
-  bossEvidence,
+  frozenEvidencePath,
   canAddCharacters = true
 }: DossierPageClientProps) {
   const [dossier, setDossier] = useState(initialDossier);
@@ -418,14 +411,23 @@ function DossierPageState({
   // One store for the page's life: the key on this component is the character.
   const [evidenceStore] = useState(() =>
     createBossEvidenceStore(
-      (boss, version, signal) => {
-        if (!bossEvidence)
-          return readBossEvidence(identity, boss, version, signal);
-        const evidence = bossEvidence[boss.raidId]?.[boss.bossId];
-        return evidence ? { kind: "ready", evidence } : { kind: "failed" };
-      },
+      ({ raidId, bossId }, version, signal) =>
+        frozenEvidencePath
+          ? readBossEvidence(
+              [frozenEvidencePath, raidId, bossId].join("/"),
+              frozenBossEvidenceSchema,
+              { signal }
+            )
+          : readBossEvidence(
+              `${dossierApiPath(identity, "raids", raidId, "bosses", bossId)}?version=${encodeURIComponent(version)}`,
+              dossierBossEvidenceSchema,
+              { cache: "no-store", signal }
+            ),
       () =>
-        bossEvidence ? Promise.resolve(false) : refreshDossier("stale-detail")
+        frozenEvidencePath
+          ? Promise.resolve(false)
+          : refreshDossier("stale-detail"),
+      { leadingKillsOnly: frozenEvidencePath !== undefined }
     )
   );
   // Before paint, so a panel never shows one read's evidence beside another's
