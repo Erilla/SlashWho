@@ -325,12 +325,16 @@ function fixture(
       removeHistoricAlias: vi.fn().mockResolvedValue("removed"),
       latestTierSearches: vi.fn().mockResolvedValue(options.tierSearches ?? []),
       readRunProgress: vi.fn().mockResolvedValue(options.runProgress ?? []),
-      recordHistoricRankLookup: vi
+      recordHistoricRankLookups: vi
         .fn()
         .mockImplementation(
-          async (killId: string, rank: number | null, checkedAt: Date) => {
-            const kill = cachedKills.find((item) => item.id === killId);
-            if (kill) {
+          async (
+            lookups: readonly { killId: string; rank: number | null }[],
+            checkedAt: Date
+          ) => {
+            for (const { killId, rank } of lookups) {
+              const kill = cachedKills.find((item) => item.id === killId);
+              if (!kill) continue;
               kill.historicWorldRank = rank;
               kill.historicRankCheckedAt = checkedAt.toISOString();
             }
@@ -3267,9 +3271,12 @@ describe("applicant dossier service", () => {
       }
     });
     expect(raiderio.getMythicBossRankings).toHaveBeenCalledTimes(1);
-    expect(repositories.evidence.recordHistoricRankLookup).toHaveBeenCalledWith(
-      "10000000-0000-4000-8000-000000000011",
-      2,
+    expect(
+      repositories.evidence.recordHistoricRankLookups
+    ).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        { killId: "10000000-0000-4000-8000-000000000011", rank: 2 }
+      ]),
       expect.any(Date)
     );
     await dossiers.read(root);
@@ -3294,9 +3301,12 @@ describe("applicant dossier service", () => {
       rows: []
     });
     await dossiers.read(root);
-    expect(repositories.evidence.recordHistoricRankLookup).toHaveBeenCalledWith(
-      "10000000-0000-4000-8000-000000000011",
-      null,
+    expect(
+      repositories.evidence.recordHistoricRankLookups
+    ).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        { killId: "10000000-0000-4000-8000-000000000011", rank: null }
+      ]),
       expect.any(Date)
     );
     await dossiers.read(root);
@@ -3321,9 +3331,12 @@ describe("applicant dossier service", () => {
     expect(result.dossier.raids).toEqual(
       expect.arrayContaining([raidWithKill({ historicWorldRank: null })])
     );
-    expect(repositories.evidence.recordHistoricRankLookup).toHaveBeenCalledWith(
-      "10000000-0000-4000-8000-000000000011",
-      null,
+    expect(
+      repositories.evidence.recordHistoricRankLookups
+    ).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        { killId: "10000000-0000-4000-8000-000000000011", rank: null }
+      ]),
       expect.any(Date)
     );
     await dossiers.read(root);
@@ -3394,44 +3407,38 @@ describe("applicant dossier service", () => {
         expect.objectContaining({ source: "raiderio", code: failure.code })
       );
       expect(
-        repositories.evidence.recordHistoricRankLookup
+        repositories.evidence.recordHistoricRankLookups
       ).not.toHaveBeenCalled();
       // A visitor gateway bypasses negative caching; durable evidence remains due.
       await dossiers.read(root, undefined, { raiderio });
       expect(raiderio.getMythicBossRankings).toHaveBeenCalledTimes(2);
       expect(
-        repositories.evidence.recordHistoricRankLookup
+        repositories.evidence.recordHistoricRankLookups
       ).not.toHaveBeenCalled();
     }
   );
 
   it("retries confirmed no-match persistence when the write fails", async () => {
-    // One character: the default fixture reuses the same kill ID for both
-    // linked characters, producing two legitimate per-kill attempts per read.
     const { dossiers, raiderio, repositories } = fixture({
-      historicWorldRank: null,
-      snapshot: storedSnapshot(storedSnapshot().characters.slice(0, 1))
+      historicWorldRank: null
     });
     vi.mocked(raiderio.getMythicBossRankings).mockResolvedValue({
       kind: "limitation",
       code: "not_found",
       guildNotFound: true
     });
-    vi.mocked(repositories.evidence.recordHistoricRankLookup).mockRejectedValue(
-      new Error("write_failed")
-    );
-    await dossiers.read(root);
+    vi.mocked(
+      repositories.evidence.recordHistoricRankLookups
+    ).mockRejectedValue(new Error("write_failed"));
+    const failedRead = await dossiers.read(root);
+    expect(failedRead.kind).toBe("ready");
     expect(
-      repositories.evidence.recordHistoricRankLookup
+      repositories.evidence.recordHistoricRankLookups
     ).toHaveBeenCalledTimes(1);
     await dossiers.read(root);
     expect(
-      vi
-        .mocked(repositories.evidence.recordHistoricRankLookup)
-        .mock.calls.filter(
-          ([id]) => id === "10000000-0000-4000-8000-000000000011"
-        )
-    ).toHaveLength(2);
+      repositories.evidence.recordHistoricRankLookups
+    ).toHaveBeenCalledTimes(2);
   });
 
   it("caps legacy rank fallback requests per dossier read", async () => {

@@ -1523,17 +1523,36 @@ export function createEvidenceRepositories(
         return loadLatestRaiderIoFirstKills(pool, key);
       },
 
-      async recordHistoricRankLookup(killId, rank, checkedAt) {
+      async recordHistoricRankLookups(lookups, checkedAt) {
+        // One kill can be listed twice, and UPDATE ... FROM would then pick
+        // either entry; DISTINCT ON keeps a known rank over a null one.
+        // SKIP LOCKED means two reads writing the same kills never wait for,
+        // or deadlock with, each other or the prune.
         await pool.query(
-          `UPDATE character_mythic_kills AS kill
-              SET historic_world_rank = COALESCE(kill.historic_world_rank, $2),
+          `WITH lookup AS (
+             SELECT DISTINCT ON (id) id, rank
+               FROM unnest($1::uuid[], $2::integer[]) AS entry(id, rank)
+              ORDER BY id, rank NULLS LAST
+           ), unchecked AS (
+             SELECT kill.id, lookup.rank
+               FROM lookup
+               JOIN character_mythic_kills AS kill ON kill.id = lookup.id
+               JOIN character_evidence_runs AS run
+                 ON run.id = kill.evidence_run_id
+              WHERE run.status IN ('complete', 'partial')
+                AND kill.historic_rank_checked_at IS NULL
+                FOR NO KEY UPDATE OF kill SKIP LOCKED
+           )
+           UPDATE character_mythic_kills AS kill
+              SET historic_world_rank = COALESCE(kill.historic_world_rank, unchecked.rank),
                   historic_rank_checked_at = COALESCE(kill.historic_rank_checked_at, $3)
-             FROM character_evidence_runs AS run
-            WHERE kill.id = $1
-              AND kill.evidence_run_id = run.id
-              AND run.status IN ('complete', 'partial')
-              AND kill.historic_rank_checked_at IS NULL`,
-          [killId, rank, checkedAt]
+             FROM unchecked
+            WHERE kill.id = unchecked.id`,
+          [
+            lookups.map((lookup) => lookup.killId),
+            lookups.map((lookup) => lookup.rank),
+            checkedAt
+          ]
         );
       },
 

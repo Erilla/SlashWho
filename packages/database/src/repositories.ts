@@ -1718,10 +1718,18 @@ export interface EvidenceRepository {
    * for members past the display ceiling (#939).
    */
   collectedKeys(keys: readonly CharacterKey[]): Promise<CharacterKey[]>;
-  /** Records a successful legacy rank fallback on the published kill itself. */
-  recordHistoricRankLookup(
-    killId: string,
-    rank: number | null,
+  /**
+   * Records answered legacy rank lookups on the published kills themselves, in
+   * one statement (#822). A null rank means Raider.IO was asked and has none;
+   * a kill it could not answer for must be left out.
+   *
+   * A kill already checked, or not on a published run, is left alone, and a
+   * stored rank is never replaced. A kill another transaction holds is passed
+   * over and stays unchecked unless that one records it, so a later read
+   * retries it.
+   */
+  recordHistoricRankLookups(
+    lookups: readonly Readonly<{ killId: string; rank: number | null }>[],
     checkedAt: Date
   ): Promise<void>;
   /**
