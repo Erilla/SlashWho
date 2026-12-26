@@ -43,6 +43,11 @@ import {
   isEvidenceFresh
 } from "./freshness";
 import {
+  aliasSuppressed,
+  collectableAliasProgress,
+  suppressionActive
+} from "./former-names";
+import {
   loadCompletedEvidence,
   killEvidenceIsHydrated,
   loadCompletedEvidenceSelection,
@@ -164,7 +169,8 @@ async function keysWithCompletedEvidence(
 
 /**
  * Each requested character's declared former identities, oldest first. A key
- * with none is left out, and a key asked for twice is answered once.
+ * with none is left out, and a key asked for twice is answered once. A former
+ * identity under an active suppression is left out too.
  */
 async function historicAliasesOf(
   client: Queryable,
@@ -189,6 +195,7 @@ async function historicAliasesOf(
        JOIN characters character ON character.id = alias.character_id
       WHERE (character.region, character.realm_slug, character.normalized_name)
          IN (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))
+        AND NOT ${aliasSuppressed}
       ORDER BY character.id, alias.created_at, alias.region,
                alias.realm_slug, alias.normalized_name`,
     [
@@ -453,9 +460,33 @@ export function createEvidenceRepositories(
         return (await historicAliasesOf(pool, [key]))[0]?.aliases ?? [];
       },
       historicAliasesOf: (keys) => historicAliasesOf(pool, keys),
+      async withholdsHistoricAlias(key) {
+        const result = await pool.query(
+          `SELECT 1
+             FROM character_historic_aliases alias
+             JOIN characters character ON character.id = alias.character_id
+            WHERE character.region = $1 AND character.realm_slug = $2
+              AND character.normalized_name = $3
+              AND ${aliasSuppressed}
+            LIMIT 1`,
+          [key.region, key.realm, key.name]
+        );
+        return result.rowCount === 1;
+      },
       async addHistoricAlias(key, alias) {
         return withTransaction(pool, async (client) => {
           await lockCharacterEvidence(client, key);
+          // Asked first, so the answer is the same whether or not the name
+          // was linked before it was suppressed.
+          const refused = await client.query<{ suppressed: boolean }>(
+            `SELECT ${suppressionActive({
+              region: "$1::text",
+              realm: "$2::text",
+              name: "$3::text"
+            })} AS suppressed`,
+            [alias.region, alias.realm, alias.name]
+          );
+          if (one(refused).suppressed) return "missing";
           const result = await client.query(
             `INSERT INTO character_historic_aliases
                (character_id, region, realm_slug, normalized_name)
@@ -501,7 +532,8 @@ export function createEvidenceRepositories(
                 AND character.region = $1 AND character.realm_slug = $2
                 AND character.normalized_name = $3
                 AND alias.region = $4 AND alias.realm_slug = $5
-                AND alias.normalized_name = $6`,
+                AND alias.normalized_name = $6
+                AND NOT ${aliasSuppressed}`,
             [
               key.region,
               key.realm,
@@ -1633,7 +1665,7 @@ export function createEvidenceRepositories(
         const aliasProgress = await pool.query<{
           historic_alias_progress: HistoricAliasScanProgress[];
         }>(
-          `SELECT historic_alias_progress
+          `SELECT ${collectableAliasProgress}
              FROM character_evidence_runs
             WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3
               AND status IN ('complete', 'partial')

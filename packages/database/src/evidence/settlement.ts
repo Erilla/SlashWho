@@ -7,6 +7,7 @@ import type {
   EvidenceSchedulingReads,
   HistoricAliasScanProgress
 } from "../repositories";
+import { collectableAliasProgress } from "./former-names";
 import { CURRENT_COLLECTION_VERSIONS } from "./freshness";
 import {
   loadCompletedSettlementKills,
@@ -134,7 +135,7 @@ export function createSchedulingReads(
       const aliases = await client.query<{
         historic_alias_progress: HistoricAliasScanProgress[];
       }>(
-        `SELECT historic_alias_progress FROM character_evidence_runs
+        `SELECT ${collectableAliasProgress} FROM character_evidence_runs
          WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3
            AND status IN ('complete', 'partial') AND historic_alias_progress IS NOT NULL
          ORDER BY completed_at DESC, id DESC LIMIT 1`,

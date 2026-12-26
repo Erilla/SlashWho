@@ -91,6 +91,7 @@ function harness(
   seed: Readonly<{
     kills: readonly CharacterMythicKillInput[];
     wipes?: readonly CharacterMythicWipeInput[];
+    withholdsFormerName?: true;
   }>
 ) {
   let at = new Date("2026-12-20T12:00:00.000Z");
@@ -134,6 +135,8 @@ function harness(
       wipes,
       parseOnlyKills: kills
     }),
+    historicAliases: async () => [],
+    withholdsHistoricAlias: async () => seed.withholdsFormerName === true,
     terminalTiers: async () => marks,
     markTerminalTiers: async (_key, tiers) => {
       marks.push(...tiers);
@@ -393,6 +396,27 @@ describe("a light refresh and stored reports it does not read", () => {
       expect(queries.filter((name) => name === "RecentReports")).toHaveLength(
         1
       );
+      expect(queries).not.toContain("ReportByCode");
+    }
+  });
+
+  it("keeps them on a full run too while a former name is not read", async () => {
+    const character = harness({
+      kills: [own, gone, recovered],
+      wipes: [recoveredWipe],
+      withholdsFormerName: true
+    });
+
+    for (let refresh = 0; refresh < 2; refresh += 1) {
+      const { queries, result } = await character.collect("full", [own]);
+
+      expect(character.heldUrls()).toEqual({
+        kills: [recovered.fightUrl, own.fightUrl].sort(),
+        wipes: [recoveredWipe.fightUrl]
+      });
+      // The run is whole: nothing holds it partial or asks for a retry.
+      expect(result).toMatchObject({ state: "complete", limitationCode: null });
+      expect(result.retryAfterAt ?? null).toBeNull();
       expect(queries).not.toContain("ReportByCode");
     }
   });

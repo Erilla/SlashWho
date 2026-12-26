@@ -31,6 +31,7 @@ import type {
   StoredCharacterMythicWipe
 } from "../repositories";
 import type { Queryable } from "../sql";
+import { withoutSuppressedTierBests } from "./former-names";
 import {
   loadBossRaiderIoFirstKills,
   loadPublishedRaiderIoFirstKills,
@@ -218,14 +219,18 @@ async function hydrateEvidence(
   const wipes = await readMapped(client, mapCharacterMythicWipe, read.wipes, [
     selection.snapshotRunId
   ]);
-  const tierBests = await readMapped(
+  const tierBests = await withoutSuppressedTierBests(
     client,
-    mapCharacterTierBestParse,
-    `SELECT ${tierBestParseColumns}
+    selection.run.key,
+    await readMapped(
+      client,
+      mapCharacterTierBestParse,
+      `SELECT ${tierBestParseColumns}
      FROM character_tier_best_parses
      WHERE evidence_run_id = $1
      ORDER BY raid_id, boss_id`,
-    [selection.snapshotRunId]
+      [selection.snapshotRunId]
+    )
   );
   const cuttingEdgesResult = await client.query<{
     achievement_id: string;
