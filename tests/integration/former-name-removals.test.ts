@@ -180,7 +180,7 @@ describe("former names and removals", () => {
       bossId,
       bossName: `Boss ${bossId}`,
       rankingsUrl: `https://www.warcraftlogs.com/character/${key.region}/${key.realm}/${encodeURIComponent(key.name)}#zone=42&boss=${bossId}&difficulty=5`,
-      performance: kill.performance!
+      performance: kill.performance
     });
     await publish({
       kills: [kill],

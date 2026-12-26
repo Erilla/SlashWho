@@ -1,8 +1,5 @@
 import { safeApiErrorSchema } from "@slashwho/contracts";
-import type {
-  MeasurementScope,
-  PublicReadAuthorizationResult
-} from "@slashwho/application";
+import type { PublicReadAuthorizationResult } from "@slashwho/application";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const root = { region: "eu", realm: "silvermoon", name: "ryii" };
@@ -13,10 +10,7 @@ let result: string;
 let admission: PublicReadAuthorizationResult;
 const steps: unknown[] = [];
 const searches = {
-  async authorizeConnectionMutation(
-    headers: Pick<Headers, "get">,
-    _scope?: MeasurementScope
-  ) {
+  async authorizeConnectionMutation(headers: Pick<Headers, "get">) {
     steps.push(["charge", headers.get("x-real-ip")]);
     return admission;
   }
