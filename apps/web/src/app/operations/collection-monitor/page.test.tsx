@@ -83,6 +83,7 @@ const monitor: CollectionMonitorResponse = {
       stoppedAt: "2026-09-20T10:00:00.000Z"
     }
   ],
+  hasMoreFailed: false,
   discoveryRuns: []
 };
 

@@ -620,6 +620,7 @@ it("defines a strict operator collection monitor without internal run fields", (
       }
     ],
     hasMoreCompleted: false,
+    hasMoreFailed: true,
     failed: [
       {
         character: applicantCharacter,

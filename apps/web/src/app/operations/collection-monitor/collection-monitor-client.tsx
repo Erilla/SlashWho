@@ -3,6 +3,8 @@
 import {
   collectionMonitorCompletedLimitMax,
   collectionMonitorCompletedPageSize,
+  collectionMonitorFailedLimitMax,
+  collectionMonitorFailedPageSize,
   collectionMonitorResponseSchema,
   type CollectionMonitorResponse
 } from "@slashwho/contracts";
@@ -133,12 +135,28 @@ function SweepCell({ sweep }: Readonly<{ sweep: DiscoverySweep }>) {
   );
 }
 
+/** The settled tables, each of which pages in older runs on its own. */
+type PagedTable = "completed" | "failed";
+
+/** How many runs of each settled table a snapshot was read to. */
+type MonitorDepth = Readonly<Record<PagedTable, number>>;
+
+const pageSizes: MonitorDepth = {
+  completed: collectionMonitorCompletedPageSize,
+  failed: collectionMonitorFailedPageSize
+};
+
+const depthLimits: MonitorDepth = {
+  completed: collectionMonitorCompletedLimitMax,
+  failed: collectionMonitorFailedLimitMax
+};
+
 async function readMonitor(
   signal: AbortSignal,
-  completedLimit: number
+  depth: MonitorDepth
 ): Promise<PollReadResult<CollectionMonitorResponse>> {
   const response = await fetch(
-    `/api/operations/collection-monitor?completedLimit=${completedLimit}`,
+    `/api/operations/collection-monitor?completedLimit=${depth.completed}&failedLimit=${depth.failed}`,
     { cache: "no-store", signal }
   );
 
@@ -157,44 +175,81 @@ async function readMonitor(
     : { kind: "terminal", response };
 }
 
-/** A polled snapshot and the completed-run depth it was read at. */
+/** A polled snapshot and the depth it was read at. */
 type PolledMonitor = Readonly<{
   monitor: CollectionMonitorResponse;
-  completedLimit: number;
+  depth: MonitorDepth;
 }>;
 
-type TerminalState = "complete" | "partial" | "failed";
+type TerminalRun = Readonly<{
+  name: string;
+  state: "complete" | "partial" | "failed";
+  at: number;
+}>;
 
-function terminalStateByCharacter(
-  monitor: CollectionMonitorResponse
-): Map<string, { name: string; state: TerminalState }> {
-  const terminalStates = new Map<
-    string,
-    { name: string; state: TerminalState }
-  >();
-  for (const run of monitor.completed) {
-    terminalStates.set(characterKey(run.character), {
-      name: run.character.name,
-      state: run.state
-    });
-  }
-  for (const run of monitor.failed) {
-    terminalStates.set(characterKey(run.character), {
-      name: run.character.name,
-      state: "failed"
-    });
-  }
-  return terminalStates;
+/** When a run settled; one with no recorded time sorts as the oldest. */
+function settledAt(value: string | null | undefined): number {
+  return value ? Date.parse(value) : Number.NEGATIVE_INFINITY;
 }
 
+/** Each listed character's most recently settled run. */
+function newestTerminalRuns(
+  monitor: CollectionMonitorResponse
+): Map<string, TerminalRun> {
+  const newest = new Map<string, TerminalRun>();
+  const add = (
+    character: { region: string; realm: string; name: string },
+    state: TerminalRun["state"],
+    at: number
+  ) => {
+    const key = characterKey(character);
+    const known = newest.get(key);
+    if (known && known.at >= at) return;
+    newest.set(key, { name: character.name, state, at });
+  };
+  for (const run of monitor.completed) {
+    add(run.character, run.state, settledAt(run.completedAt));
+  }
+  for (const run of monitor.failed) {
+    add(run.character, "failed", settledAt(run.stoppedAt));
+  }
+  return newest;
+}
+
+/**
+ * Whether a run may simply have been past the end of the previous snapshot's
+ * list. Both lists are bounded and newest first, so a run no newer than the
+ * last one listed was there to be paged in, and has not just settled.
+ */
+function wasBeyondList(
+  previous: CollectionMonitorResponse,
+  run: TerminalRun
+): boolean {
+  return run.state === "failed"
+    ? previous.hasMoreFailed &&
+        run.at <= settledAt(previous.failed.at(-1)?.stoppedAt)
+    : previous.hasMoreCompleted &&
+        run.at <= settledAt(previous.completed.at(-1)?.completedAt);
+}
+
+/**
+ * Announces the characters whose newest run settled since the last snapshot.
+ * A run entering or leaving a bounded list is not itself a transition: when a
+ * failure drops off, an older completion of that character is all that is left
+ * listed, and must not be announced as news.
+ */
 function publicationAnnouncement(
   previous: CollectionMonitorResponse,
   next: CollectionMonitorResponse
 ): string | null {
-  const before = terminalStateByCharacter(previous);
+  const before = newestTerminalRuns(previous);
   const announcements: string[] = [];
-  for (const [key, current] of terminalStateByCharacter(next)) {
-    if (before.get(key)?.state === current.state) continue;
+  for (const [key, current] of newestTerminalRuns(next)) {
+    const known = before.get(key);
+    if (known && (known.state === current.state || current.at <= known.at)) {
+      continue;
+    }
+    if (wasBeyondList(previous, current)) continue;
     announcements.push(`${current.name} collection is ${current.state}.`);
   }
   return announcements.length === 0 ? null : announcements.join(" ");
@@ -210,8 +265,8 @@ function terminalErrorMessage(response: Response): string {
 }
 
 /**
- * Presses "Load more" once it scrolls within reach of the bottom of the capped
- * Completed table, so scrolling alone pages in older runs. The button stays a
+ * Presses "Load more" once it scrolls within reach of the bottom of its capped
+ * table, so scrolling alone pages in older runs. The button stays a
  * real control for keyboard users and for browsers without the observer.
  */
 function useLoadMoreWhenVisible(
@@ -239,28 +294,81 @@ function useLoadMoreWhenVisible(
   }, [enabled, root, target]);
 }
 
+type LoadOlderRunsProps = Readonly<{
+  /** True while this table's older runs are being read. */
+  loading?: boolean;
+  /** True while either table is being read; only one is at a time. */
+  busy?: boolean;
+  /** False after a failed page, so only a deliberate press retries it. */
+  autoLoad?: boolean;
+  /** Absent when no older runs can be loaded. */
+  onLoad?: (() => void) | undefined;
+}>;
+
+const loadOlderLabels: Record<
+  PagedTable,
+  Readonly<{ load: string; loading: string }>
+> = {
+  completed: { load: "Load older runs", loading: "Loading older runs…" },
+  failed: {
+    load: "Load older failed runs",
+    loading: "Loading older failed runs…"
+  }
+};
+
+/** The end of a settled table whose older runs are not all listed. */
+function LoadOlderRuns({
+  table,
+  shown,
+  scrollRef,
+  loading = false,
+  busy = false,
+  autoLoad = true,
+  onLoad
+}: LoadOlderRunsProps &
+  Readonly<{
+    table: PagedTable;
+    shown: number;
+    scrollRef: React.RefObject<HTMLElement | null>;
+  }>) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useLoadMoreWhenVisible(
+    scrollRef,
+    buttonRef,
+    autoLoad && !busy ? onLoad : undefined
+  );
+  const labels = loadOlderLabels[table];
+
+  return (
+    <div className="collection-monitor-load-more">
+      {onLoad ? (
+        <button
+          className="secondary-button"
+          disabled={busy}
+          onClick={onLoad}
+          ref={buttonRef}
+          type="button"
+        >
+          {loading ? labels.loading : labels.load}
+        </button>
+      ) : (
+        <p>
+          Showing the latest {shown.toLocaleString("en-GB")} {table} runs.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function CollectionMonitorView({
   monitor,
-  loadingMoreCompleted = false,
-  autoLoadMoreCompleted = true,
-  onLoadMoreCompleted
+  loadOlder = {}
 }: Readonly<{
   monitor: CollectionMonitorResponse;
-  loadingMoreCompleted?: boolean;
-  /** False after a failed page, so only a deliberate press retries it. */
-  autoLoadMoreCompleted?: boolean;
-  /** Absent when no older completed runs can be loaded. */
-  onLoadMoreCompleted?: (() => void) | undefined;
+  loadOlder?: Readonly<Partial<Record<PagedTable, LoadOlderRunsProps>>>;
 }>) {
   const completedScrollRef = useRef<HTMLDivElement>(null);
-  const loadMoreRef = useRef<HTMLButtonElement>(null);
-  useLoadMoreWhenVisible(
-    completedScrollRef,
-    loadMoreRef,
-    autoLoadMoreCompleted && !loadingMoreCompleted
-      ? onLoadMoreCompleted
-      : undefined
-  );
+  const failedScrollRef = useRef<HTMLDivElement>(null);
 
   return (
     <main className="page-shell collection-monitor-page">
@@ -388,27 +496,12 @@ export function CollectionMonitorView({
             </tbody>
           </table>
           {monitor.hasMoreCompleted ? (
-            <div className="collection-monitor-load-more">
-              {onLoadMoreCompleted ? (
-                <button
-                  className="secondary-button"
-                  disabled={loadingMoreCompleted}
-                  onClick={onLoadMoreCompleted}
-                  ref={loadMoreRef}
-                  type="button"
-                >
-                  {loadingMoreCompleted
-                    ? "Loading older runs…"
-                    : "Load older runs"}
-                </button>
-              ) : (
-                <p>
-                  Showing the latest{" "}
-                  {monitor.completed.length.toLocaleString("en-GB")} completed
-                  runs.
-                </p>
-              )}
-            </div>
+            <LoadOlderRuns
+              {...loadOlder.completed}
+              scrollRef={completedScrollRef}
+              shown={monitor.completed.length}
+              table="completed"
+            />
           ) : null}
         </div>
       </section>
@@ -418,6 +511,7 @@ export function CollectionMonitorView({
         <div
           aria-labelledby="collection-monitor-failed"
           className="collection-monitor-table-scroll collection-monitor-table-scroll--capped"
+          ref={failedScrollRef}
           role="region"
           tabIndex={0}
         >
@@ -451,6 +545,14 @@ export function CollectionMonitorView({
               )}
             </tbody>
           </table>
+          {monitor.hasMoreFailed ? (
+            <LoadOlderRuns
+              {...loadOlder.failed}
+              scrollRef={failedScrollRef}
+              shown={monitor.failed.length}
+              table="failed"
+            />
+          ) : null}
         </div>
       </section>
 
@@ -529,12 +631,11 @@ export function CollectionMonitorClient({
   const [announcement, setAnnouncement] = useState("");
   const [error, setError] = useState<string | null>(null);
   const monitorRef = useRef(initialMonitor);
-  const [completedLimit, setCompletedLimit] = useState(
-    collectionMonitorCompletedPageSize
-  );
-  const completedLimitRef = useRef(completedLimit);
-  const [loadingMoreCompleted, setLoadingMoreCompleted] = useState(false);
-  const [autoLoadMoreCompleted, setAutoLoadMoreCompleted] = useState(true);
+  const [depth, setDepth] = useState(pageSizes);
+  const depthRef = useRef(depth);
+  const [loadingTable, setLoadingTable] = useState<PagedTable | null>(null);
+  const loadingRef = useRef(false);
+  const [autoLoad, setAutoLoad] = useState({ completed: true, failed: true });
 
   const onSnapshot = useCallback((snapshot: CollectionMonitorResponse) => {
     const nextAnnouncement = publicationAnnouncement(
@@ -552,21 +653,26 @@ export function CollectionMonitorClient({
   }, []);
 
   // Each poll carries the depth it asked for: a poll already in flight when
-  // "Load older runs" lands was read shallower, and must not undo that page.
+  // older runs are loaded was read shallower, and must not undo that page.
   const readCurrentMonitor = useCallback(
     async (signal: AbortSignal): Promise<PollReadResult<PolledMonitor>> => {
-      const completedLimit = completedLimitRef.current;
-      const result = await readMonitor(signal, completedLimit);
+      const depth = depthRef.current;
+      const result = await readMonitor(signal, depth);
       return result.kind === "snapshot"
-        ? { kind: "snapshot", value: { monitor: result.value, completedLimit } }
+        ? { kind: "snapshot", value: { monitor: result.value, depth } }
         : result;
     },
     []
   );
 
   const onPolledSnapshot = useCallback(
-    ({ monitor: snapshot, completedLimit }: PolledMonitor) => {
-      if (completedLimit < completedLimitRef.current) return;
+    ({ monitor: snapshot, depth }: PolledMonitor) => {
+      if (
+        depth.completed < depthRef.current.completed ||
+        depth.failed < depthRef.current.failed
+      ) {
+        return;
+      }
       onSnapshot(snapshot);
     },
     [onSnapshot]
@@ -579,37 +685,59 @@ export function CollectionMonitorClient({
     onTerminalError
   });
 
-  const loadMoreCompleted = useCallback(async () => {
-    const nextLimit = Math.min(
-      collectionMonitorCompletedLimitMax,
-      completedLimitRef.current + collectionMonitorCompletedPageSize
-    );
-    setLoadingMoreCompleted(true);
-    setAutoLoadMoreCompleted(true);
-    let loaded = false;
-    try {
-      const result = await readMonitor(new AbortController().signal, nextLimit);
-      if (result.kind === "snapshot") {
-        loaded = true;
-        completedLimitRef.current = nextLimit;
-        setCompletedLimit(nextLimit);
-        onSnapshot(result.value);
-      } else if (result.kind === "terminal") {
-        onTerminalError(result.response);
+  const loadOlderRuns = useCallback(
+    async (table: PagedTable) => {
+      // One at a time: each load carries the other table's depth, so two that
+      // overlapped would undo each other's page.
+      if (loadingRef.current) return;
+      loadingRef.current = true;
+      const nextDepth = {
+        ...depthRef.current,
+        [table]: Math.min(
+          depthLimits[table],
+          depthRef.current[table] + pageSizes[table]
+        )
+      };
+      setLoadingTable(table);
+      setAutoLoad((current) => ({ ...current, [table]: true }));
+      let loaded = false;
+      try {
+        const result = await readMonitor(
+          new AbortController().signal,
+          nextDepth
+        );
+        if (result.kind === "snapshot") {
+          loaded = true;
+          depthRef.current = nextDepth;
+          setDepth(nextDepth);
+          onSnapshot(result.value);
+        } else if (result.kind === "terminal") {
+          onTerminalError(result.response);
+        }
+      } catch {
+        // Handled below: the button stays for a deliberate retry.
+      } finally {
+        // Without this, a failing page would be re-requested the moment the
+        // still-visible button re-arms the observer.
+        if (!loaded) {
+          setAutoLoad((current) => ({ ...current, [table]: false }));
+        }
+        loadingRef.current = false;
+        setLoadingTable(null);
       }
-    } catch {
-      // Handled below: the button stays for a deliberate retry.
-    } finally {
-      // Without this, a failing page would be re-requested the moment the
-      // still-visible button re-arms the observer.
-      if (!loaded) setAutoLoadMoreCompleted(false);
-      setLoadingMoreCompleted(false);
-    }
-  }, [onSnapshot, onTerminalError]);
+    },
+    [onSnapshot, onTerminalError]
+  );
 
-  const canLoadMoreCompleted =
-    monitor.hasMoreCompleted &&
-    completedLimit < collectionMonitorCompletedLimitMax;
+  const loadOlder = (table: PagedTable): LoadOlderRunsProps => ({
+    loading: loadingTable === table,
+    busy: loadingTable !== null,
+    autoLoad: autoLoad[table],
+    onLoad:
+      depth[table] < depthLimits[table]
+        ? () => void loadOlderRuns(table)
+        : undefined
+  });
 
   return (
     <>
@@ -622,12 +750,11 @@ export function CollectionMonitorClient({
         </p>
       ) : null}
       <CollectionMonitorView
-        autoLoadMoreCompleted={autoLoadMoreCompleted}
-        loadingMoreCompleted={loadingMoreCompleted}
+        loadOlder={{
+          completed: loadOlder("completed"),
+          failed: loadOlder("failed")
+        }}
         monitor={monitor}
-        onLoadMoreCompleted={
-          canLoadMoreCompleted ? () => void loadMoreCompleted() : undefined
-        }
       />
     </>
   );

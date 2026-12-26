@@ -97,6 +97,8 @@ export {
   collectionMonitorCompletedPageSize,
   collectionMonitorCompletedRunSchema,
   collectionMonitorDiscoveryRunSchema,
+  collectionMonitorFailedLimitMax,
+  collectionMonitorFailedPageSize,
   collectionMonitorFailedRunSchema,
   collectionMonitorInFlightRunSchema,
   collectionMonitorResponseSchema,

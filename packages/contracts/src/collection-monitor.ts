@@ -33,6 +33,10 @@ export type EvidenceRunRequestOrigin = Exclude<EvidenceRunOrigin, "unknown">;
 export const collectionMonitorCompletedPageSize = 50;
 /** The most completed runs one monitor read returns, however far it scrolls. */
 export const collectionMonitorCompletedLimitMax = 1_000;
+/** How many more failed runs the monitor reveals each time it loads more. */
+export const collectionMonitorFailedPageSize = 50;
+/** The most failed runs one monitor read returns, however far it scrolls. */
+export const collectionMonitorFailedLimitMax = 1_000;
 
 export const collectionMonitorInFlightRunSchema = z
   .object({
@@ -183,7 +187,10 @@ export const collectionMonitorResponseSchema = z
     completed: z.array(collectionMonitorCompletedRunSchema),
     /** Whether older completed runs exist beyond the ones returned. */
     hasMoreCompleted: z.boolean(),
+    /** The most recently failed runs, newest first, up to the requested limit. */
     failed: z.array(collectionMonitorFailedRunSchema),
+    /** Whether older failed runs exist beyond the ones returned. */
+    hasMoreFailed: z.boolean(),
     /** The most recently requested discovery runs, newest first. */
     discoveryRuns: z.array(collectionMonitorDiscoveryRunSchema)
   })

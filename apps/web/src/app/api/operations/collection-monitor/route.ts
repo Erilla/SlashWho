@@ -1,7 +1,8 @@
 import {
   collectionMonitorCompletedLimitMax,
   collectionMonitorCompletedPageSize,
-  collectionMonitorResponseSchema
+  collectionMonitorFailedLimitMax,
+  collectionMonitorFailedPageSize
 } from "@slashwho/contracts";
 
 import { getContainer } from "../../../../server/container";
@@ -14,18 +15,14 @@ function unauthorized(): Response {
   return response;
 }
 
-/** The requested completed-run limit, held to what one read may return. */
-function completedLimit(request: Request): number {
-  const requested = Number(
-    new URL(request.url).searchParams.get("completedLimit")
-  );
-  if (!Number.isSafeInteger(requested)) {
-    return collectionMonitorCompletedPageSize;
-  }
-  return Math.min(
-    collectionMonitorCompletedLimitMax,
-    Math.max(collectionMonitorCompletedPageSize, requested)
-  );
+/** A requested run limit, held to between one page and what a read may return. */
+function runLimit(
+  value: string | null,
+  bounds: Readonly<{ pageSize: number; max: number }>
+): number {
+  const requested = Number(value);
+  if (!Number.isSafeInteger(requested)) return bounds.pageSize;
+  return Math.min(bounds.max, Math.max(bounds.pageSize, requested));
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -55,11 +52,20 @@ export async function GET(request: Request): Promise<Response> {
         response.headers.set("set-cookie", authentication.cookie.header);
       return response;
     }
-    const monitor = collectionMonitorResponseSchema.parse(
-      await collectionMonitor.list(
-        { completedLimit: completedLimit(request) },
-        scope
-      )
+    const { searchParams } = new URL(request.url);
+    // The service validates what it returns, so it is not parsed again here.
+    const monitor = await collectionMonitor.list(
+      {
+        completedLimit: runLimit(searchParams.get("completedLimit"), {
+          pageSize: collectionMonitorCompletedPageSize,
+          max: collectionMonitorCompletedLimitMax
+        }),
+        failedLimit: runLimit(searchParams.get("failedLimit"), {
+          pageSize: collectionMonitorFailedPageSize,
+          max: collectionMonitorFailedLimitMax
+        })
+      },
+      scope
     );
     return Response.json(monitor, {
       headers: {

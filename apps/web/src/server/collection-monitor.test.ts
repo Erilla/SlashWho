@@ -234,6 +234,7 @@ describe("operator collection monitor", () => {
           stoppedAt: "2026-09-20T09:30:00.000Z"
         }
       ],
+      hasMoreFailed: false,
       discoveryRuns: []
     });
   });
@@ -523,7 +524,7 @@ describe("operator collection monitor", () => {
       completedAt: new Date(`2026-09-20T10:${minute}:00Z`),
       phases: []
     });
-    const requests: { completedLimit: number }[] = [];
+    const requests: { completedLimit: number; failedLimit: number }[] = [];
     let rows: EvidenceMonitorRun[] = [];
     const service = createCollectionMonitorService({
       evidence: {
@@ -556,9 +557,89 @@ describe("operator collection monitor", () => {
     await service.list();
     // One past the limit is how the service learns older runs remain.
     expect(requests).toEqual([
-      { completedLimit: 3 },
-      { completedLimit: 3 },
-      { completedLimit: 51 }
+      { completedLimit: 3, failedLimit: 51 },
+      { completedLimit: 3, failedLimit: 51 },
+      { completedLimit: 51, failedLimit: 51 }
     ]);
+  });
+
+  function failedRun(name: string, minute: number): EvidenceMonitorRun {
+    return {
+      key: { region: "eu", realm: "silvermoon", name },
+      status: "failed",
+      origin: "dossier_read",
+      root: null,
+      evidenceVersion: 13,
+      attempt: 1,
+      limitationCode: null,
+      parseLimitationCode: null,
+      retryAfterAt: null,
+      errorCode: "abandoned",
+      startedAt: new Date("2026-09-20T09:00:00Z"),
+      completedAt: new Date(`2026-09-20T10:${minute}:00Z`),
+      phases: []
+    };
+  }
+
+  it("returns only the requested failed runs and says whether more remain", async () => {
+    // Break caught: failed runs are never pruned, so an unlimited read sends
+    // every one ever recorded; a missing flag hides that older ones exist.
+    const requests: { completedLimit: number; failedLimit: number }[] = [];
+    let rows = [
+      failedRun("newest", 30),
+      failedRun("middle", 20),
+      failedRun("oldest", 10)
+    ];
+    const service = createCollectionMonitorService({
+      evidence: {
+        async listForMonitor(options) {
+          requests.push(options);
+          return rows;
+        }
+      },
+      runs: noDiscoveryRuns,
+      clock: () => new Date("2026-09-20T12:00:00Z")
+    });
+
+    const limited = await service.list({ failedLimit: 2 });
+    expect(limited.failed.map((run) => run.character.name)).toEqual([
+      "newest",
+      "middle"
+    ]);
+    expect(limited.hasMoreFailed).toBe(true);
+    expect(limited.hasMoreCompleted).toBe(false);
+
+    rows = rows.slice(0, 2);
+    const exact = await service.list({ failedLimit: 2 });
+    expect(exact.failed).toHaveLength(2);
+    expect(exact.hasMoreFailed).toBe(false);
+
+    expect(requests).toEqual([
+      { completedLimit: 51, failedLimit: 3 },
+      { completedLimit: 51, failedLimit: 3 }
+    ]);
+  });
+
+  it("fails closed if an internal field reaches the response", async () => {
+    // Break caught: this is the only server-side validation, for the page's
+    // first render and the route alike. The key objects are passed through
+    // whole, so an extra column on one would otherwise be sent.
+    const run = failedRun("failed", 30);
+    const service = createCollectionMonitorService({
+      evidence: {
+        async listForMonitor() {
+          return [
+            {
+              ...run,
+              key: { ...run.key, wclClientSecretEncrypted: "secret-cipher" }
+            }
+          ];
+        }
+      },
+      runs: noDiscoveryRuns,
+      clock: () => new Date("2026-09-20T12:00:00Z")
+    });
+
+    await expect(service.list()).rejects.toMatchObject({ name: "ZodError" });
   });
 });

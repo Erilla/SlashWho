@@ -1900,11 +1900,13 @@ export interface EvidenceRepository {
   }): Promise<Readonly<{ settled: number; active: number }>>;
   /**
    * Persisted runs, projected only to the fields the operator monitor displays:
-   * every unsettled and failed run, plus the `completedLimit` most recently
-   * completed ones. Completed runs accumulate forever, so they alone are paged.
+   * every active run, plus the `completedLimit` most recently completed and
+   * the `failedLimit` most recently failed ones. Both settled sets accumulate
+   * forever, so each is limited by its own; active runs are never cut short.
    */
   listForMonitor(options: {
     completedLimit: number;
+    failedLimit: number;
   }): Promise<readonly EvidenceMonitorRun[]>;
   /**
    * Every run `reserve` currently counts as active, oldest first, with the two
