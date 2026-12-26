@@ -19,6 +19,7 @@ import { createDossierGateways } from "../../../../packages/application/src/doss
 import { withHttpRequest } from "./http";
 import { expect, it } from "vitest";
 
+import { dossierLoadFields } from "../lib/dossier-load-fields";
 import { allowedFields, createWebLogger, eventFields } from "./logger";
 
 // The base, non-performance fields already covered by the redaction test
@@ -145,6 +146,7 @@ const expectedPerformanceFields = [
   "tierSearchNoEvidence",
   "tierSearchOverLimit",
   "tierSearchFailed",
+  "tierSearchSettled",
   "raiderIoCharacterFailure",
   // Process usage over the request (#878); the rest are in baseFields.
   "eventLoopActiveMs",
@@ -505,6 +507,7 @@ it("keeps the measured roster read step as a named call on http_request", () => 
 const workerOnlySources = new Set([
   "applicant-evidence-job-handler.ts",
   "discovery-job-handler.ts",
+  "fingerprint-read-parts.ts",
   "recover-abandoned-evidence-runs.ts"
 ]);
 
@@ -710,10 +713,54 @@ it("lets one event alone name a character (#881)", () => {
   // Break caught: a second event, or the general list, gaining these would let
   // an `http_request` say whose dossier a visitor read.
   expect([...eventFields].map(([event, own]) => [event, [...own]])).toEqual([
-    ["connected_character_sweep_queued", ["region", "realm", "name", "reused"]]
+    ["connected_character_sweep_queued", ["region", "realm", "name", "reused"]],
+    ["client_dossier_load", [...dossierLoadFields]]
   ]);
-  for (const field of ["region", "realm", "name"])
+  for (const field of ["region", "realm", "name"]) {
     expect(allowedFields.has(field)).toBe(false);
+    expect(dossierLoadFields).not.toContain(field);
+  }
+});
+
+it("lets a dossier load event hold these fields and no others (#795)", () => {
+  // Break caught: a field added to what a page may report without anyone
+  // deciding that the log may hold it. Written out on purpose.
+  const endpoints = [
+    "dossier",
+    "dossier_initial",
+    "dossier_start",
+    "dossier_research_status",
+    "dossier_evidence_runs",
+    "dossier_boss_evidence",
+    "dossier_tier_search",
+    "dossier_refresh"
+  ];
+  expect(dossierLoadFields).toEqual([
+    "viewStart",
+    "sizeBucket",
+    "characterBucket",
+    "cls",
+    "ttfbMs",
+    "lcpMs",
+    "inpMs",
+    "dossierShownMs",
+    "charactersShownMs",
+    "firstParseMs",
+    "firstValidateMs",
+    "parseValidateMs",
+    "earlyRead",
+    "followedResearch",
+    "fullReads",
+    "progressReads",
+    "unreachable",
+    "pollUnavailable",
+    "failures",
+    ...endpoints.flatMap((endpoint) => [
+      `${endpoint}_refused`,
+      `${endpoint}_unexpected`,
+      `${endpoint}_network`
+    ])
+  ]);
 });
 
 it("reads a record's keys, not its values or nested payloads", () => {
@@ -767,7 +814,7 @@ it("allowlists every provider cache failure count (#861)", () => {
 
 it("allowlists every tier-search outcome count (#854)", () => {
   // Built from a map, so the source scans cannot see them.
-  expect(TIER_SEARCH_COUNT_FIELDS).toHaveLength(8);
+  expect(TIER_SEARCH_COUNT_FIELDS).toHaveLength(9);
   expect(
     TIER_SEARCH_COUNT_FIELDS.filter((field) => !allowedFields.has(field))
   ).toEqual([]);

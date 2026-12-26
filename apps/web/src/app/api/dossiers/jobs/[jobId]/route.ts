@@ -3,22 +3,12 @@ import { dossierResearchStatusSchema } from "@slashwho/contracts";
 import { getContainer } from "../../../../../server/container";
 import {
   apiError,
+  askedByPage,
   jsonNoStore,
   publicReadAuthorizationResponse,
   recordDiscoveryRun,
   withHttpRequest
 } from "../../../../../server/http";
-
-/**
- * Whether a page of this site is asking, rather than the bot or a script: the
- * browser itself sets `Sec-Fetch-Site`, and only the bot sends a key.
- */
-function askedByPage(headers: Headers): boolean {
-  return (
-    headers.get("sec-fetch-site") === "same-origin" &&
-    headers.get("authorization") === null
-  );
-}
 
 export async function GET(
   request: Request,

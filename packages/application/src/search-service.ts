@@ -61,7 +61,11 @@ export type CreateSearchCommand = Readonly<{
  * for all of them, and the caller's bucket or its hash is never logged.
  */
 export type CallerLimiter =
-  "public_read" | "search_reservation" | "tier_search" | "connection_mutation";
+  | "public_read"
+  | "search_reservation"
+  | "tier_search"
+  | "connection_mutation"
+  | "client_report";
 
 export type CreateSearchResult =
   | { kind: "group_ready"; key: CharacterKey }
@@ -127,6 +131,14 @@ export interface SearchService {
     scope?: MeasurementScope
   ): Promise<CreateSearchResult>;
   authorizePublicRead(
+    headers: Pick<Headers, "get">,
+    scope?: MeasurementScope
+  ): Promise<PublicReadAuthorizationResult>;
+  /**
+   * The limit on pages reporting how they loaded (#795). The same size as
+   * public reads and apart from them, so a report never costs a dossier read.
+   */
+  authorizeClientReport(
     headers: Pick<Headers, "get">,
     scope?: MeasurementScope
   ): Promise<PublicReadAuthorizationResult>;
@@ -593,6 +605,27 @@ export function createSearchService(options: {
         : {
             allowed: false,
             limiter: "public_read",
+            retryAfterSeconds: decision.retryAfterSeconds ?? 1
+          };
+    },
+
+    async authorizeClientReport(headers, scope) {
+      let caller: CallerIdentity;
+      try {
+        caller = classifyCaller(headers, options.config);
+      } catch (error) {
+        if (error instanceof AuthenticationError) {
+          return { allowed: false, code: error.code };
+        }
+        throw error;
+      }
+      const decision =
+        await admissionLimiter(scope).reserveClientReport(caller);
+      return decision.allowed
+        ? { allowed: true }
+        : {
+            allowed: false,
+            limiter: "client_report",
             retryAfterSeconds: decision.retryAfterSeconds ?? 1
           };
     },

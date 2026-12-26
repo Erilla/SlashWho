@@ -138,6 +138,7 @@ export type {
   StoredEvidenceGuild,
   TierSearchReservationResult,
   LatestTierSearch,
+  TierSearchSignals,
   FamilyObservationWrite,
   ObservationWriteInput,
   ObservationWriteResult,

@@ -83,6 +83,24 @@ export function createRateLimiter(options: {
     },
 
     /**
+     * Charges one page's own report of how it loaded (#795). As many as public
+     * reads, but in a bucket of its own, so that reports never spend what the
+     * caller has left for reading dossiers.
+     */
+    async reserveClientReport(
+      caller: CallerIdentity
+    ): Promise<RateLimitDecision> {
+      const at = now();
+      const reservation = await options.repository.reserveRead(
+        `client-report:${caller.bucketHash}`,
+        options.config.PUBLIC_READS_PER_MINUTE,
+        new Date(at.getTime() + 60 * 1_000),
+        at
+      );
+      return decision(reservation, at);
+    },
+
+    /**
      * Whether the caller has a tier search left, without spending it (#852).
      * The slot is the returned `charge`, taken only when the press creates its
      * first run, in that run's transaction.

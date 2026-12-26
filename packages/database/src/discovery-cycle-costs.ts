@@ -67,6 +67,17 @@ export type DiscoveryCycleCost = Readonly<{
   blizzardCallMs: number | null;
   blizzardMaxCallMs: number | null;
   blizzardLimiterWaitMs: number | null;
+  /** Fingerprint requests sent: a part of `blizzardCallMs`, split below (#718). */
+  blizzardFingerprintRequests: number | null;
+  /** From sending each to its headers, or to its failure without a body. */
+  blizzardFingerprintResponseMs: number | null;
+  blizzardFingerprintBodyMs: number | null;
+  /** Bodies that arrived whole and were parsed. */
+  blizzardFingerprintParses: number | null;
+  /** Each parse, its wait for a parser thread included. */
+  blizzardFingerprintParseMs: number | null;
+  /** The most parses the threads owed as one of these was handed over. */
+  blizzardFingerprintMaxPendingParses: number | null;
   dbCalls: number | null;
   dbMs: number | null;
 }>;
@@ -95,10 +106,15 @@ export function createDiscoveryCycleCostRepository(
            outcome, failure, failure_status, requests_used, historical_guilds,
            eligible_candidates, remaining_candidates, duration_ms,
            queue_wait_ms, setup_ms, sweep_ms, blizzard_calls, blizzard_call_ms,
-           blizzard_max_call_ms, blizzard_limiter_wait_ms, db_calls, db_ms
+           blizzard_max_call_ms, blizzard_limiter_wait_ms, db_calls, db_ms,
+           blizzard_fingerprint_requests, blizzard_fingerprint_response_ms,
+           blizzard_fingerprint_body_ms, blizzard_fingerprint_parses,
+           blizzard_fingerprint_parse_ms,
+           blizzard_fingerprint_max_pending_parses
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                 $15, $16, $17, $18, $19, $20, $21, $22)
+                 $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+                 $27, $28)
          ON CONFLICT (reservation_id, attempt) DO NOTHING
          RETURNING ${commitWithoutWaiting}`,
         [
@@ -123,7 +139,13 @@ export function createDiscoveryCycleCostRepository(
           cost.blizzardMaxCallMs,
           cost.blizzardLimiterWaitMs,
           cost.dbCalls,
-          cost.dbMs
+          cost.dbMs,
+          cost.blizzardFingerprintRequests,
+          cost.blizzardFingerprintResponseMs,
+          cost.blizzardFingerprintBodyMs,
+          cost.blizzardFingerprintParses,
+          cost.blizzardFingerprintParseMs,
+          cost.blizzardFingerprintMaxPendingParses
         ]
       );
     },

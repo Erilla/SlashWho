@@ -36,6 +36,7 @@ import { logFailure, type StructuredLogger } from "./log-levels";
 import { notifyGroupMerges, notifyGroupRejoins } from "./group-merge-alert";
 import { excludeBlizzardSlotWait } from "./blizzard-slot-wait";
 import { createBlizzardFingerprintAdapter } from "./blizzard-fingerprint-adapter";
+import { fingerprintReadParts } from "./fingerprint-read-parts";
 import { firstCycleRequestCap } from "./first-cycle-cap";
 import { measuredRepositories } from "./measured-repositories";
 import {
@@ -138,7 +139,8 @@ function scopedBlizzardGateway(
           key,
           signal,
           excludeObserver(excluded, onProfileRequest),
-          excludeSlotWait(excluded)
+          excludeSlotWait(excluded),
+          fingerprintReadParts(scope, monotonic)
         )
       ),
     getCompletedAchievements: (key, signal, onProfileRequest) =>
@@ -671,6 +673,16 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
           blizzardCallMs: measured("blizzardCallMs"),
           blizzardMaxCallMs: measured("blizzardMaxCallMs"),
           blizzardLimiterWaitMs: measured("blizzardLimiterWaitMs"),
+          blizzardFingerprintRequests: measured("blizzardFingerprintRequests"),
+          blizzardFingerprintResponseMs: measured(
+            "blizzardFingerprintResponseMs"
+          ),
+          blizzardFingerprintBodyMs: measured("blizzardFingerprintBodyMs"),
+          blizzardFingerprintParses: measured("blizzardFingerprintParses"),
+          blizzardFingerprintParseMs: measured("blizzardFingerprintParseMs"),
+          blizzardFingerprintMaxPendingParses: measured(
+            "blizzardFingerprintMaxPendingParses"
+          ),
           dbCalls: measured("dbCalls"),
           dbMs: measured("dbMs")
         }),

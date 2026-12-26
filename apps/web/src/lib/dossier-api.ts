@@ -1,6 +1,8 @@
 import type { CharacterKey } from "@slashwho/domain/character-key";
 
 import { credentialHeadersForRequest } from "./api-credentials";
+import type { DossierLoadEndpoint } from "./dossier-load-fields";
+import { reportDossierRead } from "./dossier-load-view";
 import { characterPathSegments } from "./dossier-path";
 
 export type DossierRequestInit = Omit<RequestInit, "headers"> & {
@@ -57,11 +59,6 @@ export async function dossierFetch(
   });
 }
 
-/** A response body as JSON, or null when it is empty or not JSON. */
-export function readJsonBody(response: Response): Promise<unknown> {
-  return response.json().catch(() => null);
-}
-
 export type DossierSchema<T> = {
   safeParse(
     value: unknown
@@ -78,34 +75,74 @@ export type DossierApiResult<T> =
   | Readonly<{ kind: "refused"; response: Response; body: unknown }>
   | Readonly<{ kind: "unexpected"; response: Response }>;
 
+export type DossierReadOptions = Readonly<{
+  /** Statuses parsed as a success is, for a refusal with the schema's body. */
+  answers?: readonly number[];
+  /** The request's name in the page's load report (#795); absent, unreported. */
+  endpoint?: DossierLoadEndpoint;
+}>;
+
 /**
  * `dossierFetch`, then the body parsed against `schema`. It throws only when
  * the request itself does, an abort included, so a caller handles every
- * answer the server gave in one place. A status in `answers` is parsed as a
- * success is, for a route whose refusal still carries the schema's body.
+ * answer the server gave in one place.
  */
-export async function fetchDossierApi<T>(
+export function fetchDossierApi<T>(
   path: string,
   schema: DossierSchema<T>,
   init: DossierRequestInit = {},
-  { answers = [] }: Readonly<{ answers?: readonly number[] }> = {}
+  options: DossierReadOptions = {}
 ): Promise<DossierApiResult<T>> {
-  return parseDossierResponse(await dossierFetch(path, init), schema, {
-    answers
-  });
+  return parseDossierResponse(dossierFetch(path, init), schema, options);
 }
 
-/** A dossier API response read as `fetchDossierApi` reads its own. */
+/**
+ * A dossier API response read as `fetchDossierApi` reads its own. Every dossier
+ * request passes through here, so this is where the page's load report learns
+ * how each one ended and what reading its body cost.
+ */
 export async function parseDossierResponse<T>(
-  response: Response,
+  request: Promise<Response>,
   schema: DossierSchema<T>,
-  { answers = [] }: Readonly<{ answers?: readonly number[] }> = {}
+  { answers = [], endpoint }: DossierReadOptions = {}
 ): Promise<DossierApiResult<T>> {
-  const body = await readJsonBody(response);
-  if (!response.ok && !answers.includes(response.status))
+  const report = reportDossierRead(endpoint);
+  let response: Response;
+  try {
+    response = await request;
+  } catch (error) {
+    report.failed("network", error);
+    throw error;
+  }
+  // Text first, so that parsing is timed apart from the download.
+  let text: string | null = null;
+  try {
+    text = await response.text();
+  } catch (error) {
+    report.failed("network", error);
+  }
+  const startedAt = performance.now();
+  let body: unknown = null;
+  try {
+    if (text !== null) body = JSON.parse(text);
+  } catch {
+    // Not JSON: the schema, or the caller reading the refusal, says so.
+  }
+  if (!response.ok && !answers.includes(response.status)) {
+    // 409 tells the page to do something else first, such as research.
+    if (text !== null && response.status !== 409) report.failed("refused");
     return { kind: "refused", response, body };
+  }
+  const parsedAt = performance.now();
   const parsed = schema.safeParse(body);
-  return parsed.success
-    ? { kind: "ok", response, data: parsed.data }
-    : { kind: "unexpected", response };
+  if (!parsed.success) {
+    if (text !== null) report.failed("unexpected");
+    return { kind: "unexpected", response };
+  }
+  report.read(
+    text?.length ?? 0,
+    parsedAt - startedAt,
+    performance.now() - parsedAt
+  );
+  return { kind: "ok", response, data: parsed.data };
 }

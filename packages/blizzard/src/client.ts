@@ -36,7 +36,8 @@ import type {
   BlizzardProfileRequestObserver,
   BlizzardSlotWait,
   BlizzardRosterCharacter,
-  CompletedAchievement
+  CompletedAchievement,
+  FingerprintReadObserver
 } from "./types";
 import {
   fingerprintFromResponse,
@@ -257,22 +258,32 @@ export function createBlizzardClient(
     signal?: AbortSignal,
     onProfileRequest?: BlizzardProfileRequestObserver,
     waitForSlot?: BlizzardSlotWait,
-    readBody: BodyReader = readJson
+    readBody: BodyReader = readJson,
+    onRead?: FingerprintReadObserver
   ): Promise<T> {
     const attempt = async (token: string): Promise<T | RefusedToken> => {
       await onProfileRequest?.();
       signal?.throwIfAborted();
-      if (!limiter) {
-        return send(callKind, url, token, normalize, signal, readBody);
+      let release: (() => void) | undefined;
+      if (limiter) {
+        const acquire = () => limiter.acquire(signal);
+        release = await (waitForSlot ? waitForSlot(acquire) : acquire());
       }
-      const acquire = () => limiter.acquire(signal);
-      const release = await (waitForSlot ? waitForSlot(acquire) : acquire());
       // The slot is held until the body is read, so a slow body still counts
       // against the requests in flight.
       try {
-        return await send(callKind, url, token, normalize, signal, readBody);
+        return await send(
+          callKind,
+          url,
+          token,
+          normalize,
+          signal,
+          readBody,
+          onRead
+        );
       } finally {
-        release();
+        onRead?.settled();
+        release?.();
       }
     };
 
@@ -321,7 +332,8 @@ export function createBlizzardClient(
     token: string,
     normalize: (value: unknown) => T | null,
     signal: AbortSignal | undefined,
-    readBody: BodyReader
+    readBody: BodyReader,
+    onRead?: FingerprintReadObserver
   ): Promise<T | RefusedToken> {
     signal?.throwIfAborted();
     // Started once the slot is held, so queue wait is never charged to it,
@@ -337,6 +349,7 @@ export function createBlizzardClient(
       return createBlizzardError({ kind: "transient", failureCode: "timeout" });
     };
     let response: Response;
+    onRead?.sent();
     try {
       response = await deadline.race(
         options.fetch(url.toString(), {
@@ -367,6 +380,7 @@ export function createBlizzardClient(
 
     let normalized: T | null;
     let read = false;
+    onRead?.received();
     try {
       const body = await deadline.race(readBody(response));
       read = true;
@@ -584,7 +598,8 @@ export function createBlizzardClient(
     key: CharacterKey,
     signal?: AbortSignal,
     onProfileRequest?: BlizzardProfileRequestObserver,
-    waitForSlot?: BlizzardSlotWait
+    waitForSlot?: BlizzardSlotWait,
+    onRead?: FingerprintReadObserver
   ): Promise<AchievementFingerprint> {
     const validKey = validCharacterKey(key);
     const parser = options.fingerprintParser;
@@ -595,7 +610,9 @@ export function createBlizzardClient(
         fingerprintFromResponse,
         signal,
         onProfileRequest,
-        waitForSlot
+        waitForSlot,
+        readJson,
+        onRead
       );
     }
     // The body is read as bytes and parsed by the parser, so the body read is
@@ -608,11 +625,19 @@ export function createBlizzardClient(
       onProfileRequest,
       waitForSlot,
       async (response) => {
-        const parsed = await parser.parse(await response.arrayBuffer());
+        const body = await response.arrayBuffer();
+        // Before the call: a parse that falls back to this thread is over by
+        // the time it returns.
+        onRead?.parsing();
+        const parsing = parser.parse(body);
+        const pending = parser.pendingParses?.();
+        if (pending !== undefined) onRead?.queued(pending);
+        const parsed = await parsing;
         // Thrown as `response.json()` would, so both read paths fail alike.
         if (parsed === "malformed") throw new SyntaxError();
         return parsed;
-      }
+      },
+      onRead
     );
   }
 

@@ -16,5 +16,6 @@ export type {
   BlizzardGateway,
   BlizzardProfileRequestObserver,
   BlizzardSlotWait,
-  BlizzardRosterCharacter
+  BlizzardRosterCharacter,
+  FingerprintReadObserver
 } from "./types";
