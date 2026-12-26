@@ -26,9 +26,9 @@ export const GUILD_REPORTS_PER_PAGE = 100;
 
 /**
  * How Warcraft Logs spells a realm: every part a comparison with a log's own
- * spelling needs, and the region it holds in (#784). Points are charged per
- * report part loaded, not per field, so asking for these on a server already
- * selected should cost nothing; that is inferred, not measured.
+ * spelling needs, and the region it holds in (#784). Under `rankedCharacters`
+ * they cost about 0.2 points a report (measured 2026-12-26, see
+ * docs/operations/evidence-run-cost.md).
  */
 const REALM_SPELLINGS = "server { slug name normalizedName region { slug } }";
 
