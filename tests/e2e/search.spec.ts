@@ -2,6 +2,7 @@ import { expect, test } from "playwright/test";
 
 import {
   countDiscoveryRuns,
+  readCompletionsSeen,
   seedCharacterEvidence,
   seedSnapshot
 } from "./support/seed";
@@ -241,6 +242,10 @@ test("shows submitted-character evidence while privacy-safe discovery is held", 
     { exact: true }
   );
   await expect(initialDisclosure).toBeVisible();
+  const queued = { region: "eu", realm: "silvermoon", name: "queued" } as const;
+  expect(await readCompletionsSeen(queued)).toEqual([
+    { started_from: "search", seen: false }
+  ]);
 
   const evidence = page.getByRole("group", { name: "Queen Ansurek evidence" });
   await expect(evidence).toBeVisible();
@@ -253,6 +258,10 @@ test("shows submitted-character evidence while privacy-safe discovery is held", 
     )
   ).toBeVisible({ timeout: 15_000 });
   await expect(initialDisclosure).not.toBeVisible();
+  // The browser's own poll is what marks it, so only a real one proves it (#886).
+  await expect
+    .poll(async () => (await readCompletionsSeen(queued))[0])
+    .toEqual({ started_from: "search", seen: true });
   await evidence.getByText("View kill evidence").click();
   const reportMenu = evidence.getByRole("button", {
     name: "Choose from 2 kill reports"

@@ -7,7 +7,7 @@ import type {
   DiscoveryRun,
   FingerprintReleaseReason
 } from "./repositories";
-import { one, withTransaction } from "./sql";
+import { commitWithoutWaiting, one, withTransaction } from "./sql";
 import {
   loadGroupRead,
   groupMemberFacts,
@@ -208,15 +208,16 @@ export function createDiscoveryRunRepositories(
           const runResult = await client.query<RunRow>(
             `INSERT INTO discovery_runs
               (root_region, root_realm_slug, root_normalized_name, caller_class,
-               correlation_id)
-             VALUES ($1, $2, $3, $4, $5)
+               correlation_id, started_from)
+             VALUES ($1, $2, $3, $4, $5, $6)
              RETURNING *`,
             [
               input.key.region,
               input.key.realm,
               input.key.name,
               input.callerClass,
-              runCorrelationId(input.correlationId)
+              runCorrelationId(input.correlationId),
+              input.startedFrom ?? null
             ]
           );
           const run = mapRun(one(runResult));
@@ -382,6 +383,18 @@ export function createDiscoveryRunRepositories(
           pool,
           "UPDATE discovery_runs SET guild_reads_dropped = $2 WHERE id = $1",
           [id, count]
+        );
+      },
+
+      async markCompletionSeen(id) {
+        // Need not wait for the disk: a crash that forgets it leaves the run
+        // reading as never seen, one visit missing from a measurement.
+        await pool.query(
+          `UPDATE discovery_runs SET completion_seen_at = now()
+           WHERE id = $1 AND completion_seen_at IS NULL
+             AND status IN ('complete', 'failed')
+           RETURNING ${commitWithoutWaiting}`,
+          [id]
         );
       },
 

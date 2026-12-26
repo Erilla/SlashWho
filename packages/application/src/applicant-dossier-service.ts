@@ -2557,6 +2557,7 @@ export function createApplicantDossierService(options: {
         return { kind: "rejected", code: "connection_rejected" };
       const connectedCommand = {
         ...input,
+        startedFrom: "connection" as const,
         characterUrl: toRaiderIoUrl(target)
       };
       const result = scope

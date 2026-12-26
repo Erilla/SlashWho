@@ -238,6 +238,18 @@ describe("commits that do not wait for the disk", () => {
     ).toEqual([{ setting: "off", written: ["fingerprint_sweep_admissions"] }]);
   });
 
+  it("records that a page saw a run finish without waiting, once", async () => {
+    const run = await repositories.runs.createOrReuse(root, "anonymous");
+    const mark = () =>
+      commitsOf(() => repositories.runs.markCompletionSeen(run.id));
+    expect(await mark()).toEqual([]);
+    await repositories.runs.fail(run.id, "search_failed");
+    expect(await mark()).toEqual([
+      { setting: "off", written: ["discovery_runs"] }
+    ]);
+    expect(await mark()).toEqual([]);
+  });
+
   it("records an evidence run's progress without waiting", async () => {
     const runId = await reserved();
     expect(await commitsOf(() => phaseMove(runId, "active"))).toEqual([

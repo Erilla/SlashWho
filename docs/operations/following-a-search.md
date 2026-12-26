@@ -1,8 +1,9 @@
 # Following a search
 
 How to follow one search from the button press, through its discovery run, to
-the poll that told the page it had finished (#885). Everything here only reads
-logs.
+the poll that told the page it had finished (#885). The logs last about four
+days; whether a visitor saw their search finish is kept
+[on the run itself](#did-the-visitor-see-it-finish).
 
 ## The fields
 
@@ -93,3 +94,86 @@ none of these fields.
 
 The worker's `discovery_run` names the character it researched, as it always
 has. The web records do not.
+
+## Did the visitor see it finish
+
+`discovery_runs` keeps this for as long as the run (#886), with no log needed.
+
+- `completion_seen_at` is when a visitor's page was first told the run had
+  finished, complete or failed. Later polls never move it. **Null means no page
+  was recorded as seeing it, never that nobody did.** It is null on every run
+  from before #886.
+- `started_from` is what started the run. It is null on runs from before #886,
+  and on runs the bot or the applicant watcher started, which `caller_class`
+  reads as `bot`.
+
+| `started_from` | What started the run                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------ |
+| `search`       | A visitor's search: the search form, or opening a dossier that still needed its research         |
+| `page`         | A page quietly refreshing the stale group it opened. The visitor already had a dossier on screen |
+| `connection`   | A character added to a dossier. That page never polls the run, so it is never seen               |
+| `sweep`        | A dossier visit that found a connected-character sweep due. Nobody is waiting for it             |
+
+This gives the time from press to seen, and the share never seen, for the
+searches of the last 28 days:
+
+```sql
+SELECT started_from,
+       status::text AS status,
+       count(*) AS finished,
+       count(completion_seen_at) AS seen,
+       count(*) - count(completion_seen_at) AS never_seen,
+       round(
+         100.0 * (count(*) - count(completion_seen_at)) / count(*), 1
+       ) AS never_seen_percent,
+       round(
+         percentile_cont(0.5) WITHIN GROUP (
+           ORDER BY extract(epoch FROM completed_at - created_at)
+         )::numeric, 1
+       ) AS run_p50_s,
+       round(
+         percentile_cont(0.5) WITHIN GROUP (
+           ORDER BY extract(epoch FROM completion_seen_at - created_at)
+         )::numeric, 1
+       ) AS seen_p50_s,
+       round(
+         percentile_cont(0.95) WITHIN GROUP (
+           ORDER BY extract(epoch FROM completion_seen_at - created_at)
+         )::numeric, 1
+       ) AS seen_p95_s
+FROM discovery_runs
+WHERE started_from IN ('search', 'page')
+  AND status IN ('complete', 'failed')
+  AND queue_job_id IS NOT NULL
+  AND created_at >= now() - interval '28 days'
+  AND completed_at < now() - interval '1 hour'
+GROUP BY started_from, status
+ORDER BY started_from, status;
+```
+
+`search` is the row for abandonment; `page` had something to read all along.
+The `seen` times cover seen runs only. A run without a `queue_job_id` failed
+before its page was given anything to follow, and one that ended in the last
+hour may yet be seen from a tab in the background, so both are left out.
+
+What the figures do not say:
+
+- **The press is a little before `created_at`.** The run is created after the
+  press has looked the character up on Raider.IO.
+- **Seen is told, not drawn.** On completion the page still has to read the
+  dossier, and `completion_seen_at` is stamped before that read.
+- **A page can show the dossier up to one poll early.** While its run is active
+  it also reads the dossier directly, and a visitor who leaves before the next
+  poll (2 s, rising to 10 s after 90 s) counts as never seen.
+- **A hidden tab does not poll.** It is recorded when the visitor comes back,
+  so a long time can be a tab left in the background.
+- **A page that did not press can be the first.** Anyone polling the run
+  counts, such as a second visitor who joined it or someone sent its `?job=`
+  address. A visitor who joins a run the bot or a sweep started marks it seen,
+  but the query leaves it out, since `created_at` is not their press.
+- **Only a browser on this site counts.** The poll must carry the browser's own
+  `Sec-Fetch-Site: same-origin` and no API key. Browsers too old to send it
+  (Safari before 16.4) are never recorded.
+- **The write is best effort.** It is made after the poll is answered, and one
+  that fails logs `search_completion_seen_failed` and is tried again only if
+  that run is polled again.

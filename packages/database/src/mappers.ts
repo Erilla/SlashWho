@@ -35,6 +35,7 @@ export interface RunRow {
   started_at: Date | null;
   completed_at: Date | null;
   snapshot_id: string | null;
+  completion_seen_at: Date | null;
 }
 
 export interface OperatorRow {
@@ -304,7 +305,8 @@ export function mapRun(row: RunRow): DiscoveryRun {
     createdAt: row.created_at,
     startedAt: row.started_at,
     completedAt: row.completed_at,
-    snapshotId: row.snapshot_id
+    snapshotId: row.snapshot_id,
+    completionSeenAt: row.completion_seen_at
   };
 }
 

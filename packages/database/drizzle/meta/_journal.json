@@ -631,6 +631,13 @@
       "when": 1793566800000,
       "tag": "0090_evidence_run_step_timings",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1793653200000,
+      "tag": "0091_discovery_run_completion_seen",
+      "breakpoints": true
     }
   ]
 }

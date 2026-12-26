@@ -450,6 +450,30 @@ export async function countDiscoveryRuns(key: CharacterKey): Promise<number> {
   }
 }
 
+/** What started each of a root's runs, and whether a page saw it finish. */
+export async function readCompletionsSeen(
+  key: CharacterKey
+): Promise<Array<{ started_from: string | null; seen: boolean }>> {
+  const pool = new Pool({ connectionString: databaseUrl() });
+  try {
+    const result = await pool.query<{
+      started_from: string | null;
+      seen: boolean;
+    }>(
+      `SELECT started_from, completion_seen_at IS NOT NULL AS seen
+       FROM discovery_runs
+       WHERE root_region = $1
+         AND root_realm_slug = $2
+         AND root_normalized_name = $3
+       ORDER BY created_at`,
+      [key.region, key.realm, key.name]
+    );
+    return result.rows;
+  } finally {
+    await pool.end();
+  }
+}
+
 /** Links a character to a dossier the way the Add character action does. */
 export async function seedManualConnection(
   root: CharacterKey,
