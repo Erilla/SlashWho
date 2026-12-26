@@ -5,11 +5,11 @@ import {
 import type { Repositories } from "@slashwho/database";
 import { beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({
-  lines: [] as string[],
-  container: {} as Record<string, unknown>,
-  now: 0
-}));
+const mocks = vi.hoisted(() => {
+  const lines: string[] = [];
+  const container: Record<string, unknown> = {};
+  return { lines, container, now: 0 };
+});
 
 // The real web logger, allowlist included, writing where the test can read.
 vi.mock("../../../server/logger", async (importOriginal) => {
