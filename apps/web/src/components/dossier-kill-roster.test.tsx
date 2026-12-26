@@ -106,6 +106,21 @@ it("lists each raider with role, class colour, realm where it differs, and item 
   expect(alfa).toHaveClass("dossier-roster-row--connected");
 });
 
+it("knows a raider on the guild's realm when only the guild's spelling is accented", () => {
+  // #1039: Warcraft Logs' guild realm keeps its accents; a member's drops them.
+  const [first] = roster.members;
+  render(
+    <DossierKillRoster
+      guildRealm="aggra-português"
+      roster={{
+        ...roster,
+        members: [{ ...first!, realm: "aggra-portugues" }]
+      }}
+    />
+  );
+  expect(screen.queryByText("Aggra Portugues")).not.toBeInTheDocument();
+});
+
 it("shows every realm for a kill with no guild", () => {
   render(<DossierKillRoster guildRealm={null} roster={roster} />);
   expect(screen.getAllByText("Twisting Nether")).toHaveLength(2);

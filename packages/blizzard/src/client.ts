@@ -1,6 +1,6 @@
 import {
   isValidCharacterKey,
-  supportedRegions,
+  isValidGuild,
   type CharacterGuild,
   type CharacterKey
 } from "@slashwho/domain";
@@ -138,13 +138,7 @@ function validCharacterKey(value: CharacterKey): CharacterKey {
 }
 
 function validGuild(value: CharacterGuild): CharacterGuild {
-  const valid =
-    supportedRegions.includes(value.region) &&
-    /^[a-z0-9-]+$/.test(value.realm) &&
-    value.realm === value.realm.toLocaleLowerCase("en-US") &&
-    typeof value.name === "string" &&
-    value.name.trim().length > 0;
-  if (!valid) throw new Error("invalid_guild_identity");
+  if (!isValidGuild(value)) throw new Error("invalid_guild_identity");
   return value;
 }
 

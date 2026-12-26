@@ -1,7 +1,9 @@
 export {
   applicantRaiderIoHosts,
   applicantWarcraftLogsHosts,
+  foldRealm,
   isValidCharacterKey,
+  isValidGuild,
   parseApplicantCharacterUrl,
   parseRaiderIoCharacterUrl,
   parseWarcraftLogsCharacterIdUrl,
