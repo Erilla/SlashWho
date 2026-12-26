@@ -13,8 +13,10 @@ import { loadWorkerConfig } from "../../apps/worker/src/config";
 import { createWorkerRuntime } from "../../apps/worker/src/runtime";
 import { createDiscoveryJobHandler } from "../../packages/application/src";
 import {
+  CONTINUATION_MAX_YIELD_MS,
   createDiscoveryQueue,
   createPostgresRepositories,
+  DISCOVERY_CYCLES_AT_ONCE,
   runMigrations,
   type DiscoveryQueue,
   type Repositories
@@ -99,7 +101,9 @@ describe("sweep cycle handover", () => {
       onRead: (async () => {}) as (
         name: string,
         signal?: AbortSignal
-      ) => Promise<void>
+      ) => Promise<void>,
+      /** Runs as each discovery delivery starts, before its cycle does. */
+      onDelivery: (async () => {}) as (runId: string) => Promise<void>
     };
     const roster = Array.from({ length: candidates }, (_unused, index) => ({
       key: { ...root, name: memberName(index) },
@@ -249,6 +253,7 @@ describe("sweep cycle handover", () => {
               state.running += 1;
               state.mostRunning = Math.max(state.mostRunning, state.running);
               try {
+                await state.onDelivery(runId);
                 await handler.execute(runId, context, job);
               } finally {
                 state.running -= 1;
@@ -447,6 +452,69 @@ describe("sweep cycle handover", () => {
     await expectSealed(runId);
     expect(shared.state.reads).toEqual(names(5));
   });
+
+  it("seals a chain while new searches keep both slots busy (#1036)", async () => {
+    // Break caught: priority alone. A search is always waiting here, so the
+    // chain's second cycle would never start.
+    const shared = world(8);
+    /** How long each search is made to look to the jobs waiting behind it. */
+    const searchTakesMs = 30_000;
+    const alwaysWaiting = 3;
+    let sealed = false;
+    let searches = 0;
+    /** Searches started since the chain's next cycle was queued. */
+    let passed: number | null = null;
+    const passedPerCycle: number[] = [];
+    const addSearch = () =>
+      search(queue, { ...root, name: `search${searches++}` });
+    shared.state.onDelivery = async (runId) => {
+      if (runId === chain) {
+        if (passed !== null) passedPerCycle.push(passed);
+        passed = null;
+        return;
+      }
+      if (sealed) return;
+      if (passed !== null) passed += 1;
+      await postgres.pool.query(
+        `UPDATE pgboss.job SET
+           created_on = created_on - $1 * interval '1 millisecond',
+           start_after = start_after - $1 * interval '1 millisecond'
+         WHERE name = 'discover-character' AND state IN ('created', 'retry')`,
+        [searchTakesMs]
+      );
+      await addSearch();
+    };
+    const { queue } = await startRuntime(shared, {
+      wrapQueue: (real) => ({
+        enqueue: async (payload) => {
+          const id = await real.enqueue(payload);
+          if (payload.continuation) passed = 0;
+          return id;
+        }
+      })
+    });
+    cleanup.push(() => {
+      sealed = true;
+    });
+
+    const chain = await search(queue, root);
+    for (let index = 0; index < alwaysWaiting; index += 1) await addSearch();
+    await expectSealed(chain, 30_000);
+    sealed = true;
+
+    expect(shared.state.reads).toEqual(names(8));
+    expect(passedPerCycle).toHaveLength(2);
+    // Searches queued before the cycle, those that arrive while it yields, and
+    // one starting on each slot as it does.
+    const bound =
+      alwaysWaiting +
+      CONTINUATION_MAX_YIELD_MS / searchTakesMs +
+      DISCOVERY_CYCLES_AT_ONCE;
+    for (const count of passedPerCycle) {
+      expect(count).toBeGreaterThan(0);
+      expect(count).toBeLessThanOrEqual(bound);
+    }
+  }, 45_000);
 
   it("runs another character beside a cycle, not after it", async () => {
     // Break caught: one slot, where the second of two characters refreshing

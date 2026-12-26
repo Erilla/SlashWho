@@ -8,6 +8,11 @@ import {
   type DatabaseErrorHandler,
   type QueueWarningType
 } from "./connection-errors";
+import {
+  CONTINUATION_MAX_YIELD_MS,
+  discoveryJobPriority,
+  SEARCH_PRIORITY
+} from "./discovery-priority";
 
 export const discoverCharacterQueueName = "discover-character";
 export const maintenanceCleanupQueueName = "maintenance-cleanup";
@@ -477,6 +482,30 @@ export function createDiscoveryQueue(
     );
   }
 
+  /**
+   * Lifts every discovery job that has been ready for longer than a
+   * continuation yields to the searches' priority, where its age puts it ahead
+   * of any search queued after it (#1036). Run before each search is stored:
+   * only a new search can hold a continuation back, so nothing else has to
+   * watch the clock. It counts from `start_after`, which a retry moves on, so
+   * a backoff is not time spent waiting for a slot.
+   *
+   * Skips a locked job: a worker is claiming it, or another search lifting it.
+   */
+  async function endLongYields(): Promise<void> {
+    // pg-boss 12.27.0 private schema contract: pin changes with the Docker test.
+    await boss.getDb().executeSql(
+      `UPDATE pgboss.job SET priority = $2
+       WHERE name = $1 AND id IN (
+         SELECT id FROM pgboss.job
+         WHERE name = $1 AND state IN ('created', 'retry') AND priority < $2
+           AND start_after <= now() - $3 * interval '1 millisecond'
+         FOR UPDATE SKIP LOCKED
+       )`,
+      [discoverCharacterQueueName, SEARCH_PRIORITY, CONTINUATION_MAX_YIELD_MS]
+    );
+  }
+
   return {
     async start() {
       await boss.start();
@@ -545,8 +574,11 @@ export function createDiscoveryQueue(
         data.admissionId = payload.admissionId;
       if (payload.attemptBase !== undefined)
         data.attemptBase = payload.attemptBase;
+      const priority = discoveryJobPriority(data);
+      if (priority === SEARCH_PRIORITY) await endLongYields();
       const id = await boss.send(discoverCharacterQueueName, data, {
         singletonKey,
+        priority,
         group: { id: discoveryGroupId(data.key) }
       });
       // Every slot: a busy one looks again only when its own cycle ends, and
