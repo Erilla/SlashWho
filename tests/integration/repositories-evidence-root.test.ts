@@ -62,7 +62,10 @@ describe("PostgreSQL repositories: evidence run root", () => {
     });
 
     await expect(
-      repositories.evidence.listForMonitor({ completedLimit: 10 })
+      repositories.evidence.listForMonitor({
+        completedLimit: 10,
+        failedLimit: 10
+      })
     ).resolves.toEqual([
       expect.objectContaining({ key: altKey, root: rootKey })
     ]);
@@ -85,7 +88,8 @@ describe("PostgreSQL repositories: evidence run root", () => {
     });
 
     const rows = await repositories.evidence.listForMonitor({
-      completedLimit: 10
+      completedLimit: 10,
+      failedLimit: 10
     });
     expect(rows.map((row) => row.root)).toEqual([null, null]);
   });
@@ -122,7 +126,8 @@ describe("PostgreSQL repositories: evidence run root", () => {
 
     // Completed and in-flight runs each keep their own root.
     const rows = await repositories.evidence.listForMonitor({
-      completedLimit: 10
+      completedLimit: 10,
+      failedLimit: 10
     });
     expect(rows).toEqual([
       expect.objectContaining({ status: "queued", root: otherRoot }),

@@ -126,7 +126,10 @@ describe("PostgreSQL repositories: evidence run origin", () => {
       origin: "discovery"
     });
     await expect(
-      repositories.evidence.listForMonitor({ completedLimit: 10 })
+      repositories.evidence.listForMonitor({
+        completedLimit: 10,
+        failedLimit: 10
+      })
     ).resolves.toEqual([
       expect.objectContaining({
         key: altKey,
@@ -230,7 +233,10 @@ describe("PostgreSQL repositories: evidence run origin", () => {
     ]);
 
     await expect(
-      repositories.evidence.listForMonitor({ completedLimit: 10 })
+      repositories.evidence.listForMonitor({
+        completedLimit: 10,
+        failedLimit: 10
+      })
     ).resolves.toEqual([
       expect.objectContaining({ key: rootKey, origin: "fingerprint_admission" })
     ]);

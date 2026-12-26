@@ -37,6 +37,7 @@ const monitor = {
   completed: [],
   hasMoreCompleted: false,
   failed: [],
+  hasMoreFailed: false,
   discoveryRuns: []
 };
 
@@ -96,23 +97,33 @@ describe("GET /api/operations/collection-monitor", () => {
   });
 
   it.each([
-    ["no limit", "", 50],
-    ["a further page", "?completedLimit=150", 150],
-    ["a limit below one page", "?completedLimit=3", 50],
-    ["a limit beyond the cap", "?completedLimit=999999", 1_000],
-    ["a non-numeric limit", "?completedLimit=all", 50],
-    ["a fractional limit", "?completedLimit=75.5", 50]
+    ["no limit", "", 50, 50],
+    ["a further completed page", "?completedLimit=150", 150, 50],
+    ["a completed limit below one page", "?completedLimit=3", 50, 50],
+    ["a completed limit beyond the cap", "?completedLimit=999999", 1_000, 50],
+    ["a non-numeric completed limit", "?completedLimit=all", 50, 50],
+    ["a fractional completed limit", "?completedLimit=75.5", 50, 50],
+    ["a further failed page", "?failedLimit=150", 50, 150],
+    ["a failed limit below one page", "?failedLimit=3", 50, 50],
+    ["a negative failed limit", "?failedLimit=-1", 50, 50],
+    ["a failed limit beyond the cap", "?failedLimit=999999", 50, 1_000],
+    ["a non-numeric failed limit", "?failedLimit=all", 50, 50],
+    ["a fractional failed limit", "?failedLimit=75.5", 50, 50],
+    ["both limits", "?completedLimit=100&failedLimit=200", 100, 200]
   ])(
     "holds %s to what one monitor read may return",
-    async (_, search, completedLimit) => {
-      // Break caught: an unbounded limit would put the whole completed history
-      // back into every poll, which is what paging it exists to prevent.
+    async (_, search, completedLimit, failedLimit) => {
+      // Break caught: an unbounded limit would put the whole run history back
+      // into every poll, which is what paging it exists to prevent.
       const response = await GET(
         request({ authorization: `Bearer ${operatorKey}` }, search)
       );
 
       expect(response.status).toBe(200);
-      expect(list).toHaveBeenCalledWith({ completedLimit }, expect.anything());
+      expect(list).toHaveBeenCalledWith(
+        { completedLimit, failedLimit },
+        expect.anything()
+      );
     }
   );
 
@@ -134,12 +145,11 @@ describe("GET /api/operations/collection-monitor", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("fails closed if an internal field reaches the response boundary", async () => {
+  it("fails closed without the detail when the service rejects its response", async () => {
+    // The service validates the response, once; the route must not put what a
+    // rejected one held into the error it returns.
     const marker = "encrypted-visitor-credential";
-    list.mockResolvedValue({
-      ...monitor,
-      inFlight: [{ ...monitor.inFlight[0], wclClientSecretEncrypted: marker }]
-    });
+    list.mockRejectedValue(new Error(marker));
 
     const response = await GET(
       request({ authorization: `Bearer ${operatorKey}` })

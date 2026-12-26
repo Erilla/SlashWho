@@ -13,7 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CollectionMonitorResponse } from "@slashwho/contracts";
 
-import { CollectionMonitorClient } from "./collection-monitor-client";
+import {
+  CollectionMonitorClient,
+  CollectionMonitorView
+} from "./collection-monitor-client";
 
 const inFlightMonitor: CollectionMonitorResponse = {
   generatedAt: "2026-09-20T12:00:00.000Z",
@@ -54,6 +57,7 @@ const inFlightMonitor: CollectionMonitorResponse = {
   ],
   hasMoreCompleted: false,
   failed: [],
+  hasMoreFailed: false,
   discoveryRuns: []
 };
 
@@ -76,6 +80,7 @@ const partialMonitor: CollectionMonitorResponse = {
   ],
   hasMoreCompleted: false,
   failed: [],
+  hasMoreFailed: false,
   discoveryRuns: []
 };
 
@@ -434,7 +439,7 @@ describe("CollectionMonitorClient", () => {
     expect(screen.getAllByText("complete")).not.toHaveLength(0);
     expect(screen.getByText("unrelated — area-52 (US)")).toBeVisible();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/operations/collection-monitor?completedLimit=50",
+      "/api/operations/collection-monitor?completedLimit=50&failedLimit=50",
       expect.objectContaining({ cache: "no-store" })
     );
   });
@@ -560,6 +565,7 @@ describe("CollectionMonitorClient", () => {
       completed: completedRuns(50),
       hasMoreCompleted: true,
       failed: [],
+      hasMoreFailed: false,
       discoveryRuns: []
     };
 
@@ -635,13 +641,15 @@ describe("CollectionMonitorClient", () => {
       await advance(0);
 
       expect(fetchMock).toHaveBeenCalledWith(
-        "/api/operations/collection-monitor?completedLimit=100",
+        "/api/operations/collection-monitor?completedLimit=100&failedLimit=50",
         expect.objectContaining({ cache: "no-store" })
       );
       expect(screen.getByText(/run55 —/)).toBeInTheDocument();
       expect(
         screen.queryByRole("button", { name: "Load older runs" })
       ).not.toBeInTheDocument();
+      // Runs paged in had already finished, so none is announced as news.
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
     });
 
     it("loads older runs as the end of the capped table scrolls into view", async () => {
@@ -672,7 +680,7 @@ describe("CollectionMonitorClient", () => {
       await advance(1_000);
 
       expect(fetchMock).toHaveBeenLastCalledWith(
-        "/api/operations/collection-monitor?completedLimit=100",
+        "/api/operations/collection-monitor?completedLimit=100&failedLimit=50",
         expect.anything()
       );
     });
@@ -705,7 +713,7 @@ describe("CollectionMonitorClient", () => {
 
       await advance(1_000);
       expect(fetchMock).toHaveBeenLastCalledWith(
-        "/api/operations/collection-monitor?completedLimit=50",
+        "/api/operations/collection-monitor?completedLimit=50&failedLimit=50",
         expect.anything()
       );
 
@@ -769,7 +777,7 @@ describe("CollectionMonitorClient", () => {
       }
 
       expect(fetchMock).toHaveBeenLastCalledWith(
-        "/api/operations/collection-monitor?completedLimit=1000",
+        "/api/operations/collection-monitor?completedLimit=1000&failedLimit=50",
         expect.anything()
       );
       expect(
@@ -778,6 +786,199 @@ describe("CollectionMonitorClient", () => {
       expect(
         screen.getByText("Showing the latest 1,000 completed runs.")
       ).toBeVisible();
+    });
+  });
+
+  describe("failed runs", () => {
+    const base = Date.UTC(2026, 8, 20, 12, 0, 0);
+
+    /** Newest first; a higher `minutesAgo` is an older failure. */
+    function failedRun(
+      name: string,
+      minutesAgo: number
+    ): CollectionMonitorResponse["failed"][number] {
+      return {
+        character: { region: "eu", realm: "silvermoon", name },
+        origin: "dossier_read",
+        root: null,
+        errorCode: "abandoned",
+        stoppedAt: new Date(base - minutesAgo * 60_000).toISOString()
+      };
+    }
+
+    function failedRuns(count: number, from = 0) {
+      return Array.from({ length: count }, (_, index) =>
+        failedRun(`fail${from + index}`, from + index)
+      );
+    }
+
+    const firstPage: CollectionMonitorResponse = {
+      generatedAt: "2026-09-20T12:00:00.000Z",
+      hasActiveRuns: true,
+      inFlight: [],
+      completed: [],
+      hasMoreCompleted: false,
+      failed: failedRuns(50),
+      hasMoreFailed: true,
+      discoveryRuns: []
+    };
+
+    it("loads the next page of older failed runs, silently, and polls at that depth", async () => {
+      // Break caught: older failures would be unreachable, or each one paged in
+      // would be announced as though it had just failed.
+      const deeper = {
+        ...firstPage,
+        failed: failedRuns(60),
+        hasMoreFailed: false
+      };
+      const fetchMock = mockFetchMonitor(deeper, deeper);
+      render(<CollectionMonitorClient initialMonitor={firstPage} />);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Load older failed runs" })
+      );
+      await advance(0);
+
+      expect(screen.getByText(/fail55 —/)).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Load older failed runs" })
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
+
+      await advance(1_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        "/api/operations/collection-monitor?completedLimit=50&failedLimit=100",
+        expect.anything()
+      );
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    });
+
+    it("reads one page at a time when both tables could load more", async () => {
+      // Break caught: two overlapping loads each carry the other table's old
+      // depth, so whichever landed last would undo the first.
+      let resolveLoad: ((response: Response) => void) | undefined;
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveLoad = resolve;
+          })
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const both = {
+        ...firstPage,
+        hasActiveRuns: false,
+        completed: completeMonitor.completed,
+        hasMoreCompleted: true
+      };
+      render(<CollectionMonitorClient initialMonitor={both} />);
+
+      const completed = screen.getByRole("button", { name: "Load older runs" });
+      const failed = screen.getByRole("button", {
+        name: "Load older failed runs"
+      });
+      act(() => {
+        completed.click();
+        failed.click();
+      });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(failed).toBeDisabled();
+
+      await act(async () => resolveLoad?.(Response.json(both)));
+      await advance(0);
+      expect(failed).toBeEnabled();
+      fireEvent.click(failed);
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        "/api/operations/collection-monitor?completedLimit=100&failedLimit=100",
+        expect.anything()
+      );
+    });
+
+    it("says how many are shown when no more can be loaded", () => {
+      render(
+        <CollectionMonitorView
+          monitor={{ ...firstPage, failed: failedRuns(3) }}
+        />
+      );
+      expect(
+        screen.getByText("Showing the latest 3 failed runs.")
+      ).toBeVisible();
+    });
+
+    it("announces a new failure and not the run it pushes off the list", async () => {
+      // Break caught: bounding the list must not hide a fresh failure, nor turn
+      // the row it displaced into a terminal transition.
+      mockFetchMonitor({
+        ...firstPage,
+        failed: [failedRun("fresh", -1), ...failedRuns(49)]
+      });
+      render(<CollectionMonitorClient initialMonitor={firstPage} />);
+      await advance(1_000);
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "fresh collection is failed."
+      );
+    });
+
+    it("does not announce an older completion when a failure drops off the list", async () => {
+      // Break caught: a character completed, then failed. Once the failure is
+      // displaced only the completion is listed, which read as a change from
+      // failed to complete although nothing had happened to that character.
+      const completed: CollectionMonitorResponse["completed"] = [
+        {
+          ...completeMonitor.completed[0]!,
+          character: { region: "eu", realm: "silvermoon", name: "fail49" },
+          completedAt: new Date(base - 300 * 60_000).toISOString()
+        }
+      ];
+      mockFetchMonitor({
+        ...firstPage,
+        completed,
+        failed: [failedRun("fresh", -1), ...failedRuns(49)]
+      });
+      render(
+        <CollectionMonitorClient initialMonitor={{ ...firstPage, completed }} />
+      );
+      await advance(1_000);
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "fresh collection is failed."
+      );
+    });
+
+    it("does not announce a failure that slides back into the list", async () => {
+      // Break caught: a displaced row is unknown to the previous snapshot, so
+      // seeing it again must not read as a new failure. A bulk cancellation
+      // stamps many runs with one time, so an equal time is not newer either.
+      mockFetchMonitor({
+        ...firstPage,
+        failed: [...failedRuns(48), failedRun("older", 49)]
+      });
+      render(<CollectionMonitorClient initialMonitor={firstPage} />);
+      await advance(1_000);
+
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    });
+
+    it("announces a completion that follows a failure still on the list", async () => {
+      // Break caught: a listed failure outranked every later publication of the
+      // same character, so its recovery was never announced.
+      mockFetchMonitor({
+        ...firstPage,
+        completed: [
+          {
+            ...completeMonitor.completed[0]!,
+            character: { region: "eu", realm: "silvermoon", name: "fail3" },
+            completedAt: new Date(base + 60_000).toISOString()
+          }
+        ]
+      });
+      render(<CollectionMonitorClient initialMonitor={firstPage} />);
+      await advance(1_000);
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "fail3 collection is complete."
+      );
     });
   });
 });

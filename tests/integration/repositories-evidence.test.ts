@@ -2384,7 +2384,8 @@ describe("PostgreSQL repositories: character evidence", () => {
     );
 
     const rows = await repositories.evidence.listForMonitor({
-      completedLimit: 10
+      completedLimit: 10,
+      failedLimit: 10
     });
 
     expect(rows.find((row) => row.status === "running")?.phases).toEqual([
@@ -2428,9 +2429,9 @@ describe("PostgreSQL repositories: character evidence", () => {
     );
   });
 
-  it("limits only completed runs in the monitor projection, newest first", async () => {
+  it("limits completed runs in the monitor projection, newest first", async () => {
     // Break caught: completed runs accumulate forever, so the monitor must page
-    // them; limiting the whole read instead would hide in-flight or failed runs.
+    // them; one limit over the whole read would hide in-flight or failed runs.
     await pool.query(
       `INSERT INTO character_evidence_runs
          (region, realm_slug, normalized_name, status, evidence_version,
@@ -2453,7 +2454,8 @@ describe("PostgreSQL repositories: character evidence", () => {
     );
 
     const rows = await repositories.evidence.listForMonitor({
-      completedLimit: 2
+      completedLimit: 2,
+      failedLimit: 10
     });
 
     expect(rows.map((row) => row.key.name)).toEqual([
@@ -2461,6 +2463,64 @@ describe("PostgreSQL repositories: character evidence", () => {
       "newest",
       "middle",
       "failed"
+    ]);
+  });
+
+  it("limits failed runs in the monitor projection, newest first, and never active ones", async () => {
+    // Break caught: failed runs are never pruned, so an unlimited read sends
+    // every failure ever recorded on every poll. Active runs outnumber the
+    // limit here: they must still all be returned.
+    await pool.query(
+      `INSERT INTO character_evidence_runs
+         (region, realm_slug, normalized_name, status, evidence_version,
+          attempt, created_at, started_at, completed_at, error_code)
+       VALUES
+         ('eu', 'silvermoon', 'queued', 'queued', 13, 0,
+          '2026-09-20T09:00:00Z', NULL, NULL, NULL),
+         ('eu', 'silvermoon', 'running', 'running', 13, 1,
+          '2026-09-20T09:00:00Z', '2026-09-20T09:05:00Z', NULL, NULL),
+         ('eu', 'silvermoon', 'retrying', 'retrying', 13, 2,
+          '2026-09-20T09:00:00Z', '2026-09-20T09:10:00Z', NULL, NULL),
+         ('eu', 'silvermoon', 'complete', 'complete', 13, 1,
+          '2026-09-20T04:00:00Z', '2026-09-20T04:05:00Z',
+          '2026-09-20T04:30:00Z', NULL),
+         ('eu', 'silvermoon', 'undated', 'failed', 13, 1,
+          '2026-09-20T08:30:00Z', NULL, NULL, 'abandoned'),
+         ('eu', 'silvermoon', 'oldest', 'failed', 13, 3,
+          '2026-09-20T06:00:00Z', '2026-09-20T06:05:00Z',
+          '2026-09-20T07:00:00Z', 'warcraft_logs_unavailable'),
+         ('eu', 'silvermoon', 'newest', 'failed', 13, 3,
+          '2026-09-20T05:00:00Z', '2026-09-20T05:05:00Z',
+          '2026-09-20T09:00:00Z', 'warcraft_logs_unavailable'),
+         ('eu', 'silvermoon', 'middle', 'failed', 13, 3,
+          '2026-09-20T07:00:00Z', '2026-09-20T07:05:00Z',
+          '2026-09-20T08:00:00Z', 'operator_cancelled')`
+    );
+
+    const names = async (failedLimit: number) =>
+      (
+        await repositories.evidence.listForMonitor({
+          completedLimit: 1,
+          failedLimit
+        })
+      ).map((row) => row.key.name);
+
+    const active = ["queued", "running", "retrying"];
+    await expect(names(1)).resolves.toEqual([...active, "complete", "newest"]);
+    await expect(names(2)).resolves.toEqual([
+      ...active,
+      "complete",
+      "newest",
+      "middle"
+    ]);
+    // A failure with no recorded time sorts last rather than first.
+    await expect(names(10)).resolves.toEqual([
+      ...active,
+      "complete",
+      "newest",
+      "middle",
+      "oldest",
+      "undated"
     ]);
   });
 
