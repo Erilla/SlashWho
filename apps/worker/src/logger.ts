@@ -119,6 +119,11 @@ const allowlist = new Set([
   "fingerprintEligibleCandidates",
   "fingerprintRemainingCandidates",
   "fingerprintSweepMs",
+  // discovery_run: the bodies its fingerprint reads parsed and the deepest
+  // parser queue one joined (#718). Counts; the reads' times and requests are
+  // kept by the measurement pattern.
+  "blizzardFingerprintParses",
+  "blizzardFingerprintMaxPendingParses",
   // discovery_run: the backoff a failed continuation cycle waits before the
   // next, beside its closed `failure` and `status` (#882).
   "continuationDelayMs",

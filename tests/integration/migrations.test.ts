@@ -259,7 +259,8 @@ describe("database migrations", () => {
       { idx: 90, tag: "0091_discovery_run_completion_seen" },
       { idx: 91, tag: "0092_discovery_run_joined" },
       { idx: 92, tag: "0093_discovery_cycle_costs" },
-      { idx: 93, tag: "0094_web_request_timings" }
+      { idx: 93, tag: "0094_web_request_timings" },
+      { idx: 94, tag: "0095_discovery_cycle_blizzard_parts" }
     ]);
   });
 

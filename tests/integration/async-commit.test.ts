@@ -325,6 +325,12 @@ describe("commits that do not wait for the disk", () => {
           blizzardCallMs: null,
           blizzardMaxCallMs: null,
           blizzardLimiterWaitMs: null,
+          blizzardFingerprintRequests: null,
+          blizzardFingerprintResponseMs: null,
+          blizzardFingerprintBodyMs: null,
+          blizzardFingerprintParses: null,
+          blizzardFingerprintParseMs: null,
+          blizzardFingerprintMaxPendingParses: null,
           dbCalls: null,
           dbMs: null
         })
