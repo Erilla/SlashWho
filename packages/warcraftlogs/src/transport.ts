@@ -217,6 +217,7 @@ const callKinds: ReadonlyMap<string, UpstreamCallKind> = new Map([
   ["HistoricEncounterRankings", "historic_encounter_rankings"],
   ["HistoricRankedReport", "historic_ranked_report"],
   ["ReportFightParses", "report_fight_parses"],
+  ["ReportRankedCharacters", "report_ranked_characters"],
   ["CharacterZoneParses", "character_zone_parses"],
   ["RateLimit", "rate_limit"],
   ["RankingCharacterIdentities", "ranking_character_identities"]

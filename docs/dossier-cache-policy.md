@@ -324,7 +324,10 @@ stays readable until its replacement arrives.
 The realm-spelling fix (#784) bumped neither version, so it re-collects nobody
 by itself. A character whose logs name a localised or accented realm recovers
 kills in open tiers on its next full run. Kills in tiers already marked
-terminal need `ops:rebuild` for that one character, or a tier search.
+terminal need `ops:rebuild` for that one character, or a tier search. The fix for
+parses under a former name bumped neither version either, and a rebuild does not
+reach what it missed: a settled kill already recorded as read, with
+`parses_read_at` set, is not asked again.
 
 For a reviewed cohort whose reports need their Warcraft Logs uploader
 provenance re-read, put one canonical Raider.IO character URL on each line of a

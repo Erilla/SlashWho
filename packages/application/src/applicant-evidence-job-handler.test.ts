@@ -6898,6 +6898,53 @@ describe("applicant evidence job handler", () => {
         );
       });
 
+      it.each([
+        [
+          "the limitation it met",
+          async () => ({
+            kind: "limitation" as const,
+            code: "rate_limited" as const,
+            retryAfterMs: 5_000
+          }),
+          {
+            kind: "limitation",
+            code: "rate_limited",
+            retryAfterMs: 5_000
+          }
+        ],
+        [
+          "a thrown failure as an outage",
+          async () => {
+            throw new Error("network");
+          },
+          { kind: "limitation", code: "unavailable" }
+        ]
+      ])(
+        "says why there is no ID: %s",
+        async (_label, resolveCharacter, characterIdLimitation) => {
+          // Break caught: without the reason, a kill credited through a
+          // former name is recorded as read on a run that could not pair its
+          // parses, and is never asked about again (#784).
+          const getFirstKillReports = emptyEvidence;
+          const handler = handlerFor({
+            evidence: store(),
+            warcraftLogs: {
+              getFirstKillReports,
+              ...openGate,
+              resolveCharacter
+            },
+            pointsReserve: 0
+          });
+
+          await handler.execute(run.id);
+
+          expect(getFirstKillReports).toHaveBeenLastCalledWith(
+            key,
+            expect.objectContaining({ characterIdLimitation })
+          );
+        }
+      );
+
       it("still refuses a run the combined read finds over budget", async () => {
         // Break caught: reading the allowance through the combined document
         // must not bypass the admission gate it feeds.

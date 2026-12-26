@@ -4,13 +4,17 @@ import {
   decodeCanonicalIdentityIds,
   decodeRankingRows,
   normalizedPerformance,
+  rowsUnderFormerName,
   type RankingIdentity,
-  type RankingScope
+  type RankingRow,
+  type RankingScope,
+  type UnclaimedRankings
 } from "../decode/rankings";
 import { toParseLimitation, type ParseLedger } from "../parse-ledger";
 import {
   rankingCharacterIdentityQuery,
-  reportFightParsesQuery
+  reportFightParsesQuery,
+  reportRankedCharactersQuery
 } from "../queries";
 import type {
   WarcraftLogsLimitation,
@@ -26,9 +30,20 @@ type DecodedGroup = Readonly<{
   >;
 }>;
 
+/**
+ * A report asked whose its rows are now, and the character's own among them:
+ * none when it paired nobody with the current ID (#784).
+ */
+type FormerNameGroup = Readonly<{
+  group: RankingScope;
+  rows: readonly RankingRow[];
+}>;
+
 /** Report rankings read so far, waiting on the shared identity lookup. */
 export type FightParseHydration = Readonly<{
   plan: ParseGroupPlan;
+  /** Already proved by their own report, so they wait on no lookup. */
+  formerNameGroups: readonly FormerNameGroup[];
   decodedGroups: readonly DecodedGroup[];
   identities: ReadonlyMap<number, RankingIdentity>;
 }>;
@@ -78,6 +93,7 @@ export const FIGHT_PARSE_CONCURRENCY = 4;
 /** What one report's request came to. */
 type GroupOutcome =
   | Readonly<{ kind: "decoded"; decoded: DecodedGroup["decoded"] }>
+  | Readonly<{ kind: "former_name"; rows: readonly RankingRow[] }>
   | Readonly<{
       kind: "limited";
       limitation: WarcraftLogsLimitation;
@@ -118,6 +134,71 @@ function neverReadable(limitation: WarcraftLogsLimitation): boolean {
   );
 }
 
+/** A request about one report that did not succeed. */
+function failedRequest(limitation: WarcraftLogsLimitation): GroupOutcome {
+  const parse = toParseLimitation(limitation);
+  return {
+    kind: "limited",
+    limitation: neverReadable(limitation)
+      ? { ...parse, retryable: false }
+      : parse,
+    answered: false,
+    stops: !concernsOneReport(limitation)
+  };
+}
+
+/**
+ * What a former name's rows come to without the current ID to pair them by.
+ * Null when there is nothing to come back for: Warcraft Logs does not have the
+ * profile or keeps it private, or it answered with somebody else's. Any other
+ * failure says nothing about the profile, so the fights stay unread.
+ */
+function unresolvedProfile(
+  limitation: WarcraftLogsLimitation | undefined
+): GroupOutcome | null {
+  if (!limitation) return null;
+  const answered =
+    !limitation.fromHttpStatus &&
+    (limitation.code === "not_found" || limitation.code === "private");
+  return answered
+    ? null
+    : {
+        kind: "limited",
+        limitation: toParseLimitation(limitation),
+        answered: false,
+        stops: false
+      };
+}
+
+/** Asks a report which of its rows are the character's (#784). */
+async function readFormerNameRows(
+  run: CollectionRun,
+  group: RankingScope,
+  characterId: number,
+  unclaimed: UnclaimedRankings
+): Promise<GroupOutcome> {
+  const { options } = run;
+  const ranked = await run.counted("fight_parses", () =>
+    run.ctx
+      .graphql(
+        reportRankedCharactersQuery,
+        { code: group.reportCode },
+        options.signal
+      )
+      .catch(unavailableOnTimeout(options.signal))
+  );
+  if (ranked.kind !== "success") return failedRequest(ranked);
+  const rows = rowsUnderFormerName(
+    ranked.value,
+    group.reportCode,
+    characterId,
+    unclaimed
+  );
+  return isLimitation(rows)
+    ? { kind: "limited", limitation: rows, answered: false, stops: false }
+    : { kind: "former_name", rows };
+}
+
 async function readGroup(
   run: CollectionRun,
   group: RankingScope
@@ -132,17 +213,7 @@ async function readGroup(
       )
       .catch(unavailableOnTimeout(options.signal))
   );
-  if (rankings.kind !== "success") {
-    const limitation = toParseLimitation(rankings);
-    return {
-      kind: "limited",
-      limitation: neverReadable(rankings)
-        ? { ...limitation, retryable: false }
-        : limitation,
-      answered: false,
-      stops: !concernsOneReport(rankings)
-    };
-  }
+  if (rankings.kind !== "success") return failedRequest(rankings);
   const decoded = decodeRankingRows(
     rankings.value,
     group,
@@ -168,7 +239,8 @@ async function readGroup(
 /**
  * Reads each report group's rankings, one request a report and up to
  * `FIGHT_PARSE_CONCURRENCY` at once, keeping one request of `parseRequestCap`
- * back for the identity lookup that follows.
+ * back for the identity lookup that follows. A report whose players do not
+ * include the current name is asked, straight after, whose its rows are now.
  *
  * A failure that is not one report's own stops new requests. Those already
  * sent are paid for, so they are waited for and their answers kept. Requests
@@ -187,6 +259,40 @@ export async function hydrateFightParses(
   let stopped = false;
   let capped = false;
   let thrown: { error: unknown } | undefined;
+  const { characterId } = options;
+  // Reports whose first answer is awaited. Any of them may need a second
+  // request, once there is an ID to pair rows by.
+  let unanswered = 0;
+  const requestsLeft = () => options.parseRequestCap - 1 - run.parseRequests;
+
+  /** What a report came to, or undefined when it was left half read. */
+  const readWhole = async (
+    group: RankingScope
+  ): Promise<GroupOutcome | undefined> => {
+    let outcome: GroupOutcome;
+    unanswered += 1;
+    try {
+      outcome = await readGroup(run, group);
+    } finally {
+      unanswered -= 1;
+    }
+    if (outcome.kind !== "decoded" || !outcome.decoded.unclaimed)
+      return outcome;
+    if (characterId === undefined)
+      return unresolvedProfile(options.characterIdLimitation) ?? outcome;
+    if (stopped) return undefined;
+    if (requestsLeft() <= 0) {
+      capped = true;
+      return undefined;
+    }
+    run.parseRequests += 1;
+    return readFormerNameRows(
+      run,
+      group,
+      characterId,
+      outcome.decoded.unclaimed
+    );
+  };
 
   const readUntilStopped = async (): Promise<void> => {
     while (!stopped && next < groups.length) {
@@ -194,15 +300,27 @@ export async function hydrateFightParses(
       // cap of N spends N-1 requests on rankings and one on identities. The
       // request is counted before anything is awaited, so readers cannot
       // both take the last one.
-      if (run.parseRequests + 1 >= options.parseRequestCap) {
+      if (requestsLeft() <= 0) {
         capped = true;
+        return;
+      }
+      // Near the cap, leave each unanswered report the second request it may
+      // need. Without this, four first requests could spend a small cap on
+      // every run and finish nothing (#784). What they turn out not to need
+      // goes to the next report, read by whichever reader is still waiting.
+      if (
+        characterId !== undefined &&
+        unanswered > 0 &&
+        requestsLeft() < unanswered + 2
+      ) {
         return;
       }
       const index = next;
       next += 1;
       run.parseRequests += 1;
       try {
-        const outcome = await readGroup(run, groups[index]!);
+        const outcome = await readWhole(groups[index]!);
+        if (!outcome) continue;
         outcomes.set(index, outcome);
         if (outcome.kind === "limited" && outcome.stops) stopped = true;
       } catch (error) {
@@ -219,6 +337,7 @@ export async function hydrateFightParses(
   if (thrown) throw thrown.error;
 
   const decodedGroups: DecodedGroup[] = [];
+  const formerNameGroups: FormerNameGroup[] = [];
   const identities = new Map<number, RankingIdentity>();
   const unread: RankingScope[] = [];
   for (const [index, group] of groups.entries()) {
@@ -229,6 +348,8 @@ export async function hydrateFightParses(
       ledger.raise(outcome.limitation, "fight_parses");
       if (outcome.answered) markGroupsRead(ledger, plan, [group]);
       troubleGroups(ledger, plan, [group]);
+    } else if (outcome.kind === "former_name") {
+      formerNameGroups.push({ group, rows: outcome.rows });
     } else {
       decodedGroups.push({ group, decoded: outcome.decoded });
       for (const identity of outcome.decoded.identities)
@@ -244,7 +365,64 @@ export async function hydrateFightParses(
   // Read by nobody, so none of the tiers those reports belong to may settle
   // on this run.
   troubleGroups(ledger, plan, unread);
-  return { plan, decodedGroups, identities };
+  return { plan, formerNameGroups, decodedGroups, identities };
+}
+
+/**
+ * Writes one report's percentiles for the character onto the run's kills, and
+ * records its fights as read. Returns the limitation when it cannot.
+ */
+function applyRows(
+  run: CollectionRun,
+  ledger: ParseLedger,
+  plan: ParseGroupPlan,
+  group: RankingScope,
+  rows: readonly RankingRow[],
+  characterIds: readonly number[]
+): WarcraftLogsLimitation | undefined {
+  const performance = normalizedPerformance(
+    rows,
+    characterIds,
+    [...group.fights.keys()],
+    run.options.className
+  );
+  if (isLimitation(performance)) return performance;
+  markGroupsRead(ledger, plan, [group]);
+  for (const [fightId, value] of performance) {
+    for (const [fightUrl, kill] of run.kills) {
+      if (kill.reportCode === group.reportCode && kill.fightId === fightId) {
+        run.kills.set(fightUrl, { ...kill, performance: value });
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Writes the percentiles of reports that ranked the character under a former
+ * name (#784). Each report has already tied its rows to the current profile,
+ * so they need no canonical lookup, and none that fails can cost them. Asked
+ * by the old ID, that lookup may answer with the current name, which would
+ * read as drift. A report that paired nobody has its answer too.
+ */
+function applyFormerNames(
+  run: CollectionRun,
+  ledger: ParseLedger,
+  { plan, formerNameGroups }: FightParseHydration
+): void {
+  for (const { group, rows } of formerNameGroups) {
+    if (rows.length === 0) {
+      markGroupsRead(ledger, plan, [group]);
+      continue;
+    }
+    const limitation = applyRows(run, ledger, plan, group, rows, [
+      ...new Set(rows.map((row) => row.characterId))
+    ]);
+    if (limitation) {
+      ledger.raise(limitation, "fight_parses");
+      troubleGroups(ledger, plan, [group]);
+    }
+  }
 }
 
 /**
@@ -257,8 +435,9 @@ export async function applyCanonicalIdentities(
   ledger: ParseLedger,
   hydration: FightParseHydration
 ): Promise<void> {
-  const { key, options, kills } = run;
+  const { key, options } = run;
   const { plan, decodedGroups, identities } = hydration;
+  applyFormerNames(run, ledger, hydration);
   const groups = decodedGroups.map(({ group }) => group);
   if (identities.size === 0) {
     // Every group that was read ranked nobody at all, so there is no
@@ -329,24 +508,18 @@ export async function applyCanonicalIdentities(
       markGroupsRead(ledger, plan, [group]);
       continue;
     }
-    const performance = normalizedPerformance(
+    const limitation = applyRows(
+      run,
+      ledger,
+      plan,
+      group,
       decoded.rows,
-      requestedIds,
-      [...group.fights.keys()],
-      options.className
+      requestedIds
     );
-    if (isLimitation(performance)) {
-      ledger.raise(performance, "ranking_identities");
+    if (limitation) {
+      ledger.raise(limitation, "ranking_identities");
       troubleGroups(ledger, plan, groups.slice(index));
       break;
-    }
-    markGroupsRead(ledger, plan, [group]);
-    for (const [fightId, value] of performance) {
-      for (const [fightUrl, kill] of kills) {
-        if (kill.reportCode === group.reportCode && kill.fightId === fightId) {
-          kills.set(fightUrl, { ...kill, performance: value });
-        }
-      }
     }
   }
 }

@@ -297,6 +297,22 @@ export const reportFightParsesQuery = `
   }
 `;
 
+// Whose the ranking rows of a report are now (#784). A renamed player's row
+// carries the ID, name and realm of the night, and only the report pairs that
+// ID with the current one. Asked apart from the rankings, and only for a
+// report whose players do not include the current name: a parse-only run cannot
+// know beforehand which those are, and beside `rankings` the field is not free.
+export const reportRankedCharactersQuery = `
+  query ReportRankedCharacters($code: String!) {
+    reportData {
+      report(code: $code) {
+        code
+        rankedCharacters { id canonicalID name ${REALM_SPELLINGS} }
+      }
+    }
+  }
+`;
+
 // One request per zone, aliased across the three metrics, returning every
 // encounter in that zone. This is what the "best parse" row needs and the only
 // bounded way to get it: report rankings cost one request per report and a

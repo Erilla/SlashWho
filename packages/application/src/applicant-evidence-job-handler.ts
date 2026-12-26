@@ -41,6 +41,7 @@ import type {
   WarcraftLogsGateway,
   WarcraftLogsIdentityResult,
   WarcraftLogsReportResult,
+  WarcraftLogsLimitation,
   WarcraftLogsLimitationCode,
   WarcraftLogsQueryType,
   WarcraftLogsRequestEvent,
@@ -1837,6 +1838,9 @@ export function createApplicantEvidenceJobHandler(
         // ID still match report actors against that key, so an ID for
         // whatever the name resolves to instead would read somebody else.
         let characterId: number | undefined;
+        // Why there is no ID, so parses only it could pair are left for a
+        // later run rather than recorded as read (#784).
+        let characterIdLimitation: WarcraftLogsLimitation | undefined;
         const resolveCharacter = gateway.resolveCharacter;
         if (admittedIdentity || resolveCharacter) {
           await phaseLedger?.transition(
@@ -1870,6 +1874,8 @@ export function createApplicantEvidenceJobHandler(
                   )
                   .catch(() => failedAt("wcl_character_id"));
               }
+            } else {
+              characterIdLimitation = identity;
             }
             await phaseLedger?.transition(
               "warcraft_logs_identity_resolution",
@@ -1879,6 +1885,7 @@ export function createApplicantEvidenceJobHandler(
           } catch (error) {
             if (activeContext.signal.aborted) throw error;
             failedAt("wcl_identity");
+            characterIdLimitation = { kind: "limitation", code: "unavailable" };
             await phaseLedger?.transition(
               "warcraft_logs_identity_resolution",
               "limited",
@@ -2136,6 +2143,7 @@ export function createApplicantEvidenceJobHandler(
                   ? { killScanFloor }
                   : {}),
                 ...(characterId !== undefined ? { characterId } : {}),
+                ...(characterIdLimitation ? { characterIdLimitation } : {}),
                 ...(toSearch.length > 0 ? { verifiedKills: toSearch } : {}),
                 // From stored evidence on every scanning run, whatever Raider.IO
                 // answered: a complete publish keeps only what the run finds again

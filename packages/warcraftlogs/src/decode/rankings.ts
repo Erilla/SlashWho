@@ -17,7 +17,7 @@ import {
   positiveInteger,
   record
 } from "./primitives";
-import type { RealmSpellings } from "./realms";
+import { serverHasSpelling, type RealmSpellings } from "./realms";
 
 const MAX_RANKING_IDENTITIES = 50;
 
@@ -32,7 +32,7 @@ type SpecIdentity = Readonly<{
   className: string | null;
   specName: string;
 }>;
-type RankingRow = Readonly<{
+export type RankingRow = Readonly<{
   metric: RankingMetricName;
   fightId: number;
   characterId: number;
@@ -46,6 +46,11 @@ type RankingRow = Readonly<{
  * rejected if it describes a different encounter or difficulty.
  */
 export type RankingScope = WarcraftLogsParseGroup;
+/** Everyone a report ranks for the fights asked about, and their rows. */
+export type UnclaimedRankings = Readonly<{
+  identities: readonly RankingIdentity[];
+  rows: readonly RankingRow[];
+}>;
 
 const unavailableParseMetric: WarcraftLogsParseMetric = {
   state: "unavailable"
@@ -103,6 +108,12 @@ export function decodeRankingRows(
       identities: readonly RankingIdentity[];
       rows: readonly RankingRow[];
       actors: readonly unknown[];
+      /**
+       * Set when the report ranks somebody for these fights and the requested
+       * name is neither ranked nor among its players. The kill was then
+       * credited through a former name, whose rows may be among these (#784).
+       */
+      unclaimed?: UnclaimedRankings;
     }>
   | WarcraftLogsLimitation {
   const envelope = record(value);
@@ -233,8 +244,57 @@ export function decodeRankingRows(
   return {
     identities: requestedIdentities,
     rows: rows.filter((row) => requestedIds.has(row.characterId)),
-    actors
+    actors,
+    ...(requestedIdentities.length === 0 && identities.size > 0
+      ? { unclaimed: { identities: [...identities.values()], rows } }
+      : {})
   };
+}
+
+/**
+ * The rows that are the character's under a former name, by the report's own
+ * `rankedCharacters` (#784). A renamed player's row carries the ID, name and
+ * realm of the night, never the current ones.
+ *
+ * Exactly one entry must carry the current ID as its `canonicalID`, and a
+ * row's ID, name, realm and region must all be that entry's. Anything less is
+ * a guess, and yields no rows. So does a report that ranks nobody.
+ */
+export function rowsUnderFormerName(
+  value: unknown,
+  reportCode: string,
+  characterId: number,
+  unclaimed: UnclaimedRankings
+): readonly RankingRow[] | WarcraftLogsLimitation {
+  const report = record(
+    record(record(record(value)?.data)?.reportData)?.report
+  );
+  const ranked = report?.rankedCharacters;
+  if (
+    report?.code !== reportCode ||
+    (ranked !== null && !Array.isArray(ranked))
+  ) {
+    return { kind: "limitation", code: "parse_schema_drift" };
+  }
+  const entries = (ranked ?? [])
+    .map(record)
+    .filter((entry) => positiveInteger(entry?.canonicalID) === characterId);
+  if (entries.length !== 1) return [];
+  const entry = entries[0]!;
+  const id = positiveInteger(entry.id);
+  const name = nonEmptyString(entry.name);
+  const region = nonEmptyString(record(record(entry.server)?.region)?.slug);
+  if (!id || !name || !region) return [];
+  const former = unclaimed.identities.find(
+    (identity) =>
+      identity.id === id &&
+      normalizedIdentity(identity.name) === normalizedIdentity(name) &&
+      normalizedIdentity(identity.region) === normalizedIdentity(region) &&
+      serverHasSpelling(entry.server, identity.realm)
+  );
+  return former
+    ? unclaimed.rows.filter((row) => row.characterId === former.id)
+    : [];
 }
 
 export function canonicalRankingCharacterIdsByIdentity(
