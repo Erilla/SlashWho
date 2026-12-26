@@ -435,6 +435,52 @@ describe("PostgreSQL repositories: character evidence", () => {
     ]);
   });
 
+  it("times publication from its own start, whatever the evidence is dated (#887)", async () => {
+    const reservation = await repositories.evidence.reserve({
+      origin: "dossier_read",
+      key: rootKey,
+      freshnessCutoff: new Date("2026-09-22T10:00:00.000Z"),
+      at: new Date("2026-09-22T11:00:00.000Z"),
+      phasePlan: ["publication"]
+    });
+    if (reservation.kind !== "reserved")
+      throw new Error("evidence_not_reserved");
+    const clock = async () =>
+      (await pool.query<{ at: Date }>("SELECT clock_timestamp() AS at"))
+        .rows[0]!.at;
+    // As a republished stage is: collected by an attempt long before this one.
+    const completedAt = new Date("2026-09-22T11:05:00.000Z");
+    const before = await clock();
+    await repositories.evidence.publish(reservation.run.id, {
+      state: "complete",
+      limitationCode: null,
+      parseLimitationCode: null,
+      kills: [],
+      wipes: [],
+      tierBests: [],
+      completedAt
+    });
+    const after = await clock();
+
+    const [phase] = await repositories.evidence.listPhases!(reservation.run.id);
+    expect(phase).toMatchObject({ id: "publication", state: "completed" });
+    expect(phase!.startedAt!.getTime()).toBeGreaterThanOrEqual(
+      before.getTime()
+    );
+    expect(phase!.completedAt!.getTime()).toBeLessThanOrEqual(after.getTime());
+    // On the server, where the times keep their microseconds.
+    const timed = await pool.query<{ took: boolean }>(
+      `SELECT completed_at > started_at AS took
+         FROM character_evidence_run_phases WHERE run_id = $1`,
+      [reservation.run.id]
+    );
+    expect(timed.rows).toEqual([{ took: true }]);
+    // The run itself is still dated by its evidence.
+    await expect(
+      repositories.evidence.find(reservation.run.id)
+    ).resolves.toMatchObject({ completedAt });
+  });
+
   it("settles publication when a run fails before it can publish", async () => {
     const reservation = await repositories.evidence.reserve({
       origin: "dossier_read",

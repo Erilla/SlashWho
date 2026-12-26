@@ -1297,14 +1297,17 @@ export function createEvidenceRepositories(
           // The terminal publication marker belongs to this transaction, not
           // to the worker's finally block: evidence a reader can see must not
           // ever say its final phase is still pending after a crash.
+          // Timed on the database's clock, from the start of this transaction
+          // (#887): `completedAt` is read before the collection is staged,
+          // and on a republished stage it is an earlier attempt's.
           await client.query(
             `UPDATE character_evidence_run_phases
-                SET state = CASE WHEN $3 = 'collection_failed' THEN 'failed' ELSE 'completed' END,
-                    started_at = COALESCE(started_at, $2),
-                    completed_at = $2,
-                    limitation_code = CASE WHEN $3 = 'collection_failed' THEN $3 ELSE NULL END
+                SET state = CASE WHEN $2 = 'collection_failed' THEN 'failed' ELSE 'completed' END,
+                    started_at = now(),
+                    completed_at = clock_timestamp(),
+                    limitation_code = CASE WHEN $2 = 'collection_failed' THEN $2 ELSE NULL END
               WHERE run_id = $1 AND phase_id = 'publication'`,
-            [runId, input.completedAt, input.limitationCode]
+            [runId, input.limitationCode]
           );
           const publication = await client.query(
             `UPDATE character_evidence_runs
@@ -2274,14 +2277,30 @@ export function createEvidenceRepositories(
              raiderio_rankings_failure_throttled,
              raiderio_rankings_failure_private,
              raiderio_rankings_failure_thrown,
-             slot_wait_ms, raiderio_limitation_code, limitation_query
+             slot_wait_ms, raiderio_limitation_code, limitation_query,
+             warcraft_logs_history_scan_ms,
+             warcraft_logs_history_actors_ms,
+             warcraft_logs_character_guilds_ms,
+             warcraft_logs_guild_attendance_ms,
+             warcraft_logs_guild_reports_ms,
+             warcraft_logs_report_hydration_ms,
+             warcraft_logs_zone_rankings_ms,
+             warcraft_logs_fight_parses_ms,
+             warcraft_logs_ranking_identities_ms,
+             warcraft_logs_allowance_ms,
+             raiderio_rankings_ms,
+             raiderio_logged_encounters_ms,
+             blizzard_ms,
+             publish_ms,
+             db_max_call_ms
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                    $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
                    $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
                    $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45,
                    $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57,
-                   $58, $59)
+                   $58, $59, $60, $61, $62, $63, $64, $65, $66,
+                   $67, $68, $69, $70, $71, $72, $73, $74)
            ON CONFLICT (run_id, attempt) DO UPDATE SET
              recorded_at = now(),
              outcome = EXCLUDED.outcome,
@@ -2352,7 +2371,22 @@ export function createEvidenceRepositories(
                EXCLUDED.raiderio_rankings_failure_thrown,
              slot_wait_ms = EXCLUDED.slot_wait_ms,
              raiderio_limitation_code = EXCLUDED.raiderio_limitation_code,
-             limitation_query = EXCLUDED.limitation_query`,
+             limitation_query = EXCLUDED.limitation_query,
+             warcraft_logs_history_scan_ms = EXCLUDED.warcraft_logs_history_scan_ms,
+             warcraft_logs_history_actors_ms = EXCLUDED.warcraft_logs_history_actors_ms,
+             warcraft_logs_character_guilds_ms = EXCLUDED.warcraft_logs_character_guilds_ms,
+             warcraft_logs_guild_attendance_ms = EXCLUDED.warcraft_logs_guild_attendance_ms,
+             warcraft_logs_guild_reports_ms = EXCLUDED.warcraft_logs_guild_reports_ms,
+             warcraft_logs_report_hydration_ms = EXCLUDED.warcraft_logs_report_hydration_ms,
+             warcraft_logs_zone_rankings_ms = EXCLUDED.warcraft_logs_zone_rankings_ms,
+             warcraft_logs_fight_parses_ms = EXCLUDED.warcraft_logs_fight_parses_ms,
+             warcraft_logs_ranking_identities_ms = EXCLUDED.warcraft_logs_ranking_identities_ms,
+             warcraft_logs_allowance_ms = EXCLUDED.warcraft_logs_allowance_ms,
+             raiderio_rankings_ms = EXCLUDED.raiderio_rankings_ms,
+             raiderio_logged_encounters_ms = EXCLUDED.raiderio_logged_encounters_ms,
+             blizzard_ms = EXCLUDED.blizzard_ms,
+             publish_ms = EXCLUDED.publish_ms,
+             db_max_call_ms = EXCLUDED.db_max_call_ms`,
           [
             cost.runId,
             cost.attempt,
@@ -2413,7 +2447,22 @@ export function createEvidenceRepositories(
             cost.raiderIoRankingsFailures?.thrown ?? null,
             cost.timings?.slotWaitMs ?? null,
             cost.raiderIoLimitationCode,
-            cost.limitationQuery
+            cost.limitationQuery,
+            cost.timings?.warcraftLogsKindMs.historyScan ?? null,
+            cost.timings?.warcraftLogsKindMs.historyActors ?? null,
+            cost.timings?.warcraftLogsKindMs.characterGuilds ?? null,
+            cost.timings?.warcraftLogsKindMs.guildAttendance ?? null,
+            cost.timings?.warcraftLogsKindMs.guildReports ?? null,
+            cost.timings?.warcraftLogsKindMs.reportHydration ?? null,
+            cost.timings?.warcraftLogsKindMs.zoneRankings ?? null,
+            cost.timings?.warcraftLogsKindMs.fightParses ?? null,
+            cost.timings?.warcraftLogsKindMs.rankingIdentities ?? null,
+            cost.timings?.warcraftLogsAllowanceMs ?? null,
+            cost.timings?.raiderIoRankingsMs ?? null,
+            cost.timings?.raiderIoLoggedEncountersMs ?? null,
+            cost.timings?.blizzardMs ?? null,
+            cost.timings?.publishMs ?? null,
+            cost.timings?.dbMaxCallMs ?? null
           ]
         );
       },

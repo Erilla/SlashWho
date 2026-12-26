@@ -971,7 +971,9 @@ export function createApplicantEvidenceJobHandler(
       staged.raiderIoFirstKills?.limitationCode ?? null;
     record.limitationQuery = staged.limitationQuery ?? null;
     record.killCount = staged.kills.length;
-    await evidence.publish(run.id, fromStagedCollection(staged));
+    await state.scope.time("publish", () =>
+      evidence.publish(run.id, fromStagedCollection(staged))
+    );
     // Marked here too, and for the same reason the collect path marks: a
     // republication that stored evidence and settled nothing left the
     // character re-paying for zones and scan pages the original run had
@@ -1085,12 +1087,19 @@ export function createApplicantEvidenceJobHandler(
     // upstream answered, and an earlier start only overstates the elapsed
     // time, which errs towards an unmeasured row rather than a corrupt one.
     state.openingReadAt = state.monotonic();
-    const combined = gateway.getRateLimitWithIdentity
-      ? await gateway.getRateLimitWithIdentity(run.key, context.signal)
-      : undefined;
-    const budgetBefore =
-      combined?.rateLimit ?? (await gateway.getRateLimit(context.signal));
-    const identity = combined?.identity ?? undefined;
+    const { budgetBefore, identity } = await state.scope.time(
+      "warcraftLogsAllowance",
+      async () => {
+        const combined = gateway.getRateLimitWithIdentity
+          ? await gateway.getRateLimitWithIdentity(run.key, context.signal)
+          : undefined;
+        return {
+          budgetBefore:
+            combined?.rateLimit ?? (await gateway.getRateLimit(context.signal)),
+          identity: combined?.identity ?? undefined
+        };
+      }
+    );
     if (budgetBefore.kind !== "rate_limit") {
       return { openingBudget: null, identity };
     }
@@ -1140,7 +1149,10 @@ export function createApplicantEvidenceJobHandler(
       countBestEffortFailure(record, "closing_allowance", context.signal);
     return () =>
       bestEffort(async () => {
-        const budgetAfter = await gateway.getRateLimit(context.signal);
+        const budgetAfter = await state.scope.time(
+          "warcraftLogsAllowance",
+          () => gateway.getRateLimit(context.signal)
+        );
         if (budgetAfter.kind === "rate_limit") {
           record.pointsRemainingAfter = remainingPoints(budgetAfter);
           if (openingBudget && state.openingReadAt !== undefined) {
@@ -1305,7 +1317,9 @@ export function createApplicantEvidenceJobHandler(
       completedAt: now()
     };
     try {
-      await state.evidence.publish(runId, stopped);
+      await state.scope.time("publish", () =>
+        state.evidence.publish(runId, stopped)
+      );
       state.record.stopDisposition = "published";
     } catch {
       // Publication is itself what is broken -- #290's case, where the guard
@@ -1475,7 +1489,40 @@ export function createApplicantEvidenceJobHandler(
             warcraftLogsHistoricAliasMs: measured(
               "warcraftLogsHistoricAliasMs"
             ),
+            // Each kind's own requests added together, so concurrent ones
+            // can sum to more than the time they took (#887).
+            warcraftLogsKindMs: {
+              historyScan: measured(`${REQUEST_COUNTER_PREFIX.history_scan}Ms`),
+              historyActors: measured(
+                `${REQUEST_COUNTER_PREFIX.history_actors}Ms`
+              ),
+              characterGuilds: measured(
+                `${REQUEST_COUNTER_PREFIX.character_guilds}Ms`
+              ),
+              guildAttendance: measured(
+                `${REQUEST_COUNTER_PREFIX.guild_attendance}Ms`
+              ),
+              guildReports: measured(
+                `${REQUEST_COUNTER_PREFIX.guild_reports}Ms`
+              ),
+              reportHydration: measured(
+                `${REQUEST_COUNTER_PREFIX.report_hydration}Ms`
+              ),
+              zoneRankings: measured(
+                `${REQUEST_COUNTER_PREFIX.zone_rankings}Ms`
+              ),
+              fightParses: measured(`${REQUEST_COUNTER_PREFIX.fight_parses}Ms`),
+              rankingIdentities: measured(
+                `${REQUEST_COUNTER_PREFIX.ranking_identities}Ms`
+              )
+            },
+            warcraftLogsAllowanceMs: measured("warcraftLogsAllowanceMs"),
+            raiderIoRankingsMs: measured("raiderIoRankingsMs"),
+            raiderIoLoggedEncountersMs: measured("raiderIoLoggedEncountersMs"),
+            blizzardMs: measured("blizzardMs"),
+            publishMs: measured("publishMs"),
             dbMs: measured("dbMs"),
+            dbMaxCallMs: measured("dbMaxCallMs"),
             dbMaxCallName:
               typeof totals.dbMaxCallName === "string"
                 ? totals.dbMaxCallName
@@ -1607,18 +1654,19 @@ export function createApplicantEvidenceJobHandler(
           publication: EvidencePublication,
           troubledRaidIds: StagedEvidenceCollection["troubledRaidIds"],
           settledTierZones?: readonly string[]
-        ) => {
-          await evidence.stageCollection(
-            run.id,
-            toStagedCollection(
-              publication,
-              troubledRaidIds,
-              settledTierZones,
-              record.limitationQuery
-            )
-          );
-          await evidence.publish(run.id, publication);
-        };
+        ) =>
+          scope.time("publish", async () => {
+            await evidence.stageCollection(
+              run.id,
+              toStagedCollection(
+                publication,
+                troubledRaidIds,
+                settledTierZones,
+                record.limitationQuery
+              )
+            );
+            await evidence.publish(run.id, publication);
+          });
 
         const sampleSpend = spendSampler(state, gateway, openingBudget);
         state.sampleSpend = sampleSpend;
@@ -2517,31 +2565,33 @@ export function createApplicantEvidenceJobHandler(
                 RAIDER_IO_RANKING_CONCURRENCY
               );
               let abandoned = false;
-              const settled = await Promise.all(
-                cappedRequests.map(([key, request]) =>
-                  limiter.run(async () => {
-                    if (abandoned) throw new Error("rank_lookup_abandoned");
-                    try {
-                      const result =
-                        await options.raiderio!.getMythicBossRankings(
-                          request,
-                          activeContext.signal,
-                          () => scope.increment("raiderIoRankingsRequests")
-                        );
-                      // Counted as each lookup settles, so one that throws
-                      // later does not lose the earlier ones (#892).
-                      if (result.kind === "limitation")
-                        countRankingsLimitation(scope, result);
-                      return { key, result };
-                    } catch (error) {
-                      abandoned = true;
-                      if (!activeContext.signal.aborted)
-                        countThrownRankingsLookup(scope, error);
-                      throw error;
-                    }
-                  })
-                )
-              );
+              const lookUp = () =>
+                Promise.all(
+                  cappedRequests.map(([key, request]) =>
+                    limiter.run(async () => {
+                      if (abandoned) throw new Error("rank_lookup_abandoned");
+                      try {
+                        const result =
+                          await options.raiderio!.getMythicBossRankings(
+                            request,
+                            activeContext.signal,
+                            () => scope.increment("raiderIoRankingsRequests")
+                          );
+                        // Counted as each lookup settles, so one that throws
+                        // later does not lose the earlier ones (#892).
+                        if (result.kind === "limitation")
+                          countRankingsLimitation(scope, result);
+                        return { key, result };
+                      } catch (error) {
+                        abandoned = true;
+                        if (!activeContext.signal.aborted)
+                          countThrownRankingsLookup(scope, error);
+                        throw error;
+                      }
+                    })
+                  )
+                );
+              const settled = await scope.time("raiderIoRankings", lookUp);
               for (const item of settled) {
                 if (item.result.kind === "rankings")
                   results.set(item.key, item.result.rows);
@@ -2673,17 +2723,19 @@ export function createApplicantEvidenceJobHandler(
                   scope.increment("raiderIoHistoricRequests")
               })
             );
-            const ranked = await rankRaiderIoFirstKills({
-              kills: collected.kills,
-              encounters: collected.encounters,
-              warcraftLogsKills: [...publishedKills, ...storedEvidence.kills],
-              published: storedFirstKills,
-              raiderio: raiderIoLogs,
-              signal: activeContext.signal,
-              now,
-              onPhysicalRequest: () =>
-                scope.increment("raiderIoRankingsRequests")
-            });
+            const ranked = await scope.time("raiderIoRankings", () =>
+              rankRaiderIoFirstKills({
+                kills: collected.kills,
+                encounters: collected.encounters,
+                warcraftLogsKills: [...publishedKills, ...storedEvidence.kills],
+                published: storedFirstKills,
+                raiderio: raiderIoLogs,
+                signal: activeContext.signal,
+                now,
+                onPhysicalRequest: () =>
+                  scope.increment("raiderIoRankingsRequests")
+              })
+            );
             raiderIoShortfall = collected.limitation;
             raiderIoFirstKills = {
               kills: ranked,
