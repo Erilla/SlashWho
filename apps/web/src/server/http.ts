@@ -33,6 +33,7 @@ import {
   type StructuredLogger
 } from "@slashwho/application";
 import { webLogger } from "./logger";
+import { sharedRequestTimings, type RequestTimings } from "./request-timings";
 
 /**
  * The discovery run a request started, joined or read, for its
@@ -373,6 +374,11 @@ export type HttpRequestOptions = Readonly<{
    * only.
    */
   memory?: boolean;
+  /**
+   * Where the finished request's timings are counted for the hourly totals
+   * (#867); the process-wide ones by default. Injectable for tests.
+   */
+  timings?: Pick<RequestTimings, "record">;
 }>;
 
 const sharedRequestsKey = Symbol.for("slashwho.web.httpRequests");
@@ -536,6 +542,8 @@ async function handleHttpRequest(
   };
   if (failure === undefined) logger.info(line);
   else logger.warn(line);
+  // In memory only: it is stored later, off the request path (#867).
+  (options.timings ?? sharedRequestTimings()).record(line);
   return response;
 }
 
