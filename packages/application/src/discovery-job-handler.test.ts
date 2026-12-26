@@ -2270,7 +2270,8 @@ describe("discovery job handler", () => {
       key,
       _signal,
       onProfileRequest,
-      waitForSlot
+      waitForSlot,
+      onRead
     ) => {
       await onProfileRequest?.();
       // Stands in for the client's limiter: a queue wait, then the request.
@@ -2279,7 +2280,14 @@ describe("discovery job handler", () => {
       );
       inFlight += 1;
       peak = Math.max(peak, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      onRead!.sent();
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      onRead!.received();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      onRead!.parsing();
+      onRead!.queued(inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      onRead!.settled();
       inFlight -= 1;
       return blizzardGateway.fingerprints.get(keyId(key)) ?? fingerprint;
     };
@@ -2321,6 +2329,17 @@ describe("discovery job handler", () => {
     // 100 ms request, not its 20 ms wait on top. The root reads the same way.
     expect(value("blizzardLimiterWaitMs")).toBe(20 * (members.length + 1));
     expect(value("blizzardCallMs")).toBe(100 * (members.length + 1));
+    // The parts of the fingerprint reads add up to it: the roster took no
+    // time here, and neither the wait nor the budget writes are in them (#718).
+    const reads = members.length + 1;
+    expect(record).toMatchObject({
+      blizzardFingerprintRequests: reads,
+      blizzardFingerprintResponseMs: 70 * reads,
+      blizzardFingerprintBodyMs: 20 * reads,
+      blizzardFingerprintParses: reads,
+      blizzardFingerprintParseMs: 10 * reads,
+      blizzardFingerprintMaxPendingParses: 6
+    });
     // Setup is two 5 ms budget writes, then the root's wait and request.
     expect(value("fingerprintSetupMs")).toBe(2 * 5 + 20 + 100);
     // The fast end is the call's own time too: the roster, which the fake
@@ -4263,6 +4282,13 @@ describe("what each cycle cost (#883)", () => {
         blizzardMaxCallMs: line.blizzardMaxCallMs,
         // The fake has no limiter, so nothing measured a wait.
         blizzardLimiterWaitMs: null,
+        // Nor does it say how its reads went.
+        blizzardFingerprintRequests: null,
+        blizzardFingerprintResponseMs: null,
+        blizzardFingerprintBodyMs: null,
+        blizzardFingerprintParses: null,
+        blizzardFingerprintParseMs: null,
+        blizzardFingerprintMaxPendingParses: null,
         dbCalls: line.dbCalls,
         dbMs: line.dbMs
       }
