@@ -136,7 +136,7 @@ describe("a search's completion, as its page saw it", () => {
       evidenceFreshnessHours: 24,
       repositories,
       queue,
-      raiderio: raiderio as never
+      raiderio: raiderio
     });
     await repositories.searchReservations.reserve({
       key: { region: "eu", realm: "silvermoon", name: "f" },
