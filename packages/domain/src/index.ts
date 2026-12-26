@@ -129,7 +129,10 @@ export type {
   RaiderIoGateway,
   RaiderIoProfile
 } from "./discovery";
-export { discoverFingerprintMatches } from "./fingerprint-discovery";
+export {
+  discoverFingerprintMatches,
+  isFingerprintCapReached
+} from "./fingerprint-discovery";
 export { failureCause } from "./failure-cause";
 export type {
   DiscoverFingerprintMatchesOptions,
