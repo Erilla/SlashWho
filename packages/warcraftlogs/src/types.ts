@@ -645,7 +645,8 @@ export interface WarcraftLogsGateway {
       /**
        * Name the stored reports a finished scan did not read, in
        * `unreadStoredReportCodes`, instead of re-reading them. For a light
-       * refresh, whose one request is its page (#847).
+       * refresh, whose one request is its page (#847), and for a character
+       * with a former name that is not being read.
        */
       leaveStoredReportsUnread?: boolean;
       /**

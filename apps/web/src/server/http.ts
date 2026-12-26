@@ -210,6 +210,17 @@ export function dossierResponse(
   return response;
 }
 
+/**
+ * Whether a page of this site is asking, rather than the bot or a script: the
+ * browser itself sets `Sec-Fetch-Site`, and only the bot sends a key.
+ */
+export function askedByPage(headers: Headers): boolean {
+  return (
+    headers.get("sec-fetch-site") === "same-origin" &&
+    headers.get("authorization") === null
+  );
+}
+
 /** A content hash used as an ETag, quoted as the header requires. */
 export function etagOf(value: unknown): string {
   return `"${createHash("sha256").update(JSON.stringify(value)).digest("hex")}"`;

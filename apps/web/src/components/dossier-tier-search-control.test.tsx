@@ -226,6 +226,30 @@ describe("tierSearchView", () => {
     );
   });
 
+  it("says when a settled character was searched, never that it was recent", () => {
+    // The dossier only shows a day of searches, so it calls it not searched.
+    const settled = answer("searched", [["Ryii", "settled"]]);
+    const view = tierSearchView(
+      tier("partly_searched", [["Ryii", "not_searched"]]),
+      {
+        ...settled,
+        characters: settled.characters.map((character) => ({
+          ...character,
+          searchedAt: "2026-09-20T06:00:00.000Z",
+          searchableAgainAt: "2026-09-27T06:00:00.000Z"
+        }))
+      }
+    );
+
+    const status = view.characters[0]!.status;
+    expect(status).toMatch(
+      /^searched .*20.* and nothing was found in this tier; again after .*27/
+    );
+    expect(status).not.toContain("recently");
+    expect(view).toMatchObject({ label: "Searched", disabled: true });
+    expect(view.summary).toContain("1 of 1 character searched.");
+  });
+
   it("shows a press's answer before the dossier catches up with it", () => {
     const view = tierSearchView(
       undefined,

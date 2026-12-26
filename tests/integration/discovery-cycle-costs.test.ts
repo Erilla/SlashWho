@@ -101,8 +101,19 @@ describe("discovery cycle costs", () => {
     async getGuildRosterByIdentity() {
       return [];
     },
-    async getAchievementFingerprint(_key, _signal, onProfileRequest) {
+    async getAchievementFingerprint(
+      _key,
+      _signal,
+      onProfileRequest,
+      _waitForSlot,
+      onRead
+    ) {
       await onProfileRequest?.();
+      onRead?.sent();
+      onRead?.received();
+      onRead?.parsing();
+      onRead?.queued(2);
+      onRead?.settled();
       return new Map();
     },
     async getCompletedAchievements() {
@@ -181,6 +192,12 @@ describe("discovery cycle costs", () => {
       blizzardCallMs: null,
       blizzardMaxCallMs: null,
       blizzardLimiterWaitMs: null,
+      blizzardFingerprintRequests: null,
+      blizzardFingerprintResponseMs: null,
+      blizzardFingerprintBodyMs: null,
+      blizzardFingerprintParses: null,
+      blizzardFingerprintParseMs: null,
+      blizzardFingerprintMaxPendingParses: null,
       dbCalls: null,
       dbMs: null,
       ...overrides
@@ -205,6 +222,10 @@ describe("discovery cycle costs", () => {
         historical_guilds: 0,
         eligible_candidates: 6,
         remaining_candidates: 3,
+        // The root and the three candidates; the roster read is not one.
+        blizzard_fingerprint_requests: 4,
+        blizzard_fingerprint_parses: 4,
+        blizzard_fingerprint_max_pending_parses: 2,
         // The fake gateway has no limiter to wait for: unknown, not zero.
         blizzard_limiter_wait_ms: null
       },
@@ -230,6 +251,9 @@ describe("discovery cycle costs", () => {
         row.blizzard_calls,
         row.blizzard_call_ms,
         row.blizzard_max_call_ms,
+        row.blizzard_fingerprint_response_ms,
+        row.blizzard_fingerprint_body_ms,
+        row.blizzard_fingerprint_parse_ms,
         row.db_calls,
         row.db_ms
       ])
@@ -245,6 +269,9 @@ describe("discovery cycle costs", () => {
         line.blizzardCalls,
         line.blizzardCallMs,
         line.blizzardMaxCallMs,
+        line.blizzardFingerprintResponseMs,
+        line.blizzardFingerprintBodyMs,
+        line.blizzardFingerprintParseMs,
         line.dbCalls,
         line.dbMs
       ])
@@ -278,7 +305,10 @@ describe("discovery cycle costs", () => {
         requests_used: 1,
         eligible_candidates: null,
         remaining_candidates: null,
-        sweep_ms: null
+        sweep_ms: null,
+        // It failed at the roster, so no fingerprint was read.
+        blizzard_fingerprint_requests: null,
+        blizzard_fingerprint_response_ms: null
       },
       { attempt: 2, cycle_index: 1, outcome: "snapshot", failure: null }
     ]);
@@ -293,8 +323,13 @@ describe("discovery cycle costs", () => {
     const queries = [...document.matchAll(/```sql\n([^`]*)```/g)].map(
       ([, sql]) => sql!
     );
-    expect(queries).toHaveLength(3);
-    const [cycles, chains, missing] = queries as [string, string, string];
+    expect(queries).toHaveLength(4);
+    const [cycles, chains, parts, missing] = queries as [
+      string,
+      string,
+      string,
+      string
+    ];
 
     const run = await createRun();
     const jobId = randomUUID();
@@ -332,6 +367,11 @@ describe("discovery cycle costs", () => {
         blizzard_limiter_wait_ms: null,
         sealed_s: expect.any(String)
       }
+    ]);
+    // The attempt that failed at the roster read none, so it is not listed.
+    expect(await ask(parts)).toMatchObject([
+      { cycle: 1, requests: 4, parses: 4, deepest: 2 },
+      { cycle: 2, requests: 4, parses: 4, deepest: 2 }
     ]);
     expect(await ask(missing)).toEqual([]);
     await postgres.pool.query("DELETE FROM discovery_cycle_costs");

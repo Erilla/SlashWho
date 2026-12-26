@@ -518,6 +518,46 @@ export type LatestTierSearch = Readonly<{
 }>;
 
 /**
+ * What is stored about a character that says what searching one tier again
+ * would cost, or that it would find nothing (#851). Facts only: what they
+ * mean is decided in `packages/application`.
+ */
+export type TierSearchSignals = Readonly<{
+  key: CharacterKey;
+  /** A run of any mode is in flight, so what is stored may be about to change. */
+  active: boolean;
+  /** When a former name was last linked to the character; null for none. */
+  formerNameAddedAt: Date | null;
+  /** The distinct guilds its stored kills were in. */
+  knownGuilds: number;
+  /** Every raid and boss its stored kills and wipes are of, each once. */
+  storedEncounters: readonly Readonly<{
+    raidName: string;
+    bossName: string;
+    journalBossId: string | null;
+  }>[];
+  /** Its newest search of the tier, whatever became of it. */
+  newestSearch: Readonly<{
+    status: EvidenceRunStatus;
+    createdAt: Date;
+    /** Published by the evidence rules in force now. */
+    currentVersion: boolean;
+    /** Its ranked walk began at the start and reached the end. */
+    wholeRankedWalk: boolean;
+    /** The publishing attempt's `tier_search_outcome`; null when unrecorded. */
+    attendanceOutcome: string | null;
+    /** What that attempt spent on guild attendance; null when unrecorded. */
+    attendanceRequests: number | null;
+  }> | null;
+  /** A search now would go on with its ranked walk and walk no guild again. */
+  attendanceSkipped: boolean;
+  /** Every Warcraft Logs request the last measured search made; null if none. */
+  lastRequests: number | null;
+  /** The part of `lastRequests` that was guild attendance. */
+  lastAttendanceRequests: number | null;
+}>;
+
+/**
  * Where one evidence run has got to: its status and each step's state, in
  * order. Nothing else about the run, so a page can watch it cheaply.
  */
@@ -1462,8 +1502,13 @@ export interface EvidenceRepository {
     selection: CompletedEvidenceSelection
   ): Promise<readonly EvidenceSettlementKill[]>;
   rosterProfileResolutions?: RosterProfileResolutionRepository;
-  /** Reviewer-declared former identities of this connected character. */
+  /**
+   * Reviewer-declared former identities of this connected character, without
+   * any under an active suppression.
+   */
   historicAliases?(key: CharacterKey): Promise<readonly CharacterKey[]>;
+  /** Whether `historicAliases` leaves one out for an active suppression. */
+  withholdsHistoricAlias?(key: CharacterKey): Promise<boolean>;
   /**
    * The same for several characters, in one query (#821). A key with none is
    * left out.
@@ -1474,6 +1519,7 @@ export interface EvidenceRepository {
       aliases: readonly CharacterKey[];
     }>[]
   >;
+  /** A former name under an active suppression is `missing` to both edits. */
   addHistoricAlias?(
     key: CharacterKey,
     alias: CharacterKey
@@ -1543,6 +1589,14 @@ export interface EvidenceRepository {
   withCompletedEvidence?(
     keys: readonly CharacterKey[]
   ): Promise<readonly CharacterKey[]>;
+  /**
+   * What is stored that a press orders its searches by, and may answer one
+   * from (#851). One read for the whole press, in the order of `keys`.
+   */
+  tierSearchSignals?(
+    keys: readonly CharacterKey[],
+    raidId: string
+  ): Promise<readonly TierSearchSignals[]>;
   reserveTierSearch(input: {
     key: CharacterKey;
     /** The dossier whose tier search this is; see `reserve`. */

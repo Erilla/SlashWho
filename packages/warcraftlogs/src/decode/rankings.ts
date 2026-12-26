@@ -14,10 +14,10 @@ import {
   isZoneRefusal,
   nonEmptyString,
   normalizedIdentity,
-  normalizedRealm,
   positiveInteger,
   record
 } from "./primitives";
+import type { RealmSpellings } from "./realms";
 
 const MAX_RANKING_IDENTITIES = 50;
 
@@ -77,7 +77,8 @@ function rankingIdentity(
 
 function actorsIncludeKey(
   actors: readonly unknown[],
-  requestedKey: CharacterKey
+  requestedKey: CharacterKey,
+  realms: RealmSpellings
 ): boolean {
   return actors.some((actorValue) => {
     const actor = record(actorValue);
@@ -87,7 +88,7 @@ function actorsIncludeKey(
       typeof actor.server === "string" &&
       normalizedIdentity(actor.name) ===
         normalizedIdentity(requestedKey.name) &&
-      normalizedRealm(actor.server) === normalizedRealm(requestedKey.realm)
+      realms.same(requestedKey.region, actor.server, requestedKey.realm)
     );
   });
 }
@@ -95,7 +96,8 @@ function actorsIncludeKey(
 export function decodeRankingRows(
   value: unknown,
   scope: RankingScope,
-  requestedKey: CharacterKey
+  requestedKey: CharacterKey,
+  realms: RealmSpellings
 ):
   | Readonly<{
       identities: readonly RankingIdentity[];
@@ -199,7 +201,7 @@ export function decodeRankingRows(
     (identity) =>
       normalizedIdentity(identity.name) ===
         normalizedIdentity(requestedKey.name) &&
-      normalizedRealm(identity.realm) === normalizedRealm(requestedKey.realm) &&
+      realms.same(requestedKey.region, identity.realm, requestedKey.realm) &&
       normalizedIdentity(identity.region) ===
         normalizedIdentity(requestedKey.region)
   );
@@ -221,7 +223,7 @@ export function decodeRankingRows(
   if (
     requestedIdentities.length === 0 &&
     identities.size > 0 &&
-    actorsIncludeKey(actors, requestedKey)
+    actorsIncludeKey(actors, requestedKey, realms)
   ) {
     return { kind: "limitation", code: "parse_identity_unmatched" };
   }
@@ -239,7 +241,8 @@ export function canonicalRankingCharacterIdsByIdentity(
   canonicalIds: ReadonlySet<number>,
   identities: readonly RankingIdentity[],
   actors: unknown,
-  requestedKey: CharacterKey
+  requestedKey: CharacterKey,
+  realms: RealmSpellings
 ): readonly number[] | WarcraftLogsLimitation {
   if (!Array.isArray(actors)) {
     return { kind: "limitation", code: "parse_schema_drift" };
@@ -256,7 +259,7 @@ export function canonicalRankingCharacterIdsByIdentity(
         typeof actor.name === "string" &&
         typeof actor.server === "string" &&
         normalizedIdentity(actor.name) === normalizedIdentity(identity.name) &&
-        normalizedRealm(actor.server) === normalizedRealm(identity.realm)
+        realms.same(identity.region, actor.server, identity.realm)
       );
     });
     if (matchingActors.length !== 1) {
@@ -265,7 +268,7 @@ export function canonicalRankingCharacterIdsByIdentity(
     if (
       normalizedIdentity(identity.name) ===
         normalizedIdentity(requestedKey.name) &&
-      normalizedRealm(identity.realm) === normalizedRealm(requestedKey.realm) &&
+      realms.same(requestedKey.region, identity.realm, requestedKey.realm) &&
       normalizedIdentity(identity.region) ===
         normalizedIdentity(requestedKey.region)
     ) {
@@ -282,7 +285,8 @@ export function canonicalRankingCharacterIdsByIdentity(
 
 export function decodeCanonicalIdentityIds(
   value: unknown,
-  identities: readonly RankingIdentity[]
+  identities: readonly RankingIdentity[],
+  realms: RealmSpellings
 ): ReadonlySet<number> | WarcraftLogsLimitation {
   const envelope = record(value);
   const data = envelope && record(envelope.data);
@@ -297,13 +301,14 @@ export function decodeCanonicalIdentityIds(
     const name = character && nonEmptyString(character.name);
     const realm = server && nonEmptyString(server.slug);
     const regionSlug = region && nonEmptyString(region.slug);
+    realms.learn(server);
     if (
       id !== identity.id ||
       !name ||
       !realm ||
       !regionSlug ||
       normalizedIdentity(name) !== normalizedIdentity(identity.name) ||
-      normalizedRealm(realm) !== normalizedRealm(identity.realm) ||
+      !realms.same(regionSlug, realm, identity.realm) ||
       normalizedIdentity(regionSlug) !== normalizedIdentity(identity.region)
     ) {
       return { kind: "limitation", code: "parse_schema_drift" };

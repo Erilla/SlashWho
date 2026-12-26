@@ -4755,6 +4755,18 @@ describe("manually connected characters", () => {
     expect(repositories.manualConnections.remove).not.toHaveBeenCalled();
   });
 
+  it("queues nothing for a former identity the store refuses", async () => {
+    const { dossiers, repositories } = fixture();
+    const alias = { region: "eu", realm: "neptulon", name: "erilla" } as const;
+    vi.mocked(repositories.evidence.addHistoricAlias!).mockResolvedValue(
+      "missing"
+    );
+    await expect(dossiers.addHistoricAlias(root, alt, alias)).resolves.toBe(
+      "missing"
+    );
+    expect(repositories.evidence.reserve).not.toHaveBeenCalled();
+  });
+
   it("links a former identity to a connected character and queues recollection", async () => {
     const { dossiers, repositories } = fixture();
     const alias = { region: "eu", realm: "neptulon", name: "erilla" } as const;

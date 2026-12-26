@@ -744,6 +744,33 @@ describe("search freshness policy", () => {
     });
   });
 
+  it("limits client reports without spending the caller's public reads (#795)", async () => {
+    // Break caught: a page reporting how it loaded took a slot from the
+    // allowance its visitor reads dossiers with.
+    const fixture = policyFixture({ readLimit: 1 });
+    const { headers } = fixture.command;
+
+    await expect(
+      fixture.service.authorizeClientReport(headers)
+    ).resolves.toEqual({ allowed: true });
+    await expect(
+      fixture.service.authorizeClientReport(headers)
+    ).resolves.toEqual({
+      allowed: false,
+      limiter: "client_report",
+      retryAfterSeconds: 60
+    });
+    await expect(fixture.service.authorizePublicRead(headers)).resolves.toEqual(
+      { allowed: true }
+    );
+    await expect(
+      fixture.service.authorizeClientReport(new Headers())
+    ).resolves.toEqual({
+      allowed: false,
+      code: "trusted_client_ip_unavailable"
+    });
+  });
+
   it("charges admission reservations to a supplied scope", async () => {
     // Break caught: routes admit before their scoped service call, so an
     // unwrapped reservation lands in durationMs and never in dbMs.

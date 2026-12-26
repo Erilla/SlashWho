@@ -659,6 +659,13 @@
       "when": 1793826000000,
       "tag": "0094_web_request_timings",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1793869200000,
+      "tag": "0095_discovery_cycle_blizzard_parts",
+      "breakpoints": true
     }
   ]
 }

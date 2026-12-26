@@ -1,5 +1,6 @@
 import {
   currentContentEligibilityByRaidId,
+  foldRealm,
   lookupRaidByName,
   lookupRaidForEvidence,
   isValidCharacterKey,
@@ -15,10 +16,10 @@ import type {
 import {
   nonEmptyString,
   nonNegativeInteger,
-  normalizedRealm,
   positiveInteger,
   record
 } from "./primitives";
+import { serverHasSpelling, type RealmSpellings } from "./realms";
 import { decodedHydratedReport } from "./reports";
 
 /**
@@ -185,7 +186,7 @@ export function historicReportRefs(
 }
 
 /**
- * The name and realm the character was ranked under in a hydrated ranked
+ * The name and realm slug the character was ranked under in a hydrated ranked
  * report, proved by canonical id, or null when the report does not say. A
  * character renamed since raided under this name, and it is the only name
  * the guild's attendance for that night can list (#733).
@@ -203,7 +204,7 @@ export function rankedCharacterName(
   if (matches.length !== 1) return null;
   const name = nonEmptyString(matches[0]?.name);
   const realm = nonEmptyString(record(matches[0]?.server)?.slug);
-  return name && realm ? { name, realm } : null;
+  return name && realm ? { name, realm: foldRealm(realm) } : null;
 }
 
 /**
@@ -215,14 +216,15 @@ export function rankedCharacterName(
 export function decodedUnderRankedName(
   value: unknown,
   key: CharacterKey,
-  characterId: number | undefined
+  characterId: number | undefined,
+  realms: RealmSpellings
 ): WarcraftLogsReportResult | null {
   if (characterId === undefined) return null;
   const ranked = rankedCharacterName(value, characterId);
   if (!ranked) return null;
   const identity = {
     region: key.region,
-    realm: ranked.realm.toLocaleLowerCase("en-US"),
+    realm: ranked.realm,
     name: ranked.name.normalize("NFC").toLocaleLowerCase("en-US")
   };
   if (
@@ -231,7 +233,7 @@ export function decodedUnderRankedName(
   ) {
     return null;
   }
-  return decodedHydratedReport(value, identity);
+  return decodedHydratedReport(value, identity, realms);
 }
 
 /**
@@ -266,7 +268,8 @@ export function decodedRankedKills(
      * under: the current one, linked former ones, and any the walk proved.
      */
     knownNames: readonly Readonly<{ name: string; realm: string }>[];
-  }
+  },
+  realms: RealmSpellings
 ): readonly WarcraftLogsFirstKillEvidence[] | WarcraftLogsLimitation {
   const report = record(record(record(value)?.data)?.reportData)?.report;
   if (report === null) return [];
@@ -289,13 +292,13 @@ export function decodedRankedKills(
     return { kind: "limitation", code: "schema_drift" };
   const alias =
     ranked === null
-      ? actorProvedByRanking(rankedFight, actors, expected)
+      ? actorProvedByRanking(rankedFight, actors, expected, realms)
       : Array.isArray(ranked)
         ? actorProvedByCanonicalId(ranked, actors, expected)
         : undefined;
   if (alias === undefined) return { kind: "limitation", code: "schema_drift" };
   if (alias === null) return [];
-  const decoded = decodedHydratedReport(value, alias);
+  const decoded = decodedHydratedReport(value, alias, realms);
   if (decoded.kind !== "evidence") return decoded;
   if (decoded.limitation) return decoded.limitation;
   const encounters = new Set(expected.encounterIds.map(String));
@@ -333,16 +336,13 @@ function actorProvedByCanonicalId(
     item: Record<string, unknown> | null,
     actor: Record<string, unknown> | null
   ) => {
-    const server = record(item?.server);
     return (
       typeof item?.name === "string" &&
-      typeof server?.name === "string" &&
       typeof actor?.name === "string" &&
       typeof actor.server === "string" &&
       item.name.toLocaleLowerCase("en-US") ===
         actor.name.toLocaleLowerCase("en-US") &&
-      server.name.toLocaleLowerCase("en-US") ===
-        actor.server.toLocaleLowerCase("en-US")
+      serverHasSpelling(item.server, actor.server)
     );
   };
   const matches = actors
@@ -382,7 +382,8 @@ function actorProvedByRanking(
     ranked: Readonly<{ spec?: string }>;
     region: CharacterKey["region"];
     knownNames: readonly Readonly<{ name: string; realm: string }>[];
-  }>
+  }>,
+  realms: RealmSpellings
 ): CharacterKey | null | undefined {
   const players = fight.friendlyPlayers;
   const specs = fight.friendlySpecs;
@@ -393,12 +394,8 @@ function actorProvedByRanking(
   if (!Array.isArray(specs) || players.length !== specs.length) return null;
   const spec = expected.ranked.spec?.toLocaleLowerCase("en-US");
   if (!spec) return null;
-  const known = new Map(
-    expected.knownNames.map((item) => {
-      const name = item.name.normalize("NFC").toLocaleLowerCase("en-US");
-      return [`${normalizedRealm(item.realm)}\0${name}`, item] as const;
-    })
-  );
+  const spelled = (name: string) =>
+    name.normalize("NFC").toLocaleLowerCase("en-US");
   const byId = new Map(
     actors
       .map(record)
@@ -410,8 +407,10 @@ function actorProvedByRanking(
     const name = nonEmptyString(actor?.name);
     const server = nonEmptyString(actor?.server);
     if (!name || !server) return [];
-    const item = known.get(
-      `${normalizedRealm(server)}\0${name.normalize("NFC").toLocaleLowerCase("en-US")}`
+    const item = expected.knownNames.find(
+      (known) =>
+        spelled(known.name) === spelled(name) &&
+        realms.same(expected.region, known.realm, server)
     );
     return item ? [{ item, spec: specs[index] as unknown }] : [];
   });
@@ -421,8 +420,8 @@ function actorProvedByRanking(
     return null;
   const alias = {
     region: expected.region,
-    realm: item.realm.toLocaleLowerCase("en-US"),
-    name: item.name.normalize("NFC").toLocaleLowerCase("en-US")
+    realm: foldRealm(item.realm),
+    name: spelled(item.name)
   };
   return isValidCharacterKey(alias) ? alias : null;
 }
