@@ -321,6 +321,11 @@ and the ordinary run, retry and budget machinery drains the backlog across as
 many hourly windows as it takes. It deletes nothing, so the stored evidence
 stays readable until its replacement arrives.
 
+The realm-spelling fix (#784) bumped neither version, so it re-collects nobody
+by itself. A character whose logs name a localised or accented realm recovers
+kills in open tiers on its next full run. Kills in tiers already marked
+terminal need `ops:rebuild` for that one character, or a tier search.
+
 For a reviewed cohort whose reports need their Warcraft Logs uploader
 provenance re-read, put one canonical Raider.IO character URL on each line of a
 local input file (comments beginning with `#` are allowed), then run the

@@ -14,12 +14,12 @@ import {
   MAX_DATE_MILLISECONDS,
   nonEmptyString,
   nonNegativeInteger,
-  normalizedRealm,
   positiveInteger,
   record,
   validTimestampMilliseconds
 } from "./primitives";
 import { unavailablePerformance } from "./rankings";
+import { learnRankedRealms, type RealmSpellings } from "./realms";
 
 export type ReportSpan = Readonly<{ start: number; end: number }>;
 
@@ -51,8 +51,10 @@ export function reportSpans(
 
 export function decodedHydratedReport(
   value: unknown,
-  key: CharacterKey
+  key: CharacterKey,
+  realms: RealmSpellings
 ): WarcraftLogsReportResult {
+  learnRankedRealms(realms, value);
   const report = record(record(value)?.data)?.reportData;
   const reportValue = report && record(report)?.report;
   return firstKillReports(
@@ -69,13 +71,15 @@ export function decodedHydratedReport(
         }
       }
     },
-    key
+    key,
+    realms
   );
 }
 
 export function firstKillReports(
   value: unknown,
-  requestedKey: CharacterKey
+  requestedKey: CharacterKey,
+  realms: RealmSpellings
 ): WarcraftLogsReportResult {
   const envelope = record(value);
   const data = envelope && record(envelope.data);
@@ -97,6 +101,10 @@ export function firstKillReports(
   ) {
     return { kind: "limitation", code: "schema_drift" };
   }
+
+  // Filed under the slug it states, so a profile that answers for an old name
+  // from another realm cannot lend that realm's spelling to the one asked for.
+  realms.learn(characterServer);
 
   const kills = new Map<string, WarcraftLogsFirstKillEvidence>();
   const wipes = new Map<string, WarcraftLogsWipeEvidence>();
@@ -202,7 +210,7 @@ export function firstKillReports(
       if (!actorId || !name || !server) continue;
       if (
         name.toLocaleLowerCase("en-US") === requestedKey.name &&
-        normalizedRealm(server) === normalizedRealm(requestedKey.realm)
+        realms.same(requestedKey.region, server, requestedKey.realm)
       ) {
         participantIds.add(actorId);
       }

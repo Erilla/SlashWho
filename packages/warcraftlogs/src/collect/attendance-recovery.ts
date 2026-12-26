@@ -24,7 +24,8 @@ async function hydrateReport(
   );
   run.historyRequests += 1;
   if (report.kind !== "success") return report;
-  const decoded = decodedHydratedReport(report.value, run.key);
+  const { realms } = run.ctx.caches;
+  const decoded = decodedHydratedReport(report.value, run.key, realms);
   // Nothing under the current name may be a night from before a rename:
   // the report's ranking names the character as they were then (#733). A
   // stored kill re-read that decoded to nothing here would otherwise read as
@@ -35,8 +36,12 @@ async function hydrateReport(
     decoded.wipes.length === 0
   ) {
     return (
-      decodedUnderRankedName(report.value, run.key, run.options.characterId) ??
-      decoded
+      decodedUnderRankedName(
+        report.value,
+        run.key,
+        run.options.characterId,
+        realms
+      ) ?? decoded
     );
   }
   return decoded;

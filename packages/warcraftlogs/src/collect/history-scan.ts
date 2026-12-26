@@ -230,7 +230,11 @@ async function scanPages(
     const probe = await readHistoryPage(run, lookup, startPage - 1, false);
     run.historyRequests += 1;
     if (probe.kind !== "success") return probe;
-    const decodedProbe = firstKillReports(probe.value, key);
+    const decodedProbe = firstKillReports(
+      probe.value,
+      key,
+      run.ctx.caches.realms
+    );
     if (decodedProbe.kind === "limitation") return decodedProbe;
     if (decodedProbe.limitation) {
       return decodedProbe;
@@ -276,7 +280,11 @@ async function scanPages(
       break;
     }
 
-    const normalized = firstKillReports(result.value, key);
+    const normalized = firstKillReports(
+      result.value,
+      key,
+      run.ctx.caches.realms
+    );
     if (normalized.kind === "limitation") {
       options.onLimitation?.("history_scan", normalized.code);
       limitation = normalized;

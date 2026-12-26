@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 
+import { createRealmSpellings } from "./realms";
 import { firstKillReports } from "./reports";
 
 it("drops a dungeon boss filed under an outdoor zone and keeps an unknown one (#847)", () => {
@@ -51,7 +52,8 @@ it("drops a dungeon boss filed under an outdoor zone and keeps an unknown one (#
         }
       }
     },
-    { region: "eu", realm: "silvermoon", name: "sentinel" }
+    { region: "eu", realm: "silvermoon", name: "sentinel" },
+    createRealmSpellings()
   );
 
   expect(result).toMatchObject({

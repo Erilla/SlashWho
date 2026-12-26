@@ -8,6 +8,7 @@ import {
   historicReportRefs,
   historicZoneIds
 } from "../decode/ranked-backfill";
+import { learnRankedRealms } from "../decode/realms";
 import {
   characterLookup,
   characterVariables,
@@ -50,6 +51,7 @@ export async function getRankedKillReports(
   options: RankedKillOptions
 ): Promise<WarcraftLogsRankedBackfillResult> {
   const key = validCharacterKey(requestedKey);
+  const { realms } = ctx.caches;
   // Names the read a limitation stopped. A decoder check fails on a request
   // that succeeded, so `onRequest` alone never attributes schema drift.
   const noteLimitation = (
@@ -136,20 +138,25 @@ export async function getRankedKillReports(
   };
   type Scope = Readonly<{ zoneId: number; encounterIds: readonly number[] }>;
   const decode = (value: unknown, ref: RankedRef, scope: Scope) =>
-    decodedRankedKills(value, {
-      code: ref.code,
-      ranked: ref,
-      zoneId: scope.zoneId,
-      encounterIds: scope.encounterIds,
-      characterId: progress.characterId!,
-      journalRaidId: options.journalRaidId,
-      region: key.region,
-      knownNames: knownNames()
-    });
+    decodedRankedKills(
+      value,
+      {
+        code: ref.code,
+        ranked: ref,
+        zoneId: scope.zoneId,
+        encounterIds: scope.encounterIds,
+        characterId: progress.characterId!,
+        journalRaidId: options.journalRaidId,
+        region: key.region,
+        knownNames: knownNames()
+      },
+      realms
+    );
   // Reports that rank nobody and that none of their ranked fights has proved
   // yet, by scope and code, with every ranked fight of theirs seen so far.
   // Each is decoded again, with no read, when a later ranking names it and
-  // whenever the walk proves a new name, so what it credits does not depend
+  // whenever the walk proves a new name or learns a realm's spelling, so what
+  // it credits does not depend
   // on the order it met them in (#742).
   const unproved = new Map<
     string,
@@ -362,6 +369,7 @@ export async function getRankedKillReports(
             }
             return limited("report_hydration", detail);
           }
+          const realmsLearnt = learnRankedRealms(realms, detail.value);
           const decoded = decode(detail.value, ref, scope);
           if (isLimitation(decoded))
             return limited("report_hydration", decoded);
@@ -408,8 +416,9 @@ export async function getRankedKillReports(
             });
           }
           accept(decoded);
-          // A name proved here may prove a report met before it.
-          if (rankedNames.size > namesBefore) {
+          // A name proved here, or a realm spelt, may prove a report met
+          // before it.
+          if (rankedNames.size > namesBefore || realmsLearnt) {
             const limitation = proveAgain();
             if (limitation) return limited("report_hydration", limitation);
           }

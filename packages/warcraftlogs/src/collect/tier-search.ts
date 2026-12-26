@@ -261,7 +261,11 @@ export async function searchTierAttendance(
         let creditedCurrentName = false;
         for (const [index, identity] of [...identities.values()].entries()) {
           if (index > 0 && creditedCurrentName) break;
-          const decoded = decodedHydratedReport(hydrated.value, identity);
+          const decoded = decodedHydratedReport(
+            hydrated.value,
+            identity,
+            ctx.caches.realms
+          );
           if (decoded.kind === "limitation") {
             summary.outcome = "incomplete";
             continue;

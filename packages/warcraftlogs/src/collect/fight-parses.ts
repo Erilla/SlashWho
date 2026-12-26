@@ -143,7 +143,12 @@ async function readGroup(
       stops: !concernsOneReport(rankings)
     };
   }
-  const decoded = decodeRankingRows(rankings.value, group, key);
+  const decoded = decodeRankingRows(
+    rankings.value,
+    group,
+    key,
+    run.ctx.caches.realms
+  );
   if (!isLimitation(decoded)) return { kind: "decoded", decoded };
   // An unmatched identity is an answer: the report ranked others and none of
   // them was this character, so there is nothing here to come back for.
@@ -295,7 +300,8 @@ export async function applyCanonicalIdentities(
   }
   const canonicalIds = decodeCanonicalIdentityIds(
     canonical.value,
-    canonicalIdentities
+    canonicalIdentities,
+    run.ctx.caches.realms
   );
   if (isLimitation(canonicalIds)) {
     ledger.raise(canonicalIds, "ranking_identities");
@@ -307,7 +313,8 @@ export async function applyCanonicalIdentities(
       canonicalIds,
       decoded.identities,
       decoded.actors,
-      key
+      key,
+      run.ctx.caches.realms
     );
     if (isLimitation(requestedIds)) {
       ledger.raise(requestedIds, "ranking_identities");
