@@ -98,6 +98,7 @@ export function createCollectionMonitorService(options: {
         // The run id, queue job and snapshot stay server-side.
         discoveryRuns: discoveryRuns.map((run) => ({
           character: run.rootKey,
+          startedFrom: run.startedFrom ?? null,
           status: run.status,
           attempt: run.attempt,
           requestedAt: run.createdAt.toISOString(),

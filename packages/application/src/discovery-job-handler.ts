@@ -1,6 +1,7 @@
 import { StaleFingerprintDeliveryError } from "@slashwho/database/fingerprint-delivery-error";
 import type {
   DiscoverCharacterJob,
+  DiscoveryStart,
   DiscoveryWorkContext,
   JobTelemetry,
   ObservationWriteInput,
@@ -279,6 +280,8 @@ type DiscoveryRunRecord = {
   region: string;
   realm: string;
   name: string;
+  /** What started the run (#881); null when nothing recorded it. */
+  startedFrom: DiscoveryStart | null;
   attempt: number;
   outcome: string;
   state: string | null;
@@ -741,6 +744,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         region: run.rootKey.region,
         realm: run.rootKey.realm,
         name: run.rootKey.name,
+        startedFrom: run.startedFrom ?? null,
         attempt: context.attempt,
         outcome: "unknown",
         state: null,

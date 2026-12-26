@@ -316,6 +316,7 @@ describe("operator collection monitor", () => {
             discoveryRun({
               id: "newest",
               status: "running",
+              startedFrom: "sweep",
               attempt: 1,
               queueJobId: "job-1",
               createdAt: new Date("2026-09-20T11:58:00Z"),
@@ -359,6 +360,7 @@ describe("operator collection monitor", () => {
     expect(monitor.discoveryRuns).toEqual([
       {
         character: { region: "eu", realm: "silvermoon", name: "newest" },
+        startedFrom: "sweep",
         status: "running",
         attempt: 1,
         requestedAt: "2026-09-20T11:58:00.000Z",
@@ -370,6 +372,7 @@ describe("operator collection monitor", () => {
       },
       {
         character: { region: "eu", realm: "silvermoon", name: "older" },
+        startedFrom: null,
         status: "failed",
         attempt: 3,
         requestedAt: "2026-09-20T11:00:00.000Z",
@@ -381,6 +384,7 @@ describe("operator collection monitor", () => {
       },
       {
         character: { region: "eu", realm: "silvermoon", name: "oldest" },
+        startedFrom: null,
         status: "complete",
         attempt: 1,
         requestedAt: "2026-09-20T10:00:00.000Z",

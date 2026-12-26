@@ -466,6 +466,7 @@ export function CollectionMonitorView({
             <thead>
               <tr>
                 <th scope="col">Character</th>
+                <th scope="col">Started from</th>
                 <th scope="col">Status</th>
                 <th scope="col">Requested</th>
                 <th scope="col">Started</th>
@@ -482,12 +483,17 @@ export function CollectionMonitorView({
             <tbody>
               {monitor.discoveryRuns.length === 0 ? (
                 <tr>
-                  <td colSpan={12}>No discovery runs have been requested.</td>
+                  <td colSpan={13}>No discovery runs have been requested.</td>
                 </tr>
               ) : (
                 monitor.discoveryRuns.map((run) => (
                   <tr key={`${characterKey(run.character)}:${run.requestedAt}`}>
                     <CharacterCell character={run.character} />
+                    <td>
+                      {run.startedFrom === null
+                        ? "Not recorded"
+                        : code(run.startedFrom)}
+                    </td>
                     <td>
                       <span className="state-badge" data-state={run.status}>
                         {run.status}

@@ -812,6 +812,78 @@ describe("consistent group dossier projection", () => {
     expect(root!.groupId).toBe(other!.groupId);
   });
 
+  it("keeps a sweep's run apart from one the page that queued it then joined (#886)", async () => {
+    // Opening a character another dossier already lists: the read queues the
+    // sweep and answers `groupStale`, and only then does the page send its own
+    // request, which finds the sweep's run.
+    await grouped();
+    await pool.query(
+      "UPDATE discovery_runs SET completed_at = now() - interval '2 days' WHERE status = 'complete'"
+    );
+    const unavailable = async (): Promise<never> => {
+      throw new Error("provider_not_expected");
+    };
+    const config = applicationConfigSchema.parse({
+      BOT_API_KEY: "bot-secret-that-is-at-least-32-characters",
+      RATE_LIMIT_HASH_SECRET: "rate-secret-that-is-at-least-32-characters"
+    });
+    const queue = {
+      enqueue: async (job: { runId: string }) => job.runId,
+      enqueueCharacterEvidence: async () => "evidence-job",
+      promoteCharacterEvidence: async () => undefined
+    };
+    const raiderio = {
+      getCharacter: async (key: CharacterKey) => ({
+        key,
+        displayName: "Other",
+        className: "Mage",
+        level: 80,
+        guild: null,
+        ownerId: null,
+        profileGuess: null,
+        declaredMain: null
+      }),
+      getMythicBossRankings: unavailable
+    };
+    const dossiers = createApplicantDossierService({
+      repositories,
+      queue,
+      search: createSearchService({ repositories, queue, raiderio, config }),
+      blizzard: { getCompletedAchievements: unavailable },
+      raiderio,
+      config,
+      evidenceJobCredentialEncryptionKey: Buffer.alloc(32, "a")
+    });
+    const sweeps = async () =>
+      (
+        await pool.query<{ id: string; joined_from: string | null }>(
+          "SELECT id, joined_from FROM discovery_runs WHERE started_from = 'sweep' AND queue_job_id IS NOT NULL"
+        )
+      ).rows;
+
+    expect(await dossiers.read(altKey)).toMatchObject({
+      kind: "ready",
+      dossier: { groupStale: true }
+    });
+    await expect.poll(async () => (await sweeps()).length).toBe(1);
+    const [sweep] = await sweeps();
+    // Nobody is waiting yet.
+    expect(sweep!.joined_from).toBeNull();
+
+    await expect(
+      dossiers.start({
+        characterUrl: "https://raider.io/characters/us/area-52/other",
+        headers: new Headers({ "x-real-ip": "203.0.113.86" }),
+        startedFrom: "page"
+      })
+    ).resolves.toMatchObject({
+      kind: "job",
+      jobId: sweep!.id,
+      joinedExistingRun: true
+    });
+    expect(await sweeps()).toEqual([{ id: sweep!.id, joined_from: "page" }]);
+  });
+
   it("a suppressed opened character cannot bypass the historic-alias membership guard", async () => {
     await grouped();
     await repositories.suppressions.suppress(rootKey, "privacy", null);

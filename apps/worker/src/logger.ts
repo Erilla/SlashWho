@@ -98,6 +98,8 @@ const allowlist = new Set([
   "region",
   "realm",
   "name",
+  // discovery_run: what started the run, a closed class (#881).
+  "startedFrom",
   "characterCount",
   "guildReadsDropped",
   "limitationCode",

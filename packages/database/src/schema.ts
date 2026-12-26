@@ -126,14 +126,23 @@ export const discoveryRuns = pgTable(
     // When a page following the run was first told it had finished (#886). Null
     // means no page was recorded as seeing it, never that nobody did.
     completionSeenAt: timestamp("completion_seen_at", { withTimezone: true }),
-    // What started the run: a `DiscoveryStart`. Null for the bot and the
-    // applicant watcher, which `caller_class` names, and on older rows.
-    startedFrom: text("started_from")
+    // What started the run: a `DiscoveryStart`, never rewritten. Null when it
+    // was not recorded: on older rows, and on the bot's and the applicant
+    // watcher's from before 0092.
+    startedFrom: text("started_from"),
+    // The first visitor's page to follow a run no visitor's page had started
+    // (#881), as `search` or `page`, and when it asked. Null when none did.
+    joinedFrom: text("joined_from"),
+    joinedAt: timestamp("joined_at", { withTimezone: true })
   },
   (table) => [
     check(
       "discovery_runs_started_from_check",
-      sql`${table.startedFrom} IN ('search', 'page', 'connection', 'sweep')`
+      sql`${table.startedFrom} IN ('search', 'page', 'connection', 'sweep', 'applicant_sheet', 'bot')`
+    ),
+    check(
+      "discovery_runs_joined_check",
+      sql`(${table.joinedFrom} IS NULL AND ${table.joinedAt} IS NULL) OR (${table.joinedFrom} IS NOT NULL AND ${table.joinedFrom} IN ('search', 'page') AND ${table.joinedAt} IS NOT NULL)`
     ),
     uniqueIndex("discovery_runs_one_active_root_idx")
       .on(table.rootRegion, table.rootRealmSlug, table.rootNormalizedName)

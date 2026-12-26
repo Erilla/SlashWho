@@ -14,7 +14,7 @@ import {
   seedSnapshot
 } from "./support/seed";
 
-async function seedGroup(prefix: string, stale = false) {
+async function seedGroup(prefix: string, stale = false, sweepDue = false) {
   const root = {
     region: "eu",
     realm: "silvermoon",
@@ -37,6 +37,7 @@ async function seedGroup(prefix: string, stale = false) {
   });
   for (const key of [root, sibling])
     await seedCharacterEvidence(key, { withSampleKills: false });
+  if (sweepDue) return { root, sibling };
   // Isolate the page's discovery start from the independent weekly sweep.
   const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
   try {
@@ -845,6 +846,54 @@ test("a stale sibling page joins a running member after its initial read without
       ).rows
     ).toEqual([]);
   } finally {
+    await pool.end();
+  }
+});
+
+test("a page that joins the sweep its own read queued is recorded on that run (#886)", async ({
+  page
+}) => {
+  const { sibling } = await seedGroup("profilecoldsweepjoin", true, true);
+  const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+  const run = async () =>
+    (
+      await pool.query<{
+        started_from: string | null;
+        joined_from: string | null;
+        seen: boolean;
+      }>(
+        `SELECT started_from, joined_from, completion_seen_at IS NOT NULL AS seen
+           FROM discovery_runs WHERE root_normalized_name = $1`,
+        [sibling.name]
+      )
+    ).rows;
+  const raiderIo = process.env.E2E_RAIDER_IO_BASE_URL!;
+  const reads = async () =>
+    (
+      (await (
+        await fetch(`${raiderIo}/__control/stats`)
+      ).json()) as FixtureStats
+    ).characterRequests[`/api/characters/eu/silvermoon/${sibling.name}`] ?? 0;
+  try {
+    // Hold the run at its first provider read, and the page's request until the
+    // read's background sweep is there, so the page always finds it active.
+    await fetch(`${raiderIo}/__control/hold?profile=${sibling.name}`);
+    await page.route("**/api/dossiers", async (route) => {
+      await expect.poll(run).toHaveLength(1);
+      await route.continue();
+    });
+    await page.goto(`/dossiers/eu/silvermoon/${sibling.name}`);
+
+    // The worker's read and the page's own lookup.
+    await expect.poll(reads, { timeout: 15_000 }).toBe(2);
+    await fetch(`${raiderIo}/__control/release`);
+
+    // Still a sweep, but told apart from one nobody followed.
+    await expect
+      .poll(run, { timeout: 45_000 })
+      .toEqual([{ started_from: "sweep", joined_from: "page", seen: true }]);
+  } finally {
+    await fetch(`${raiderIo}/__control/release`);
     await pool.end();
   }
 });

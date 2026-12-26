@@ -49,6 +49,7 @@ export async function startApplicantCollection(input: {
     key,
     callerClass: "bot",
     callerBucketHash: "applicant-sheet",
+    startedFrom: "applicant_sheet",
     limit: 1_000_000,
     at: new Date(),
     expiresAt: new Date(Date.now() + 60 * 60_000),

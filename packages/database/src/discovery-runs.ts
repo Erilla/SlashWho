@@ -5,7 +5,8 @@ import { type RunRow, mapRun } from "./mappers";
 import type {
   Repositories,
   DiscoveryRun,
-  FingerprintReleaseReason
+  FingerprintReleaseReason,
+  SearchReservationResult
 } from "./repositories";
 import { commitWithoutWaiting, one, withTransaction } from "./sql";
 import {
@@ -28,6 +29,8 @@ async function requireUpdated(
   const result = await client.query(text, values);
   if (result.rowCount !== 1) throw new Error("discovery_run_not_found");
 }
+
+const VISITOR_STARTS: readonly unknown[] = ["search", "page"];
 
 export function createDiscoveryRunRepositories(
   pool: Pool
@@ -85,6 +88,26 @@ export function createDiscoveryRunRepositories(
         }
         return withTransaction(pool, async (client) => {
           await client.query("SET LOCAL lock_timeout = '5s'");
+          // The page that asked will now follow a run something else started.
+          // The start stays as it was, so the first such page is kept beside
+          // it (#881). It need not wait for the disk: a crash that forgets it
+          // leaves one run reading as joined by nobody.
+          const join = async (
+            run: DiscoveryRun
+          ): Promise<SearchReservationResult> => {
+            if (
+              VISITOR_STARTS.includes(input.startedFrom) &&
+              !VISITOR_STARTS.includes(run.startedFrom)
+            )
+              await client.query(
+                `UPDATE discovery_runs
+                 SET joined_from = $2, joined_at = now()
+                 WHERE id = $1 AND joined_from IS NULL
+                 RETURNING ${commitWithoutWaiting}`,
+                [run.id, input.startedFrom]
+              );
+            return { kind: "active", run };
+          };
           await lockRebuildShared(client);
           const rootLock = `root:${input.key.region}:${input.key.realm}:${input.key.name}`;
           await client.query(
@@ -137,7 +160,7 @@ export function createDiscoveryRunRepositories(
                 if (
                   ["queued", "running", "retrying"].includes(lockedRun.status)
                 )
-                  return { kind: "active", run: lockedRun };
+                  return join(lockedRun);
               }
             }
           }
@@ -187,7 +210,7 @@ export function createDiscoveryRunRepositories(
             [input.key.region, input.key.realm, input.key.name]
           );
           if (active.rows[0]) {
-            return { kind: "active", run: mapRun(active.rows[0]) };
+            return join(mapRun(active.rows[0]));
           }
 
           const usage = await client.query<{

@@ -632,6 +632,7 @@ it("defines a strict operator collection monitor without internal run fields", (
     discoveryRuns: [
       {
         character: applicantCharacter,
+        startedFrom: "sweep",
         status: "failed",
         attempt: 3,
         requestedAt: "2026-09-20T09:00:00.000Z",
@@ -693,6 +694,18 @@ it("defines a strict operator collection monitor without internal run fields", (
         {
           ...response.discoveryRuns[0],
           fingerprintReleaseReason: "Fakename#1234"
+        }
+      ]
+    })
+  ).toThrow();
+  // Nor is what started a run (#881).
+  expect(() =>
+    collectionMonitorResponseSchema.parse({
+      ...response,
+      discoveryRuns: [
+        {
+          ...response.discoveryRuns[0],
+          startedFrom: "https://example.com/?ref=visitor"
         }
       ]
     })

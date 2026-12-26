@@ -250,6 +250,30 @@ describe("commits that do not wait for the disk", () => {
     expect(await mark()).toEqual([]);
   });
 
+  it("records that a page joined a sweep's run without waiting, once", async () => {
+    // The reservation itself must wait: the job is queued straight after it.
+    const reserve = (startedFrom: "sweep" | "search") =>
+      commitsOf(() =>
+        repositories.searchReservations.reserve({
+          key: root,
+          callerClass: "anonymous",
+          callerBucketHash: "join",
+          limit: 10,
+          at,
+          expiresAt: new Date(at.getTime() + 60_000),
+          freshnessCutoff: at,
+          startedFrom
+        })
+      );
+    expect(await reserve("sweep")).toEqual([
+      { setting: "on", written: ["discovery_runs", "rate_limit_events"] }
+    ]);
+    expect(await reserve("search")).toEqual([
+      { setting: "off", written: ["discovery_runs"] }
+    ]);
+    expect(await reserve("search")).toEqual([]);
+  });
+
   it("records an evidence run's progress without waiting", async () => {
     const runId = await reserved();
     expect(await commitsOf(() => phaseMove(runId, "active"))).toEqual([
