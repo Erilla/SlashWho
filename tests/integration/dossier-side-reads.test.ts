@@ -163,6 +163,7 @@ describe("a dossier's side reads (#821)", () => {
     for (const [owner, alias] of [
       ["opened", "zebra"],
       ["opened", "aardvark"],
+      ["opened", "snorkwhistle"],
       ["excluded", "formerexcluded"],
       ["manual", "formermanual"],
       ["zorblax", "wyrmfizzle"]
@@ -172,7 +173,8 @@ describe("a dossier's side reads (#821)", () => {
       ).resolves.toBe("added");
     for (const [index, name] of ["opened", "member", "manual"].entries())
       await publishEvidence(key(name), index + 1);
-    await repositories.suppressions.suppress(key("zorblax"), "privacy", null);
+    for (const name of ["zorblax", "snorkwhistle"])
+      await repositories.suppressions.suppress(key(name), "privacy", null);
 
     const result = await dossiers().read(root);
 
@@ -208,11 +210,11 @@ describe("a dossier's side reads (#821)", () => {
         formerly: ["formerexcluded"]
       }
     });
-    // The suppressed character, the one only its snapshot names, and its
+    // The suppressed character, a suppressed former name, the one only its snapshot names, and its
     // former name: words no response holds otherwise, in any case.
     const body = JSON.stringify(result.dossier).toLowerCase();
     expect(body).toContain(root.name);
-    for (const name of ["zorblax", "quibblewort", "wyrmfizzle"])
+    for (const name of ["zorblax", "snorkwhistle", "quibblewort", "wyrmfizzle"])
       expect(body, name).not.toContain(name);
   });
 

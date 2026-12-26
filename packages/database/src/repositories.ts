@@ -1502,8 +1502,13 @@ export interface EvidenceRepository {
     selection: CompletedEvidenceSelection
   ): Promise<readonly EvidenceSettlementKill[]>;
   rosterProfileResolutions?: RosterProfileResolutionRepository;
-  /** Reviewer-declared former identities of this connected character. */
+  /**
+   * Reviewer-declared former identities of this connected character, without
+   * any under an active suppression.
+   */
   historicAliases?(key: CharacterKey): Promise<readonly CharacterKey[]>;
+  /** Whether `historicAliases` leaves one out for an active suppression. */
+  withholdsHistoricAlias?(key: CharacterKey): Promise<boolean>;
   /**
    * The same for several characters, in one query (#821). A key with none is
    * left out.
@@ -1514,6 +1519,7 @@ export interface EvidenceRepository {
       aliases: readonly CharacterKey[];
     }>[]
   >;
+  /** A former name under an active suppression is `missing` to both edits. */
   addHistoricAlias?(
     key: CharacterKey,
     alias: CharacterKey
