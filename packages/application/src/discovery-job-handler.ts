@@ -33,6 +33,7 @@ import { logFailure, type StructuredLogger } from "./log-levels";
 import { notifyGroupMerges, notifyGroupRejoins } from "./group-merge-alert";
 import { excludeBlizzardSlotWait } from "./blizzard-slot-wait";
 import { createBlizzardFingerprintAdapter } from "./blizzard-fingerprint-adapter";
+import { firstCycleRequestCap } from "./first-cycle-cap";
 import { measuredRepositories } from "./measured-repositories";
 import {
   continuationCycleWrite,
@@ -219,6 +220,11 @@ export type DiscoveryJobHandlerOptions = {
   /** Optional only until worker credential composition lands in Task 6. */
   fingerprint?: {
     requestCap: number;
+    /**
+     * The first cycle's cap for a root with no published snapshot (#796).
+     * `requestCap` when absent, and always for refreshes and continuations.
+     */
+    firstCycleRequestCap?: number;
     hourlyBudget: number;
     cadenceMs: number;
     minimumCommon: number;
@@ -923,12 +929,34 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
           const fingerprint = options.fingerprint;
           const blizzardGateway = options.blizzardGateway;
           if (fingerprint && blizzardGateway) {
+            const { characters: discovered } = outcome;
+            const readHistoricalGuilds = async () =>
+              historicalGuildsFromEvidence(
+                await Promise.all(
+                  discovered.map((character) =>
+                    repositories.evidence.getCompleted(character.key)
+                  )
+                )
+              );
+            // Only a root nobody has published yet gets the smaller first cycle
+            // (#796). A refresh's snapshot replaces the one on show, so a small
+            // first cycle would hide members until later cycles found them
+            // again. No other run can publish this root meanwhile: it may have
+            // only one active run, which is this one.
+            const newRootGuilds =
+              fingerprint.firstCycleRequestCap === undefined ||
+              resume ||
+              (await repositories.snapshots.hasPublished(run.rootKey))
+                ? null
+                : await readHistoricalGuilds();
             const admissionTime = now();
             const admission =
               await repositories.fingerprintSweeps.requestAdmission({
                 runId,
                 key: run.rootKey,
-                requestCap: fingerprint.requestCap,
+                requestCap: newRootGuilds
+                  ? firstCycleRequestCap(fingerprint, newRootGuilds.length)
+                  : fingerprint.requestCap,
                 hourlyBudget: fingerprint.hourlyBudget,
                 cadenceCutoff: new Date(
                   admissionTime.getTime() - fingerprint.cadenceMs
@@ -1050,13 +1078,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
                 );
                 const historicalGuilds = resume
                   ? resume.historicalGuilds
-                  : historicalGuildsFromEvidence(
-                      await Promise.all(
-                        outcome.characters.map((character) =>
-                          repositories.evidence.getCompleted(character.key)
-                        )
-                      )
-                    );
+                  : (newRootGuilds ?? (await readHistoricalGuilds()));
                 const setupStartedAt = monotonic();
                 const sweep = await discoverFingerprintMatches(
                   run.rootKey,

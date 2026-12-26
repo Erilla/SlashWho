@@ -10,6 +10,12 @@ import {
 } from "@slashwho/application";
 import type { AccountMailConfig } from "./account-mail";
 
+/**
+ * Enough for a new character's setup reads and about 45 candidates, in under
+ * two seconds rather than the eight or nine a full cycle takes (#796).
+ */
+const DEFAULT_SWEEP_FIRST_CYCLE_CAP = 50;
+
 export type WorkerConfig = {
   applicantWatcher: {
     enabled: boolean;
@@ -62,6 +68,7 @@ export type WorkerConfig = {
   evidenceFailureCooldownMs: number;
   blizzardBaseUrl?: string | undefined;
   blizzardSweepRequestCap: number;
+  blizzardSweepFirstCycleCap: number;
   blizzardHourlyRequestBudget: number;
   fingerprintMinimumCommon: number;
   fingerprintMinimumIdenticalPercent: number;
@@ -271,6 +278,15 @@ export function loadWorkerConfig(
   );
   if (blizzardSweepRequestCap > blizzardHourlyRequestBudget) {
     throw new Error("invalid_blizzard_sweep_request_cap");
+  }
+  // The default follows a sweep cap set below it; a value set by hand does not.
+  const blizzardSweepFirstCycleCap = positiveInteger(
+    environment.BLIZZARD_SWEEP_FIRST_CYCLE_CAP,
+    Math.min(DEFAULT_SWEEP_FIRST_CYCLE_CAP, blizzardSweepRequestCap),
+    "invalid_blizzard_sweep_first_cycle_cap"
+  );
+  if (blizzardSweepFirstCycleCap > blizzardSweepRequestCap) {
+    throw new Error("invalid_blizzard_sweep_first_cycle_cap");
   }
 
   return {
@@ -568,6 +584,7 @@ export function loadWorkerConfig(
       "invalid_blizzard_base_url"
     ),
     blizzardSweepRequestCap,
+    blizzardSweepFirstCycleCap,
     blizzardHourlyRequestBudget,
     fingerprintMinimumCommon: positiveInteger(
       environment.FINGERPRINT_MINIMUM_COMMON,

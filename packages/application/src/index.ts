@@ -40,6 +40,7 @@ export type {
   RecoverAbandonedEvidenceRunsOptions
 } from "./recover-abandoned-evidence-runs";
 export { createBlizzardFingerprintAdapter } from "./blizzard-fingerprint-adapter";
+export { firstCycleRequestCap } from "./first-cycle-cap";
 export { refreshCharacter } from "./refresh-character";
 export type { RefreshCharacterResult } from "./refresh-character";
 export { searchCharacterTier } from "./search-character-tier";

@@ -177,6 +177,10 @@ EVIDENCE_REQUEST_CAP=500
 # Per-cycle cap, not a per-guild limit: a sweep that reaches it resumes from a
 # stored cursor on a follow-up cycle until the roster is exhausted.
 BLIZZARD_SWEEP_REQUEST_CAP=300
+# Optional (default 50): the first cycle's cap for a character nobody has
+# published yet, so its page appears sooner. Refreshes and later cycles use the
+# cap above. Setting it to that cap turns the shorter first cycle off.
+BLIZZARD_SWEEP_FIRST_CYCLE_CAP=50
 BLIZZARD_HOURLY_REQUEST_BUDGET=28800
 FINGERPRINT_MINIMUM_COMMON=200
 FINGERPRINT_MINIMUM_IDENTICAL_PERCENT=20

@@ -131,7 +131,11 @@ describe("fingerprint sweep batching", () => {
     repositories: Repositories,
     blizzardGateway: BlizzardGateway,
     records: Record<string, unknown>[],
-    limits: { requestCap?: number; hourlyBudget?: number } = {}
+    limits: {
+      requestCap?: number;
+      firstCycleRequestCap?: number;
+      hourlyBudget?: number;
+    } = {}
   ) {
     const record = (event: Record<string, unknown>) => {
       if (event.event === "discovery_run") records.push(event);
@@ -142,6 +146,9 @@ describe("fingerprint sweep batching", () => {
       blizzardGateway,
       fingerprint: {
         requestCap: limits.requestCap ?? REQUEST_CAP,
+        ...(limits.firstCycleRequestCap === undefined
+          ? {}
+          : { firstCycleRequestCap: limits.firstCycleRequestCap }),
         readConcurrency: 10,
         hourlyBudget: limits.hourlyBudget ?? 28_800,
         cadenceMs: 7 * 24 * 60 * 60 * 1_000,
@@ -250,6 +257,66 @@ describe("fingerprint sweep batching", () => {
     } finally {
       await pool.end();
     }
+  });
+
+  it("publishes a new root after a short first cycle and queues full ones after it", async () => {
+    const repositories = createPostgresRepositories(postgres.pool);
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const upstream = blizzard(
+      rosterOf(400),
+      new Set([memberName(10), memberName(250)])
+    );
+    const caps = () =>
+      postgres.pool
+        .query<{ status: string; request_cap: number }>(
+          `SELECT status, request_cap FROM fingerprint_sweep_admissions
+           ORDER BY queue_order`
+        )
+        .then((result) =>
+          result.rows.map((row) => [row.status, row.request_cap])
+        );
+    await expect(repositories.snapshots.hasPublished(rootKey)).resolves.toBe(
+      false
+    );
+
+    await handlerFor(repositories, upstream.gateway, [], {
+      firstCycleRequestCap: 50
+    }).execute(run.id, delivery());
+
+    expect(upstream.sent).toHaveLength(50);
+    await expect(storedMembers()).resolves.toEqual([
+      rootKey.name,
+      memberName(10)
+    ]);
+    await expect(
+      repositories.snapshots.getCurrent(rootKey)
+    ).resolves.toMatchObject({
+      state: "partial",
+      limitationCode: "fingerprint_sweep_capped"
+    });
+    await expect(repositories.snapshots.hasPublished(rootKey)).resolves.toBe(
+      true
+    );
+    await expect(caps()).resolves.toEqual([
+      ["finished", 50],
+      ["waiting", REQUEST_CAP]
+    ]);
+
+    // Break caught: a requeued cycle copies the cap of the chain's last
+    // admission, which must not be the first cycle's.
+    await expect(
+      repositories.fingerprintSweeps.admitWaiting(run.id, new Date())
+    ).resolves.toEqual({ kind: "admitted" });
+    const at = new Date();
+    await repositories.fingerprintSweeps.requeueContinuation(run.id, {
+      at,
+      notBefore: at
+    });
+    await expect(caps()).resolves.toEqual([
+      ["finished", 50],
+      ["released", REQUEST_CAP],
+      ["waiting", REQUEST_CAP]
+    ]);
   });
 
   it("lists only the active suppressions among the keys asked for", async () => {

@@ -481,6 +481,11 @@ function createMemoryRepositories(): Repositories {
             .at(-1) ?? null
         );
       },
+      async hasPublished(key) {
+        return [...snapshots.values()].some(
+          (snapshot) => keyId(snapshot.rootKey) === keyId(key)
+        );
+      },
       async listReverseDeclaredCharacters() {
         return [];
       },
@@ -804,6 +809,8 @@ function handlerHarness(
   options: {
     roster?: BlizzardRosterCharacter[];
     sweepRequestCap?: number;
+    /** Configures a first-cycle cap, and admits each cycle at the cap it asks for. */
+    firstCycleRequestCap?: number;
     /** Candidates whose achievements match the root's. */
     matching?: readonly CharacterKey[];
     /** The limitation `discoverCharacter` observes; null for a clean run. */
@@ -865,10 +872,12 @@ function handlerHarness(
   // continuation silently kill the chain.
   let nextAdmission: FingerprintAdmission | null = null;
   const requestedAdmissions: { continuation: boolean }[] = [];
+  const requestedCaps: number[] = [];
   // Every reservation id the default `admitted` answer handed out, in order.
   const admittedReservations: string[] = [];
   repositories.fingerprintSweeps.requestAdmission = async (input) => {
     requestedAdmissions.push({ continuation: input.continuation === true });
+    requestedCaps.push(input.requestCap);
     if (nextAdmission) {
       // Mirrors the repository: a deferred ordinary run is handed back to its
       // unconsumed delivery as `queued`, and anything no longer active is
@@ -889,7 +898,10 @@ function handlerHarness(
     return {
       kind: "admitted" as const,
       reservationId,
-      requestCap: sweepRequestCap
+      requestCap:
+        options.firstCycleRequestCap === undefined
+          ? sweepRequestCap
+          : input.requestCap
     };
   };
 
@@ -958,6 +970,18 @@ function handlerHarness(
       enqueuedFingerprintAdmissions.push(id);
       await enqueueFollowUp?.(id);
     },
+    ...(options.firstCycleRequestCap === undefined
+      ? {}
+      : {
+          fingerprint: {
+            requestCap: 300,
+            firstCycleRequestCap: options.firstCycleRequestCap,
+            hourlyBudget: 28_800,
+            cadenceMs: 7 * 24 * 60 * 60 * 1_000,
+            minimumCommon: 200,
+            minimumIdenticalPercent: 20
+          }
+        }),
     ...(options.maxJobLifetimeMs === undefined
       ? {}
       : { maxJobLifetimeMs: options.maxJobLifetimeMs }),
@@ -982,6 +1006,7 @@ function handlerHarness(
       enqueueFollowUp = value;
     },
     requestedAdmissions,
+    requestedCaps,
     admittedReservations,
     /** The outcome label of the most recent execution. */
     lastOutcome(): unknown {
@@ -2979,6 +3004,170 @@ describe("discovery job handler", () => {
       status: "failed",
       attempt: 5,
       errorCode: "search_failed"
+    });
+  });
+
+  describe("a new root's shorter first cycle (#796)", () => {
+    const roster = rosterOf(700);
+    const matching = [5, 40, 60, 200, 320, 699].map(
+      (index) => roster[index]!.key
+    );
+    const withGuilds = (count: number) =>
+      ({
+        kills: Array.from({ length: count }, (_unused, index) => ({
+          guild: { name: `Guild ${index}`, region: "eu", realm: "draenor" }
+        }))
+      }) as never;
+
+    async function seal(harness: ReturnType<typeof handlerHarness>) {
+      const published: { members: number; limitation: string | null }[] = [];
+      const note = () =>
+        published.push({
+          members: harness.snapshotCharacterKeys().length,
+          limitation: harness.snapshotLimitationCode()
+        });
+      await harness.handler.execute(harness.runId);
+      note();
+      while (
+        await harness.repositories.fingerprintSweeps.getResumeState(rootKey)
+      ) {
+        await harness.handler.execute(
+          harness.runId,
+          undefined,
+          continuation(harness)
+        );
+        note();
+      }
+      return published;
+    }
+
+    it("seals the membership a full first cycle would have", async () => {
+      const short = handlerHarness({
+        roster,
+        matching,
+        firstCycleRequestCap: 50
+      });
+      const full = handlerHarness({
+        roster,
+        matching,
+        firstCycleRequestCap: 300
+      });
+
+      const published = await seal(short);
+      await seal(full);
+
+      expect(short.requestedCaps).toEqual([50, 300, 300, 300]);
+      expect(full.requestedCaps).toEqual([300, 300, 300]);
+      expect(short.snapshotCharacterKeys()).toEqual(
+        full.snapshotCharacterKeys()
+      );
+      expect(short.snapshotLimitationCode()).toBe(
+        full.snapshotLimitationCode()
+      );
+      expect(short.snapshotCharacterKeys()).toEqual(
+        expect.arrayContaining(matching)
+      );
+      // One snapshot, marked unfinished until it seals, that only ever grows.
+      expect(short.snapshots.created).toHaveLength(1);
+      expect(published.map((cycle) => cycle.limitation)).toEqual([
+        "fingerprint_sweep_capped",
+        "fingerprint_sweep_capped",
+        "fingerprint_sweep_capped",
+        null
+      ]);
+      const sizes = published.map((cycle) => cycle.members);
+      expect(sizes).toEqual([...sizes].sort((a, b) => a - b));
+      expect(sizes[0]).toBeLessThan(sizes.at(-1)!);
+    });
+
+    it("asks for the full cap when the root is already published", async () => {
+      // Break caught: a refresh replaces the snapshot on show, so a short first
+      // cycle would drop members the last sweep had found.
+      const harness = handlerHarness({
+        roster,
+        matching,
+        firstCycleRequestCap: 50
+      });
+      await seal(harness);
+      const getCompleted = vi.spyOn(
+        harness.repositories.evidence,
+        "getCompleted"
+      );
+      const refresh = await harness.repositories.runs.createOrReuse(
+        rootKey,
+        "anonymous"
+      );
+      harness.requestedCaps.length = 0;
+      harness.admission = { kind: "not_due" };
+
+      await harness.handler.execute(refresh.id);
+
+      expect(harness.requestedCaps).toEqual([300]);
+      // Nor does a refresh nobody admits load evidence it did not before.
+      expect(getCompleted).not.toHaveBeenCalled();
+    });
+
+    it("does not run a delivery repeated after the first cycle published", async () => {
+      const harness = handlerHarness({ roster, firstCycleRequestCap: 50 });
+      await harness.handler.execute(harness.runId);
+
+      await harness.handler.execute(harness.runId, delivery(2));
+
+      expect(harness.requestedCaps).toEqual([50]);
+      expect(harness.snapshots.created).toHaveLength(1);
+    });
+
+    it("keeps the short cap when a failed first cycle is retried", async () => {
+      const harness = handlerHarness({ roster, firstCycleRequestCap: 50 });
+      const read = vi
+        .spyOn(harness.blizzardGateway, "getGuildRoster")
+        .mockRejectedValue(new Error("controlled_failure"));
+      await expect(
+        harness.handler.execute(harness.runId, delivery())
+      ).rejects.toMatchObject({ retryable: true });
+      read.mockRestore();
+
+      await harness.handler.execute(harness.runId, delivery(2));
+
+      expect(harness.requestedCaps).toEqual([50, 50]);
+      expect(harness.snapshots.created).toHaveLength(1);
+    });
+
+    it.each([
+      [5, 50],
+      [6, 300]
+    ])(
+      "with %i former guilds, asks for a cap of %i",
+      async (guilds, expected) => {
+        const harness = handlerHarness({ roster, firstCycleRequestCap: 50 });
+        harness.repositories.evidence.getCompleted = async (key) =>
+          keyId(key) === keyId(rootKey) ? withGuilds(guilds) : null;
+
+        await harness.handler.execute(harness.runId);
+
+        expect(harness.requestedCaps).toEqual([expected]);
+        // Either way the chain has a cursor, so its tail is not lost.
+        await expect(
+          harness.repositories.fingerprintSweeps.getResumeState(rootKey)
+        ).resolves.not.toBeNull();
+      }
+    );
+
+    it("defers a refused admission as before, publishing nothing", async () => {
+      const harness = handlerHarness({ roster, firstCycleRequestCap: 50 });
+      harness.admission = {
+        kind: "waiting",
+        retryAt: new Date("2026-08-05T09:00:00.000Z")
+      };
+
+      await harness.handler.execute(harness.runId, delivery());
+
+      expect(harness.lastOutcome()).toBe("fingerprint_admission_waiting");
+      expect(harness.enqueuedFingerprintAdmissions).toEqual([harness.runId]);
+      expect(harness.snapshots.created).toHaveLength(0);
+      await expect(
+        harness.repositories.runs.find(harness.runId)
+      ).resolves.toMatchObject({ status: "queued" });
     });
   });
 

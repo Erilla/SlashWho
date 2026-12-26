@@ -14,6 +14,17 @@ import { createPrepaidRequests } from "./prepaid-requests";
 const ROOT_ROSTER_REQUESTS = 3;
 const GUILD_ROSTER_REQUESTS = 2;
 
+/**
+ * The most requests a sweep can make before its first candidate, one retry of
+ * each call included: the root's roster and achievements, and every former
+ * guild's roster.
+ */
+export function setupRequestBound(historicalGuilds: number): number {
+  return (
+    2 * (ROOT_ROSTER_REQUESTS + 1 + historicalGuilds * GUILD_ROSTER_REQUESTS)
+  );
+}
+
 function capReached(): Error {
   return Object.assign(new Error("fingerprint_cap_reached"), {
     kind: "fingerprint_cap_reached"
@@ -140,9 +151,8 @@ export function createBlizzardFingerprintAdapter(
         (observer) => gateway.getAchievementFingerprint(key, signal, observer),
         readsAhead
       ),
-    // Doubled for the one retry each call may have.
     coversSetup: (historicalGuilds) =>
       options.requestCap - requestsReserved >=
-      2 * (ROOT_ROSTER_REQUESTS + 1 + historicalGuilds * GUILD_ROSTER_REQUESTS)
+      setupRequestBound(historicalGuilds)
   };
 }
