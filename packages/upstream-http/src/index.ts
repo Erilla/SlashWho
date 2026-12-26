@@ -16,6 +16,7 @@ export {
 } from "./response";
 export {
   createClientCredentialsTokenSource,
+  REFUSED_TOKEN_INTERVAL_MS,
   type ClientCredentialsTokenSource,
   type ClientCredentialsTokenSourceOptions,
   type TokenUse

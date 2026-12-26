@@ -313,3 +313,39 @@ it("fingerprint_sweep_scheduled carries exactly its closed fields (#862)", async
   });
   expect(mocks.lines[0]).not.toContain("corr-862");
 });
+
+it("connected_character_sweep_queued names its run and character, and nothing else (#881)", async () => {
+  // Break caught: a correlation id would say which request found the sweep due.
+  // No run and no sweep of its own, so its sweep is due.
+  const dueGroup = {
+    graph: { idOf: () => undefined },
+    runs: [],
+    sweepStates: []
+  };
+  const service = searchService({
+    groupReads: { read: called("groupReads.read", dueGroup) },
+    searchReservations: {
+      reserve: called("searchReservations.reserve", {
+        kind: "reserved",
+        run: { id: "run-881", rootKey: key }
+      }),
+      markEnqueued: called("searchReservations.markEnqueued", undefined)
+    }
+  });
+
+  await attributeThrottlesTo({ correlationId: "corr-881" }, () =>
+    service.scheduleConnectedCharacterSweep!(key)
+  );
+
+  const [line] = mocks.lines
+    .map((text) => JSON.parse(text) as Record<string, unknown>)
+    .filter((entry) => entry.event === "connected_character_sweep_queued");
+  expect(line).toEqual({
+    level: 30,
+    time: expect.any(Number),
+    event: "connected_character_sweep_queued",
+    runId: "run-881",
+    ...key,
+    reused: false
+  });
+});

@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -15,6 +21,12 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() })
 }));
 
+import { evidenceBosses, evidencePath, initialDossier } from "./capture";
+import {
+  dynamicParams,
+  generateStaticParams,
+  GET
+} from "./evidence/[capture]/[raidId]/[bossId]/route";
 import DemoPage from "./page";
 import evidence from "./ryii-boss-evidence.json";
 import fixture from "./ryii-dossier.json";
@@ -23,6 +35,53 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
+
+/** The evidence file a path names, or a 404 for one that was not built. */
+async function readEvidenceFile(path: string): Promise<Response> {
+  const built = generateStaticParams().find(
+    ({ capture, raidId, bossId }) =>
+      path === `/demo/evidence/${capture}/${raidId}/${bossId}`
+  );
+  if (!built) return new Response(null, { status: 404 });
+  return GET(new Request(`http://localhost${path}`), {
+    params: Promise.resolve(built)
+  });
+}
+
+/** Opens one boss's evidence panel. */
+async function openPanel(
+  user: ReturnType<typeof userEvent.setup>,
+  bossName: string
+) {
+  const panel = await screen.findByRole(
+    "group",
+    { name: `${bossName} evidence` },
+    { timeout: 15_000 }
+  );
+  await user.click(within(panel).getByText("View kill evidence"));
+  return panel;
+}
+
+/** The boss with the most kills that were not sent with the page. */
+const busiest = applicantDossierSchema
+  .parse(fixture)
+  .raids.flatMap((raid, raidIndex) =>
+    raid.bosses.flatMap((boss, bossIndex) => {
+      const sent = initialDossier.raids[raidIndex]!.bosses[bossIndex]!;
+      return boss.state === "kill" && sent.state === "kill"
+        ? [
+            {
+              boss,
+              every: boss.firstKills.length,
+              sent: sent.firstKills.length
+            }
+          ]
+        : [];
+    })
+  )
+  .reduce((most, next) =>
+    next.every - next.sent > most.every - most.sent ? next : most
+  );
 
 describe("demo page", () => {
   it("keeps the captured dossier valid against the published contract", () => {
@@ -89,7 +148,7 @@ describe("demo page", () => {
 
     render(DemoPage());
 
-    // The captured fixture is a full real dossier (some 1.5 MB of JSON),
+    // The captured fixture is a full real dossier of hundreds of bosses,
     // so mounting it is CPU-bound work that can run well past the default
     // timeouts on a loaded CI runner, even though nothing here is async.
     expect(
@@ -109,15 +168,13 @@ describe("demo page", () => {
     // Break caught: an outdated frozen capture silently drops public uploader
     // names and the rendered report menu falls back to “Unknown uploader”.
     const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation((path) =>
+      readEvidenceFile(String(path))
+    );
 
     render(DemoPage());
 
-    const panel = await screen.findByRole(
-      "group",
-      { name: "The Twin Fangs evidence" },
-      { timeout: 15_000 }
-    );
-    await user.click(within(panel).getByText("View kill evidence"));
+    const panel = await openPanel(user, "The Twin Fangs");
     await user.click(
       await within(panel).findByRole("button", {
         name: "Choose from 3 kill reports"
@@ -141,6 +198,82 @@ describe("demo page", () => {
       })
     ).toBeVisible();
   }, 20_000);
+
+  it("reads one boss's frozen evidence when its panel opens, and nothing live", async () => {
+    // Break caught: the demo asking the live API, or leaving out the kills
+    // that were not sent with the page.
+    const user = userEvent.setup();
+    let answer = () => {};
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      (path) =>
+        new Promise((resolve) => {
+          answer = () => resolve(readEvidenceFile(String(path)));
+        })
+    );
+    expect(busiest.sent).toBeLessThan(busiest.every);
+
+    render(DemoPage());
+
+    const panel = await openPanel(user, busiest.boss.bossName);
+    const kills = () => within(panel).getAllByText(/^(First kill|Kill)$/);
+    expect(kills()).toHaveLength(busiest.sent);
+    expect(within(panel).getByText("Loading other kills…")).toBeVisible();
+    expect(within(panel).queryByText("No public logs found")).toBeNull();
+
+    answer();
+    await waitFor(() => expect(kills()).toHaveLength(busiest.every));
+    expect(within(panel).queryByText("Loading other kills…")).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0]![0])).toMatch(
+      new RegExp(`^${evidencePath}/[^/]+/[^/]+$`)
+    );
+  }, 20_000);
+
+  it("says what is missing when the evidence cannot be read, and reads it again", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockImplementation((path) => readEvidenceFile(String(path)));
+
+    render(DemoPage());
+
+    const panel = await openPanel(user, busiest.boss.bossName);
+    expect(
+      await within(panel).findByText(
+        "Reports, wipes and roster could not be loaded."
+      )
+    ).toBeVisible();
+    expect(within(panel).getByText("There may be other kills.")).toBeVisible();
+    expect(within(panel).queryByText("No public logs found")).toBeNull();
+
+    await user.click(within(panel).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(within(panel).getAllByText(/^(First kill|Kill)$/)).toHaveLength(
+        busiest.every
+      )
+    );
+    expect(within(panel).queryByText("There may be other kills.")).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  }, 20_000);
+
+  it("builds a lasting file for every boss with a panel, and answers for no other", async () => {
+    const files = generateStaticParams();
+    expect(files.map(({ raidId, bossId }) => ({ raidId, bossId }))).toEqual(
+      evidenceBosses
+    );
+    expect(dynamicParams).toBe(false);
+    const file = await readEvidenceFile(
+      `${evidencePath}/${files[0]!.raidId}/${files[0]!.bossId}`
+    );
+    expect(file.headers.get("cache-control")).toBe(
+      "public, max-age=31536000, immutable"
+    );
+    const other = await GET(new Request("http://localhost/"), {
+      params: Promise.resolve({ ...files[0]!, capture: "older" })
+    });
+    expect(other.status).toBe(404);
+  });
 
   it("omits the add character action so the demo cannot mutate real data", () => {
     render(DemoPage());

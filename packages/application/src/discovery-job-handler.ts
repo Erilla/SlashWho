@@ -1,6 +1,7 @@
 import { StaleFingerprintDeliveryError } from "@slashwho/database/fingerprint-delivery-error";
 import type {
   DiscoverCharacterJob,
+  DiscoveryStart,
   DiscoveryWorkContext,
   JobTelemetry,
   DiscoveryCycleOutcome,
@@ -20,6 +21,7 @@ import {
   discoverCharacter,
   discoverFingerprintMatches,
   failureCause,
+  foldRealm,
   type CharacterGuild,
   type CharacterKey,
   type DiscoveryOutcome,
@@ -286,6 +288,8 @@ type DiscoveryRunRecord = {
   region: string;
   realm: string;
   name: string;
+  /** What started the run (#881); null when nothing recorded it. */
+  startedFrom: DiscoveryStart | null;
   attempt: number;
   outcome: DiscoveryCycleOutcome;
   state: string | null;
@@ -471,12 +475,14 @@ function historicalGuildsFromEvidence(
       // Rows stored before WCL supplied a guild region cannot safely address a
       // Blizzard namespace. They remain display evidence, just not sweep input.
       if (!guild?.region) continue;
-      const id = `${guild.region}/${guild.realm}/${guild.name}`;
+      // Kills keep Warcraft Logs' spelling, which Blizzard does not answer to.
+      const realm = foldRealm(guild.realm);
+      const id = `${guild.region}/${realm}/${guild.name}`;
       if (!guilds.has(id)) {
         guilds.set(id, {
           name: guild.name,
           region: guild.region,
-          realm: guild.realm
+          realm
         });
       }
     }
@@ -832,6 +838,7 @@ export function createDiscoveryJobHandler(options: DiscoveryJobHandlerOptions) {
         region: run.rootKey.region,
         realm: run.rootKey.realm,
         name: run.rootKey.name,
+        startedFrom: run.startedFrom ?? null,
         attempt: context.attempt,
         outcome: "unknown",
         state: null,

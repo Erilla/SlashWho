@@ -24,7 +24,7 @@ export type StoredRankKillEvidence = DossierKillEvidence &
 export async function restoreMissingHistoricRanks(options: {
   kills: readonly StoredRankKillEvidence[];
   raiderio: Pick<RaiderIoGateway, "getMythicBossRankings">;
-  recordLookup: Repositories["evidence"]["recordHistoricRankLookup"];
+  recordLookups: Repositories["evidence"]["recordHistoricRankLookups"];
   concurrency: ReturnType<typeof createConcurrencyLimiter>;
   signal: AbortSignal;
 }): Promise<{
@@ -113,30 +113,31 @@ export async function restoreMissingHistoricRanks(options: {
           })
     });
   }
-  const checkedAt = new Date();
-  await Promise.all(
-    options.kills.map(async (kill) => {
-      if (kill.historicWorldRank !== null || kill.rankLookup.checkedAt) return;
-      const request = raiderIoRankingRequest(kill, kill.character.region);
-      const result = request
-        ? rankings.get(rankingRequestKey(request))
-        : undefined;
-      const noMatch =
-        result?.kind === "limitation" &&
-        result.code === "not_found" &&
-        result.guildNotFound === true;
-      if (result?.kind !== "rankings" && !noMatch) return;
-      const rank =
-        result.kind === "rankings"
-          ? historicWorldRankForKill(kill, kill.character.region, result.rows)
-          : null;
-      // The dossier remains readable if a legacy write-through fails. The
-      // fallback will retry on a later read instead of claiming it was stored.
-      await options
-        .recordLookup(kill.rankLookup.killId, rank, checkedAt)
-        .catch(() => undefined);
-    })
-  );
+  // Only answered lookups are written: a rank, or null where Raider.IO has
+  // none. A kill that could not be checked is left out, so it stays unchecked.
+  const answered = options.kills.flatMap((kill) => {
+    if (kill.historicWorldRank !== null || kill.rankLookup.checkedAt) return [];
+    const request = raiderIoRankingRequest(kill, kill.character.region);
+    const result = request
+      ? rankings.get(rankingRequestKey(request))
+      : undefined;
+    const noMatch =
+      result?.kind === "limitation" &&
+      result.code === "not_found" &&
+      result.guildNotFound === true;
+    if (result?.kind !== "rankings" && !noMatch) return [];
+    const rank =
+      result.kind === "rankings"
+        ? historicWorldRankForKill(kill, kill.character.region, result.rows)
+        : null;
+    return [{ killId: kill.rankLookup.killId, rank }];
+  });
+  if (answered.length > 0) {
+    // The dossier remains readable if a legacy write-through fails. The
+    // fallback will retry the whole batch on a later read instead of claiming
+    // it was stored.
+    await options.recordLookups(answered, new Date()).catch(() => undefined);
+  }
   return {
     kills: options.kills.map((kill) => {
       if (kill.historicWorldRank !== null || kill.rankLookup.checkedAt)

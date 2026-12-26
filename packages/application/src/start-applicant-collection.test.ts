@@ -8,6 +8,10 @@ describe("startApplicantCollection", () => {
   it("admits discovery without placing the upstream root in the job", async () => {
     // Break caught: applicant submissions persisted private upstream identity.
     const enqueue = vi.fn().mockResolvedValue("discovery-job");
+    const reserve = vi.fn().mockResolvedValue({
+      kind: "reserved",
+      run: { id: "discovery-run" }
+    });
     const getCharacter = vi.fn().mockResolvedValue({
       key,
       displayName: "Rinn",
@@ -27,10 +31,7 @@ describe("startApplicantCollection", () => {
         repositories: {
           suppressions: { isActive: vi.fn().mockResolvedValue(false) },
           searchReservations: {
-            reserve: vi.fn().mockResolvedValue({
-              kind: "reserved",
-              run: { id: "discovery-run" }
-            }),
+            reserve,
             markEnqueued: vi.fn(),
             cancel: vi.fn()
           },
@@ -44,6 +45,11 @@ describe("startApplicantCollection", () => {
         raiderio: { getCharacter }
       })
     ).resolves.toBe("started");
+    // Told apart from the bot's own searches, which share its caller class.
+    expect(reserve.mock.calls[0]![0]).toMatchObject({
+      callerClass: "bot",
+      startedFrom: "applicant_sheet"
+    });
     expect(getCharacter).toHaveBeenCalledExactlyOnceWith(key);
     expect(enqueue.mock.calls).toEqual([
       [

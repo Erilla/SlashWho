@@ -407,6 +407,9 @@ instead (#862), read with `--filter "@event:fingerprint_sweep_scheduled"`:
 It carries nothing else, on purpose: no character, `correlationId` or `runId`,
 so it cannot be joined to a visitor's request. A check that failed writes it too,
 beside the `fingerprint_sweep_schedule_failed` that names the cause.
+A check that queued a sweep also writes `connected_character_sweep_queued`, which
+names the run and its character, for counting sweeps by run (#881). See
+[What started the runs](../operations/following-a-search.md#what-started-the-runs).
 
 To follow one search from the press to its run and its completion, see
 [Following a search](../operations/following-a-search.md).

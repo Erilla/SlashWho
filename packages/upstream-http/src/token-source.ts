@@ -1,5 +1,9 @@
 import { requestDeadline, type RequestDeadline } from "./deadline";
-import { createUpstreamError, type UpstreamFailure } from "./failure";
+import {
+  createUpstreamError,
+  isUpstreamFailure,
+  type UpstreamFailure
+} from "./failure";
 import {
   bodyFailureCause,
   reportFailure,
@@ -14,6 +18,14 @@ import {
   type TokenCache,
   type TokenLease
 } from "./token-cache";
+
+/**
+ * How often, at most, one source replaces a refused token, or asks again with
+ * a key the token endpoint answered with a 401 (#1023). A key that is always
+ * refused then costs one token request a minute and not one a call, while one
+ * that works again is picked up within the minute.
+ */
+export const REFUSED_TOKEN_INTERVAL_MS = 60_000;
 
 /**
  * How one caller came by its token: `exchange` for the caller whose request
@@ -57,7 +69,8 @@ export type ClientCredentialsTokenSource = Readonly<{
   /**
    * Resolves a bearer token, reusing a cached one until a minute before it
    * expires. Throws an `UpstreamError` when no token could be had, or the
-   * caller's abort reason when the caller gave up waiting.
+   * caller's abort reason when the caller gave up waiting. The endpoint's 401
+   * is thrown again, without asking, for {@link REFUSED_TOKEN_INTERVAL_MS}.
    */
   token(signal?: AbortSignal): Promise<string>;
   /**
@@ -68,11 +81,11 @@ export type ClientCredentialsTokenSource = Readonly<{
    */
   invalidate(token: string): void;
   /**
-   * Replaces `refused`, a token upstream answered with a 401, at most once in
-   * this source's life. Callers refused the same token share the
-   * replacement, and `token` answers with it from then on. Null when there is
-   * no other token to try: a replacement was refused in its turn, or is the
-   * same token again. Throws as `token` does.
+   * Replaces `refused`, a token upstream answered with a 401, at most once
+   * every {@link REFUSED_TOKEN_INTERVAL_MS}. Until then every caller shares
+   * that replacement, from `token` too, and shares its failure if it failed.
+   * Null when there is no other token to try yet: the replacement was refused
+   * in its turn, or is the same token again. Throws as `token` does.
    */
   refresh(refused: string, signal?: AbortSignal): Promise<string | null>;
 }>;
@@ -113,7 +126,16 @@ export function createClientCredentialsTokenSource(
   const deadlineMs = options.deadlineMs ?? 15_000;
   const { tokenCache } = options;
   const store = tokenCache ? tokenCache.storeFor(options) : createTokenStore();
-  let refreshed: Readonly<{ from: string; value: Promise<string> }> | undefined;
+  /** The latest replacement, or exchange the endpoint answered with a 401. */
+  let replacement:
+    | {
+        at: number;
+        value: Promise<string>;
+        failed: boolean;
+        /** The token it resolved to, once it has. */
+        issued?: string;
+      }
+    | undefined;
 
   const fail = (
     failure: UpstreamFailure,
@@ -136,12 +158,64 @@ export function createClientCredentialsTokenSource(
     }
   }
 
+  /** The latest replacement while it is still too soon for another. */
+  function recentReplacement(): TokenLease | undefined {
+    return replacement &&
+      Date.now() - replacement.at < REFUSED_TOKEN_INTERVAL_MS
+      ? { value: replacement.value, exchanged: false }
+      : undefined;
+  }
+
+  function replace(): TokenLease {
+    const leased = lease();
+    const started: NonNullable<typeof replacement> = {
+      at: Date.now(),
+      value: leased.value,
+      failed: false
+    };
+    leased.value.then(
+      (value) => {
+        started.issued = value;
+      },
+      () => {
+        started.failed = true;
+      }
+    );
+    replacement = started;
+    return leased;
+  }
+
+  /** An ordinary lease, held to the same bound if the key is refused. */
+  function leaseUnlessRefused(): TokenLease {
+    const at = Date.now();
+    const leased = lease();
+    if (leased.exchanged) {
+      leased.value.catch((error: unknown) => {
+        if (
+          isUpstreamFailure(error) &&
+          error.kind === "transient" &&
+          error.status === 401
+        ) {
+          replacement = { at, value: leased.value, failed: true };
+        }
+      });
+    }
+    return leased;
+  }
+
+  function invalidate(value: string): void {
+    store.drop(value);
+    if (replacement?.issued === value) replacement = undefined;
+  }
+
   function token(signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    return settle(
-      refreshed ? { value: refreshed.value, exchanged: false } : lease(),
-      signal
-    );
+    // A failed replacement leaves nothing kept, so the next exchange stands in
+    // for it, under the same bound.
+    const leased =
+      recentReplacement() ??
+      (replacement?.failed ? replace() : leaseUnlessRefused());
+    return settle(leased, signal);
   }
 
   async function refresh(
@@ -149,16 +223,11 @@ export function createClientCredentialsTokenSource(
     signal?: AbortSignal
   ): Promise<string | null> {
     signal?.throwIfAborted();
-    let leased: TokenLease;
-    if (!refreshed) {
+    let leased = recentReplacement();
+    if (!leased) {
       // Someone else's request may have replaced it already.
       store.drop(refused);
-      leased = lease();
-      refreshed = { from: refused, value: leased.value };
-    } else if (refreshed.from === refused) {
-      leased = { value: refreshed.value, exchanged: false };
-    } else {
-      return null;
+      leased = replace();
     }
     const value = await settle(leased, signal);
     return value === refused ? null : value;
@@ -267,7 +336,7 @@ export function createClientCredentialsTokenSource(
 
   return {
     token,
-    invalidate: (value) => store.drop(value),
+    invalidate,
     refresh
   };
 }

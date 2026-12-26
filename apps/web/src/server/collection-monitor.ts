@@ -5,6 +5,7 @@ import {
 } from "@slashwho/application";
 import {
   collectionMonitorCompletedPageSize,
+  collectionMonitorFailedPageSize,
   collectionMonitorResponseSchema,
   type CollectionMonitorResponse
 } from "@slashwho/contracts";
@@ -55,9 +56,13 @@ function isMoving(run: RecentDiscoveryRun, at: Date): boolean {
 }
 
 export type CollectionMonitorService = Readonly<{
-  /** `scope` charges both list queries to the request's `db*` totals. */
+  /**
+   * The response is already validated against its contract, which is the only
+   * server-side check: callers send it as it is. `scope` charges both list
+   * queries to the request's `db*` totals.
+   */
   list(
-    options?: { completedLimit?: number },
+    options?: { completedLimit?: number; failedLimit?: number },
     scope?: MeasurementScope
   ): Promise<CollectionMonitorResponse>;
 }>;
@@ -71,17 +76,21 @@ export function createCollectionMonitorService(options: {
   const repositories = { evidence: options.evidence, runs: options.runs };
   return {
     async list(
-      { completedLimit = collectionMonitorCompletedPageSize } = {},
+      {
+        completedLimit = collectionMonitorCompletedPageSize,
+        failedLimit = collectionMonitorFailedPageSize
+      } = {},
       scope
     ) {
       const { evidence, runs } = scope
         ? measuredRepositories(repositories, scope)
         : repositories;
       const generatedAt = clock();
-      // One row past the limit says whether older completed runs remain.
+      // One row past each limit says whether older settled runs remain.
       const [rows, discoveryRuns] = await Promise.all([
         evidence.listForMonitor({
-          completedLimit: completedLimit + 1
+          completedLimit: completedLimit + 1,
+          failedLimit: failedLimit + 1
         }),
         runs.listRecent(monitorDiscoveryRunLimit)
       ]);
@@ -95,9 +104,11 @@ export function createCollectionMonitorService(options: {
         completed: [],
         hasMoreCompleted: false,
         failed: [],
+        hasMoreFailed: false,
         // The run id, queue job and snapshot stay server-side.
         discoveryRuns: discoveryRuns.map((run) => ({
           character: run.rootKey,
+          startedFrom: run.startedFrom ?? null,
           status: run.status,
           attempt: run.attempt,
           requestedAt: run.createdAt.toISOString(),
@@ -163,6 +174,10 @@ export function createCollectionMonitorService(options: {
           continue;
         }
 
+        if (response.failed.length === failedLimit) {
+          response.hasMoreFailed = true;
+          continue;
+        }
         response.failed.push({
           character: row.key,
           origin: row.origin,

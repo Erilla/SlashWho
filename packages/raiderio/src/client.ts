@@ -1,4 +1,5 @@
 import {
+  foldRealm,
   isRosterShown,
   isValidCharacterKey,
   supportedRegions,
@@ -282,15 +283,6 @@ const loggedEncounterResponseSchema = z.object({
 
 const lowerCase = (value: string) => value.toLocaleLowerCase("en-US");
 
-/**
- * A roster member's realm as every character key spells it: lower case with
- * the accents dropped, as `parseCharacterPath` folds a Raider.IO URL
- * ("aggra-português" is "aggra-portugues"). A suppression is keyed the same
- * way, so a removed raider is recognised on another character's roster.
- */
-const memberRealm = (value: string) =>
-  lowerCase(value).normalize("NFD").replace(/\p{M}/gu, "");
-
 function instantOrNull(value: string | null | undefined): string | null {
   if (value == null) return null;
   const at = Date.parse(value);
@@ -335,7 +327,9 @@ function normalizeLoggedEncounter(value: unknown): LoggedEncounter {
           members: roster.map(({ character }) => ({
             raiderIoCharacterId: character.id,
             name: character.name,
-            realm: memberRealm(character.realm.slug),
+            // As every character key spells it. A suppression is keyed the same
+            // way, so a removed raider is recognised on another's roster.
+            realm: foldRealm(character.realm.slug),
             region: lowerCase(character.region.slug),
             className: character.class.name,
             specName: character.spec.name,

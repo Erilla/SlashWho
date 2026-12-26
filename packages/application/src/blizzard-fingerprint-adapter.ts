@@ -18,6 +18,11 @@ const GUILD_ROSTER_REQUESTS = 2;
  * The most requests a sweep can make before its first candidate, one retry of
  * each call included: the root's roster and achievements, and every former
  * guild's roster.
+ *
+ * A read whose token was refused is sent again (#1023), which is charged and
+ * held to the cap like any request but not foreseen here. Setup would need
+ * that and a failure of nearly every call to pass this bound, and then ends at
+ * the cap as any sweep does.
  */
 export function setupRequestBound(historicalGuilds: number): number {
   return (

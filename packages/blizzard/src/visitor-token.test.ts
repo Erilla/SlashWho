@@ -121,21 +121,4 @@ describe("a visitor's cached Blizzard token (#857)", () => {
     }
     expect(counts.exchanges).toBe(2);
   });
-
-  it("leaves a client without the cache exactly as it was", async () => {
-    // The service's own clients: no sharing, no retry, no refresh.
-    const { client, counts } = blizzard(() => false);
-    const { gateway, events } = client();
-    for (const key of keys.slice(0, 2)) {
-      await expect(gateway.getCompletedAchievements(key)).rejects.toMatchObject(
-        { status: 401 }
-      );
-    }
-    expect(counts).toEqual({ exchanges: 1, reads: 2 });
-    expect(events).toEqual([refused, refused]);
-    await client()
-      .gateway.getCompletedAchievements(keys[0]!)
-      .catch(() => undefined);
-    expect(counts.exchanges).toBe(2);
-  });
 });

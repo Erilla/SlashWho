@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createClientCredentialsTokenSource,
   createTokenCache,
+  REFUSED_TOKEN_INTERVAL_MS,
   type ClientCredentialsTokenSourceOptions,
   type TokenCache
 } from "./index";
@@ -274,5 +275,119 @@ describe("createTokenCache", () => {
     expect(shown.join("\n")).not.toMatch(
       /client-a|secret-a|wrong|token-1|[A-Za-z0-9+/]{43}=/
     );
+  });
+});
+
+describe("replacing a refused token in a long-lived source (#1023)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: start });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("replaces a token refused again later, once a minute at most", async () => {
+    // Break caught: one replacement for the source's whole life, which left a
+    // process that lives for days unable to recover a second time.
+    const { fetch } = endpoint();
+    const tokens = source(fetch, undefined);
+    await tokens.token();
+    await expect(tokens.refresh("token-1")).resolves.toBe("token-2");
+    vi.advanceTimersByTime(REFUSED_TOKEN_INTERVAL_MS - 1);
+    await expect(tokens.refresh("token-2")).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1);
+    await expect(
+      Promise.all([tokens.refresh("token-2"), tokens.refresh("token-2")])
+    ).resolves.toEqual(["token-3", "token-3"]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets a replacement expire like any other token", async () => {
+    // Break caught: a replacement kept for good would be handed out long after
+    // it had expired.
+    const { fetch } = endpoint({ expiresIn: 3_600 });
+    const tokens = source(fetch, undefined);
+    await tokens.token();
+    await tokens.refresh("token-1");
+    vi.advanceTimersByTime(hour);
+    await expect(tokens.token()).resolves.toBe("token-3");
+  });
+
+  it("keeps a token that replaced the refused one already", async () => {
+    // A slow call can be refused a token that has since expired and gone.
+    const { fetch } = endpoint({ expiresIn: 3_600 });
+    const tokens = source(fetch, undefined);
+    await tokens.token();
+    vi.advanceTimersByTime(hour);
+    await tokens.token();
+    await expect(tokens.refresh("token-1")).resolves.toBe("token-2");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [401, 1],
+    [403, 5],
+    [503, 5]
+  ])(
+    "after a %i to a first token request, five calls make %i",
+    async (status, requests) => {
+      // Break caught: a key refused from the start, or since its token
+      // expired, costing a token request a call. Any other failure can pass
+      // at any moment, so it is still asked again at once.
+      const fetch = vi.fn(async () => new Response("", { status }));
+      const tokens = source(fetch, undefined);
+      for (let call = 0; call < 5; call += 1) {
+        await expect(tokens.token()).rejects.toMatchObject({ status });
+      }
+      expect(fetch).toHaveBeenCalledTimes(requests);
+      vi.advanceTimersByTime(REFUSED_TOKEN_INTERVAL_MS);
+      await expect(tokens.token()).rejects.toMatchObject({ status });
+      expect(fetch).toHaveBeenCalledTimes(requests + 1);
+    }
+  );
+
+  it("never hands back a token its caller has invalidated", async () => {
+    // Break caught: Warcraft Logs drops a refused token and asks again. After
+    // a refused exchange, it was given the token it had just dropped.
+    let status = 401;
+    let issued = 0;
+    const fetch = vi.fn(async () =>
+      status === 200 ? issue(`token-${++issued}`) : new Response("", { status })
+    );
+    const tokens = source(fetch, undefined);
+    await expect(tokens.token()).rejects.toMatchObject({ status: 401 });
+    vi.advanceTimersByTime(REFUSED_TOKEN_INTERVAL_MS);
+    status = 200;
+    await expect(tokens.token()).resolves.toBe("token-1");
+    tokens.invalidate("token-1");
+    await expect(tokens.token()).resolves.toBe("token-2");
+  });
+
+  it("asks once a minute while the endpoint refuses, then recovers", async () => {
+    // Break caught: a failed replacement leaves nothing cached, so every
+    // later call would ask the token endpoint for itself.
+    let status = 200;
+    let issued = 0;
+    const fetch = vi.fn(async () =>
+      status === 200 ? issue(`token-${++issued}`) : new Response("", { status })
+    );
+    const tokens = source(fetch, undefined);
+    await tokens.token();
+    status = 401;
+    const refused = { kind: "transient", status: 401 };
+    await expect(tokens.refresh("token-1")).rejects.toMatchObject(refused);
+    for (let minute = 1; minute <= 3; minute += 1) {
+      for (let call = 0; call < 5; call += 1) {
+        await expect(tokens.token()).rejects.toMatchObject(refused);
+        await expect(tokens.refresh("token-1")).rejects.toMatchObject(refused);
+      }
+      expect(fetch).toHaveBeenCalledTimes(1 + minute);
+      vi.advanceTimersByTime(REFUSED_TOKEN_INTERVAL_MS);
+    }
+    status = 200;
+    await expect(tokens.token()).resolves.toBe("token-2");
+    await expect(tokens.token()).resolves.toBe("token-2");
+    expect(fetch).toHaveBeenCalledTimes(5);
   });
 });

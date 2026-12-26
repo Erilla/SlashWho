@@ -548,6 +548,7 @@ describe("worker logger", () => {
         region: "eu",
         realm: "silvermoon",
         name: "ryii",
+        startedFrom: "sweep",
         attempt: 1,
         outcome: "complete",
         state: "complete",

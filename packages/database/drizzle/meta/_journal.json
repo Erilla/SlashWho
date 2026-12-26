@@ -642,7 +642,14 @@
     {
       "idx": 91,
       "version": "7",
-      "when": 1793696400000,
+      "when": 1793739600000,
+      "tag": "0092_discovery_run_joined",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1793782800000,
       "tag": "0093_discovery_cycle_costs",
       "breakpoints": true
     }

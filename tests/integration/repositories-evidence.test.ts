@@ -318,9 +318,8 @@ describe("PostgreSQL repositories: character evidence", () => {
       ?.kills[0];
     expect(legacy?.historicRankCheckedAt).toBeNull();
     const checkedAt = new Date("2026-08-04T12:10:00.000Z");
-    await repositories.evidence.recordHistoricRankLookup(
-      legacy!.id,
-      null,
+    await repositories.evidence.recordHistoricRankLookups(
+      [{ killId: legacy!.id, rank: null }],
       checkedAt
     );
     expect(
@@ -351,6 +350,180 @@ describe("PostgreSQL repositories: character evidence", () => {
     ).toMatchObject({
       historicWorldRank: null,
       historicRankCheckedAt: checkedAt.toISOString()
+    });
+  });
+
+  describe("a batch of historic rank lookups", () => {
+    const checkedAt = new Date("2026-08-04T12:10:00.000Z");
+
+    /** Publishes one unchecked kill per fight and returns their ids by fight. */
+    async function publishKills(
+      kills: readonly Partial<CharacterMythicKillInput>[],
+      state: "complete" | "partial" = "complete"
+    ) {
+      const reservation = await repositories.evidence.reserve({
+        origin: "dossier_read",
+        key: rootKey,
+        freshnessCutoff: new Date("2026-08-04T11:00:00.000Z"),
+        at: new Date("2026-08-04T12:00:00.000Z")
+      });
+      if (reservation.kind !== "reserved")
+        throw new Error("evidence_not_reserved");
+      await repositories.evidence.publish(reservation.run.id, {
+        state,
+        limitationCode: state === "partial" ? "unavailable" : null,
+        parseLimitationCode: null,
+        kills: kills.map((kill, index) =>
+          mythicKill({
+            fightUrl: `https://www.warcraftlogs.com/reports/example#fight=${index + 1}`,
+            ...kill
+          })
+        ),
+        wipes: [],
+        tierBests: [],
+        completedAt: new Date("2026-08-04T12:05:00.000Z")
+      });
+      const rows = await pool.query<{ id: string }>(
+        `SELECT id FROM character_mythic_kills
+          WHERE evidence_run_id = $1 ORDER BY fight_url`,
+        [reservation.run.id]
+      );
+      return { runId: reservation.run.id, ids: rows.rows.map(({ id }) => id) };
+    }
+
+    async function storedRanks(ids: readonly string[]) {
+      const rows = await pool.query<{
+        id: string;
+        rank: number | null;
+        checked_at: Date | null;
+      }>(
+        `SELECT id, historic_world_rank AS rank,
+                historic_rank_checked_at AS checked_at
+           FROM character_mythic_kills WHERE id = ANY($1::uuid[])`,
+        [ids]
+      );
+      const byId = new Map(
+        rows.rows.map((row) => [row.id, [row.rank, row.checked_at]])
+      );
+      return ids.map((id) => byId.get(id));
+    }
+
+    it.each(["complete", "partial"] as const)(
+      "writes every kill of a %s run in one statement, keeping a missing rank null",
+      async (state) => {
+        const { ids } = await publishKills([{}, {}, {}], state);
+        const query = vi.spyOn(pool, "query");
+        try {
+          await repositories.evidence.recordHistoricRankLookups(
+            [
+              { killId: ids[0]!, rank: 12 },
+              { killId: ids[1]!, rank: null },
+              { killId: ids[2]!, rank: 345 }
+            ],
+            checkedAt
+          );
+          expect(query).toHaveBeenCalledTimes(1);
+        } finally {
+          query.mockRestore();
+        }
+        expect(await storedRanks(ids)).toEqual([
+          [12, checkedAt],
+          [null, checkedAt],
+          [345, checkedAt]
+        ]);
+      }
+    );
+
+    it("leaves a checked kill and an existing rank alone", async () => {
+      const earlier = new Date("2026-08-04T12:01:00.000Z");
+      const { ids } = await publishKills([
+        { historicRankCheckedAt: earlier.toISOString() },
+        { historicWorldRank: 7 },
+        {}
+      ]);
+      // Publication may stamp a ranked kill itself; a legacy one has no stamp.
+      await pool.query(
+        `UPDATE character_mythic_kills SET historic_rank_checked_at = NULL
+          WHERE id = $1`,
+        [ids[1]]
+      );
+      await repositories.evidence.recordHistoricRankLookups(
+        ids.map((killId) => ({ killId, rank: 99 })),
+        checkedAt
+      );
+      expect(await storedRanks(ids)).toEqual([
+        [null, earlier],
+        [7, checkedAt],
+        [99, checkedAt]
+      ]);
+    });
+
+    it.each(["queued", "running", "failed"])(
+      "leaves the kills of a %s run alone",
+      async (status) => {
+        const { runId, ids } = await publishKills([{}]);
+        await pool.query(
+          `UPDATE character_evidence_runs
+              SET status = $2, completed_at = NULL WHERE id = $1`,
+          [runId, status]
+        );
+        await repositories.evidence.recordHistoricRankLookups(
+          [{ killId: ids[0]!, rank: 99 }],
+          checkedAt
+        );
+        expect(await storedRanks(ids)).toEqual([[null, null]]);
+      }
+    );
+
+    it("keeps the known rank when one kill appears twice", async () => {
+      const { ids } = await publishKills([{}, {}]);
+      await repositories.evidence.recordHistoricRankLookups(
+        [
+          { killId: ids[0]!, rank: null },
+          { killId: ids[0]!, rank: 12 },
+          { killId: ids[1]!, rank: 34 },
+          { killId: ids[1]!, rank: null }
+        ],
+        checkedAt
+      );
+      expect(await storedRanks(ids)).toEqual([
+        [12, checkedAt],
+        [34, checkedAt]
+      ]);
+    });
+
+    it("passes over a kill another transaction holds rather than waiting", async () => {
+      // Break caught: two reads writing the same kills in opposite orders
+      // would each wait for the other, and one whole batch would be lost.
+      const { ids } = await publishKills([{}, {}]);
+      const holder = await pool.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query(
+          "SELECT 1 FROM character_mythic_kills WHERE id = $1 FOR UPDATE",
+          [ids[0]]
+        );
+        await repositories.evidence.recordHistoricRankLookups(
+          ids.map((killId) => ({ killId, rank: 5 })),
+          checkedAt
+        );
+        expect(await storedRanks(ids)).toEqual([
+          [null, null],
+          [5, checkedAt]
+        ]);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+      }
+      // Still unchecked, so a later read writes it.
+      await repositories.evidence.recordHistoricRankLookups(
+        [{ killId: ids[0]!, rank: 5 }],
+        checkedAt
+      );
+      expect(await storedRanks(ids)).toEqual([
+        [5, checkedAt],
+        [5, checkedAt]
+      ]);
     });
   });
 
@@ -2384,7 +2557,8 @@ describe("PostgreSQL repositories: character evidence", () => {
     );
 
     const rows = await repositories.evidence.listForMonitor({
-      completedLimit: 10
+      completedLimit: 10,
+      failedLimit: 10
     });
 
     expect(rows.find((row) => row.status === "running")?.phases).toEqual([
@@ -2428,9 +2602,9 @@ describe("PostgreSQL repositories: character evidence", () => {
     );
   });
 
-  it("limits only completed runs in the monitor projection, newest first", async () => {
+  it("limits completed runs in the monitor projection, newest first", async () => {
     // Break caught: completed runs accumulate forever, so the monitor must page
-    // them; limiting the whole read instead would hide in-flight or failed runs.
+    // them; one limit over the whole read would hide in-flight or failed runs.
     await pool.query(
       `INSERT INTO character_evidence_runs
          (region, realm_slug, normalized_name, status, evidence_version,
@@ -2453,7 +2627,8 @@ describe("PostgreSQL repositories: character evidence", () => {
     );
 
     const rows = await repositories.evidence.listForMonitor({
-      completedLimit: 2
+      completedLimit: 2,
+      failedLimit: 10
     });
 
     expect(rows.map((row) => row.key.name)).toEqual([
@@ -2461,6 +2636,64 @@ describe("PostgreSQL repositories: character evidence", () => {
       "newest",
       "middle",
       "failed"
+    ]);
+  });
+
+  it("limits failed runs in the monitor projection, newest first, and never active ones", async () => {
+    // Break caught: failed runs are never pruned, so an unlimited read sends
+    // every failure ever recorded on every poll. Active runs outnumber the
+    // limit here: they must still all be returned.
+    await pool.query(
+      `INSERT INTO character_evidence_runs
+         (region, realm_slug, normalized_name, status, evidence_version,
+          attempt, created_at, started_at, completed_at, error_code)
+       VALUES
+         ('eu', 'silvermoon', 'queued', 'queued', 13, 0,
+          '2026-09-20T09:00:00Z', NULL, NULL, NULL),
+         ('eu', 'silvermoon', 'running', 'running', 13, 1,
+          '2026-09-20T09:00:00Z', '2026-09-20T09:05:00Z', NULL, NULL),
+         ('eu', 'silvermoon', 'retrying', 'retrying', 13, 2,
+          '2026-09-20T09:00:00Z', '2026-09-20T09:10:00Z', NULL, NULL),
+         ('eu', 'silvermoon', 'complete', 'complete', 13, 1,
+          '2026-09-20T04:00:00Z', '2026-09-20T04:05:00Z',
+          '2026-09-20T04:30:00Z', NULL),
+         ('eu', 'silvermoon', 'undated', 'failed', 13, 1,
+          '2026-09-20T08:30:00Z', NULL, NULL, 'abandoned'),
+         ('eu', 'silvermoon', 'oldest', 'failed', 13, 3,
+          '2026-09-20T06:00:00Z', '2026-09-20T06:05:00Z',
+          '2026-09-20T07:00:00Z', 'warcraft_logs_unavailable'),
+         ('eu', 'silvermoon', 'newest', 'failed', 13, 3,
+          '2026-09-20T05:00:00Z', '2026-09-20T05:05:00Z',
+          '2026-09-20T09:00:00Z', 'warcraft_logs_unavailable'),
+         ('eu', 'silvermoon', 'middle', 'failed', 13, 3,
+          '2026-09-20T07:00:00Z', '2026-09-20T07:05:00Z',
+          '2026-09-20T08:00:00Z', 'operator_cancelled')`
+    );
+
+    const names = async (failedLimit: number) =>
+      (
+        await repositories.evidence.listForMonitor({
+          completedLimit: 1,
+          failedLimit
+        })
+      ).map((row) => row.key.name);
+
+    const active = ["queued", "running", "retrying"];
+    await expect(names(1)).resolves.toEqual([...active, "complete", "newest"]);
+    await expect(names(2)).resolves.toEqual([
+      ...active,
+      "complete",
+      "newest",
+      "middle"
+    ]);
+    // A failure with no recorded time sorts last rather than first.
+    await expect(names(10)).resolves.toEqual([
+      ...active,
+      "complete",
+      "newest",
+      "middle",
+      "oldest",
+      "undated"
     ]);
   });
 
