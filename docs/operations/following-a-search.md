@@ -93,7 +93,7 @@ deployment id, and at most 5,000 lines. Records from before #885 deployed have
 none of these fields.
 
 The worker's `discovery_run` names the character it researched, as it always
-has. The web records do not.
+has. The web service's `http_request` records do not.
 
 ## Did the visitor see it finish
 
@@ -103,22 +103,46 @@ has. The web records do not.
   finished, complete or failed. Later polls never move it. **Null means no page
   was recorded as seeing it, never that nobody did.** It is null on every run
   from before #886.
-- `started_from` is what started the run. It is null on runs from before #886,
-  and on runs the bot or the applicant watcher started, which `caller_class`
-  reads as `bot`.
+- `started_from` is what started the run, and is never rewritten. Null means it
+  was not recorded: every run from before #886, and the bot's and the applicant
+  watcher's from before #881. Those are never filled in.
+- `joined_from` is the first visitor's page to follow a run that no visitor's
+  page had started (#881), as `search` or `page`, and `joined_at` is when it
+  asked. Both are null when no page was recorded as joining, and on every run
+  from before #881.
 
-| `started_from` | What started the run                                                                             |
-| -------------- | ------------------------------------------------------------------------------------------------ |
-| `search`       | A visitor's search: the search form, or opening a dossier that still needed its research         |
-| `page`         | A page quietly refreshing the stale group it opened. The visitor already had a dossier on screen |
-| `connection`   | A character added to a dossier. That page never polls the run, so it is never seen               |
-| `sweep`        | A dossier visit that found a connected-character sweep due. Nobody is waiting for it             |
+| `started_from`    | What started the run                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------ |
+| `search`          | A visitor's search: the search form, or opening a dossier that still needed its research         |
+| `page`            | A page quietly refreshing the stale group it opened. The visitor already had a dossier on screen |
+| `connection`      | A character added to a dossier. That page never polls the run                                    |
+| `sweep`           | A dossier read that found a connected-character sweep due                                        |
+| `applicant_sheet` | The applicant watcher                                                                            |
+| `bot`             | A search made with the bot's API key                                                             |
+
+Nobody is waiting for a run of the last four kinds when it starts, but a
+visitor's page can join it. For a `sweep` that is common. Opening a character
+whose group has gone stale, such as one listed on another dossier but never
+researched itself, reads the stored dossier first. That read queues the sweep.
+Only then does the page send its own `page` request, which joins the run. So a
+`sweep` with a null `joined_from` is one nobody was recorded as waiting for, and
+a `sweep` with either value there had a visitor's page following it.
 
 This gives the time from press to seen, and the share never seen, for the
-searches of the last 28 days:
+visitors of the last 28 days, whether their page started the run or joined it:
 
 ```sql
-SELECT started_from,
+WITH pressed AS (
+  SELECT started_from, status, queue_job_id, created_at, completed_at,
+         completion_seen_at,
+         CASE WHEN started_from IN ('search', 'page')
+              THEN started_from ELSE joined_from END AS visitor,
+         CASE WHEN started_from IN ('search', 'page')
+              THEN created_at ELSE joined_at END AS pressed_at
+  FROM discovery_runs
+)
+SELECT visitor,
+       coalesce(started_from, 'not recorded') AS started_from,
        status::text AS status,
        count(*) AS finished,
        count(completion_seen_at) AS seen,
@@ -133,28 +157,31 @@ SELECT started_from,
        ) AS run_p50_s,
        round(
          percentile_cont(0.5) WITHIN GROUP (
-           ORDER BY extract(epoch FROM completion_seen_at - created_at)
+           ORDER BY extract(epoch FROM completion_seen_at - pressed_at)
          )::numeric, 1
        ) AS seen_p50_s,
        round(
          percentile_cont(0.95) WITHIN GROUP (
-           ORDER BY extract(epoch FROM completion_seen_at - created_at)
+           ORDER BY extract(epoch FROM completion_seen_at - pressed_at)
          )::numeric, 1
        ) AS seen_p95_s
-FROM discovery_runs
-WHERE started_from IN ('search', 'page')
+FROM pressed
+WHERE visitor IS NOT NULL
   AND status IN ('complete', 'failed')
   AND queue_job_id IS NOT NULL
-  AND created_at >= now() - interval '28 days'
+  AND pressed_at >= now() - interval '28 days'
   AND completed_at < now() - interval '1 hour'
-GROUP BY started_from, status
-ORDER BY started_from, status;
+GROUP BY visitor, pressed.started_from, status
+ORDER BY visitor, started_from, status;
 ```
 
-`search` is the row for abandonment; `page` had something to read all along.
-The `seen` times cover seen runs only. A run without a `queue_job_id` failed
-before its page was given anything to follow, and one that ended in the last
-hour may yet be seen from a tab in the background, so both are left out.
+The `search` rows are the ones for abandonment; `page` had something to read all
+along. For one figure, add up the `search` rows' `finished` and `never_seen`.
+Where `started_from` differs from `visitor`, the page joined the run, and its
+`seen` times start at `joined_at`. The `seen` times cover seen runs only. A run
+without a `queue_job_id` failed before its page was given anything to follow, and
+one that ended in the last hour may yet be seen from a tab in the background, so
+both are left out.
 
 What the figures do not say:
 
@@ -169,11 +196,68 @@ What the figures do not say:
   so a long time can be a tab left in the background.
 - **A page that did not press can be the first.** Anyone polling the run
   counts, such as a second visitor who joined it or someone sent its `?job=`
-  address. A visitor who joins a run the bot or a sweep started marks it seen,
-  but the query leaves it out, since `created_at` is not their press.
+  address.
+- **Only the first page to join is kept.** If a quiet `page` refresh joins a
+  sweep and a visitor's search joins it later, the run counts as `page`. A page
+  joining a run that a visitor's page started is not recorded at all.
+- **Before #881, joins were not kept.** A `sweep` from then with a
+  `completion_seen_at` had a visitor following it, but not when they joined, so
+  the query leaves it out.
 - **Only a browser on this site counts.** The poll must carry the browser's own
   `Sec-Fetch-Site: same-origin` and no API key. Browsers too old to send it
   (Safari before 16.4) are never recorded.
 - **The write is best effort.** It is made after the poll is answered, and one
   that fails logs `search_completion_seen_failed` and is tried again only if
   that run is polled again.
+
+## What started the runs
+
+The last week's runs by what started them (#881), with how many a visitor's page
+joined and how long they took from being created to their first result:
+
+```sql
+SELECT coalesce(run.started_from, 'not recorded') AS started_from,
+       count(*) AS runs,
+       count(DISTINCT (run.root_region, run.root_realm_slug,
+                       run.root_normalized_name)) AS characters,
+       count(*) FILTER (WHERE run.joined_from = 'search') AS joined_by_search,
+       count(*) FILTER (WHERE run.joined_from = 'page') AS joined_by_page,
+       count(*) FILTER (WHERE run.status = 'failed') AS failed,
+       round(
+         percentile_cont(0.5) WITHIN GROUP (
+           ORDER BY extract(epoch FROM run.completed_at - run.created_at)
+         )::numeric, 1
+       ) AS run_p50_s,
+       round(
+         percentile_cont(0.95) WITHIN GROUP (
+           ORDER BY extract(epoch FROM run.completed_at - run.created_at)
+         )::numeric, 1
+       ) AS run_p95_s,
+       count(*) FILTER (WHERE state.region IS NULL) AS no_sweep_state
+FROM discovery_runs run
+LEFT JOIN fingerprint_sweep_states state
+  ON state.region = run.root_region
+ AND state.realm_slug = run.root_realm_slug
+ AND state.normalized_name = run.root_normalized_name
+WHERE run.created_at >= now() - interval '7 days'
+GROUP BY run.started_from
+ORDER BY runs DESC, started_from;
+```
+
+`no_sweep_state` counts runs whose character has no sweep state row **now**, not
+when the run was queued. Many more `sweep` runs than `characters`, with that
+count high, would mean dossier reads are queuing the same sweeps again and again.
+
+The worker's `discovery_run` carries the same `startedFrom`, and the collection
+monitor shows it for the latest 50 runs. When a dossier read queues a sweep, the
+web service also logs one `connected_character_sweep_queued`:
+
+| Field                     | Meaning                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------- |
+| `runId`                   | The run, as on its `discovery_run`                                                    |
+| `region`, `realm`, `name` | The character that run researches, as on its `discovery_run`                          |
+| `reused`                  | `false`: it queued a new run. `true`: it found one already active, and queued nothing |
+
+`reused: true` is rare: a read that can see an active run does not find a sweep
+due at all. The record carries no `correlationId`, so it does not say which
+request found the sweep due.

@@ -140,9 +140,33 @@ export const discoverySweepStateSchema = z.enum([
 
 export type DiscoverySweepState = z.infer<typeof discoverySweepStateSchema>;
 
+/**
+ * What started a discovery run (#886, #881). A class, never an identity.
+ *
+ * - `search`: a visitor's search, or a page opened on a character that still
+ *   needed one.
+ * - `page`: a page refreshing the stale group it opened.
+ * - `connection`: a character added to a dossier.
+ * - `sweep`: a dossier read that found a connected-character sweep due.
+ * - `applicant_sheet`: the applicant watcher.
+ * - `bot`: a search made with the bot's API key.
+ */
+export const discoveryStartSchema = z.enum([
+  "search",
+  "page",
+  "connection",
+  "sweep",
+  "applicant_sheet",
+  "bot"
+]);
+
+export type DiscoveryStart = z.infer<typeof discoveryStartSchema>;
+
 export const collectionMonitorDiscoveryRunSchema = z
   .object({
     character: characterKeySchema,
+    /** Null when nothing recorded it, which is never a guess at what it was. */
+    startedFrom: discoveryStartSchema.nullable(),
     status: z.enum(["queued", "running", "retrying", "complete", "failed"]),
     attempt: z.number().int().nonnegative(),
     requestedAt: timestampSchema,

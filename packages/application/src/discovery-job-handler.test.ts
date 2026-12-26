@@ -1959,6 +1959,25 @@ describe("discovery job handler", () => {
     expect(sweptKeys).toEqual([]);
   });
 
+  it("says what started the run, on its record (#881)", async () => {
+    const repositories = createMemoryRepositories();
+    const run = await repositories.runs.createOrReuse(rootKey, "anonymous");
+    const claim = repositories.runs.claim.bind(repositories.runs);
+    repositories.runs.claim = async (id, attempt) => {
+      const claimed = await claim(id, attempt);
+      return claimed && { ...claimed, startedFrom: "sweep" };
+    };
+    const events: Record<string, unknown>[] = [];
+
+    await handlerFor(repositories, new MutableGateway(), {
+      logger: recordingLogger((event) => events.push(event))
+    }).execute(run.id, delivery());
+
+    expect(events).toEqual([
+      expect.objectContaining({ event: "discovery_run", startedFrom: "sweep" })
+    ]);
+  });
+
   it("emits one allowlisted operational record per completed discovery", async () => {
     // Break caught: a production discovery could succeed or fail with nothing
     // operable in the logs, or could log private lookup values while becoming visible.
@@ -1978,6 +1997,7 @@ describe("discovery job handler", () => {
         region: "eu",
         realm: "silvermoon",
         name: "root",
+        startedFrom: null,
         attempt: 2,
         outcome: "snapshot",
         state: "complete",
@@ -2323,6 +2343,7 @@ describe("discovery job handler", () => {
         region: "eu",
         realm: "silvermoon",
         name: "root",
+        startedFrom: null,
         attempt: 1,
         outcome: "character_not_found",
         state: null,

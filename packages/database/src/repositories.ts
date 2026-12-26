@@ -2,6 +2,7 @@ import type {
   DiscoveryRunStatus,
   EvidenceRunOrigin,
   EvidenceRunRequestOrigin,
+  DiscoveryStart,
   FingerprintReleaseReason,
   PublicErrorCode,
   SnapshotState
@@ -18,12 +19,7 @@ import type { GroupReadRepository } from "./group-reads";
 import type { SweepProgress } from "./sweep-progress";
 
 export type CallerClass = "anonymous" | "bot";
-/**
- * What started a discovery run nobody's API key did (#886): a visitor's
- * search, a page refreshing the stale group it opened, a character added to a
- * dossier, or a dossier visit that found a sweep due. A closed set.
- */
-export type DiscoveryStart = "search" | "page" | "connection" | "sweep";
+export type { DiscoveryStart };
 export type EvidenceRunStatus =
   "queued" | "running" | "retrying" | "complete" | "partial" | "failed";
 export type DiscoverySource =
@@ -43,6 +39,8 @@ export interface DiscoveryRun {
   startedAt: Date | null;
   completedAt: Date | null;
   snapshotId: string | null;
+  /** What started the run; null when nothing recorded it. */
+  startedFrom?: DiscoveryStart | null;
   /** When a page was first told the run had finished (#886); null if none was. */
   completionSeenAt?: Date | null;
 }
@@ -2147,7 +2145,11 @@ export interface SearchReservationRepository {
      * this call creates. A value that is not a uuid is written as null.
      */
     correlationId?: string | null | undefined;
-    /** What asked for this run (#886), written only on a run this creates. */
+    /**
+     * What asked for this run (#886). A run this creates keeps it as its start,
+     * which nothing rewrites. When a `search` or `page` joins an active run no
+     * visitor's page started, the first of them is kept beside it (#881).
+     */
     startedFrom?: DiscoveryStart | undefined;
   }): Promise<SearchReservationResult>;
   checkAllowance?(input: {

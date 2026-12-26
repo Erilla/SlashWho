@@ -103,6 +103,7 @@ export type {
   EvidenceSchedulingReads,
   CreateSnapshotInput,
   DiscoveryRun,
+  DiscoveryStart,
   DiscoverySource,
   EvidenceCollectionDomain,
   EvidenceRepository,

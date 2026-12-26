@@ -187,6 +187,7 @@ describe("CollectionMonitorClient", () => {
           discoveryRuns: [
             {
               character: { region: "eu", realm: "draenor", name: "newest" },
+              startedFrom: "applicant_sheet",
               status: "running",
               attempt: 1,
               requestedAt: "2026-09-20T12:02:00.000Z",
@@ -205,6 +206,7 @@ describe("CollectionMonitorClient", () => {
             },
             {
               character: { region: "us", realm: "illidan", name: "oldest" },
+              startedFrom: null,
               status: "failed",
               attempt: 3,
               requestedAt: "2026-09-20T11:00:00.000Z",
@@ -237,6 +239,12 @@ describe("CollectionMonitorClient", () => {
     expect(rows[0]).toHaveTextContent("running");
     expect(rows[0]).toHaveTextContent("20 Sept 2026, 12:02:00");
     expect(rows[1]).toHaveTextContent("upstream_unavailable");
+    // #881: what started the run, or that nothing recorded it.
+    expect(
+      within(table).getByRole("columnheader", { name: "Started from" })
+    ).toBeInTheDocument();
+    expect(rows[0]).toHaveTextContent("applicant_sheet");
+    expect(rows[1]).toHaveTextContent("Not recorded");
     // #882: why the run's sweep reservation was released.
     expect(
       within(table).getByRole("columnheader", { name: "Sweep released" })
@@ -254,6 +262,7 @@ describe("CollectionMonitorClient", () => {
       sweep: Partial<Sweep> & Pick<Sweep, "state">
     ): CollectionMonitorResponse["discoveryRuns"][number] => ({
       character: { region: "eu", realm: "draenor", name },
+      startedFrom: null,
       status: "complete",
       attempt: 1,
       requestedAt: "2026-09-20T12:00:00.000Z",

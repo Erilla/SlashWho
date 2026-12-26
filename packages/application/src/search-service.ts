@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import type {
   CallerCharge,
+  DiscoveryRun,
   GroupRead,
   DiscoveryQueue,
   Repositories,
@@ -50,7 +51,7 @@ export type CreateSearchCommand = Readonly<{
   characterUrl: string;
   headers: Pick<Headers, "get">;
   correlationId?: string | undefined;
-  /** Absent for a visitor's own search. */
+  /** Absent for a visitor's own search. Ignored for the bot. */
   startedFrom?: "page" | "connection" | undefined;
 }>;
 
@@ -175,7 +176,8 @@ export interface SearchService {
    * Queues a bounded connected-character refresh without blocking the dossier.
    * It outlives the request that asked for it, so it measures itself: leave
    * `scope` undefined, and never pass a request's. Each check writes one
-   * `fingerprint_sweep_scheduled` record (#862).
+   * `fingerprint_sweep_scheduled` record (#862), and one that queues a run or
+   * finds one already active, `connected_character_sweep_queued` (#881).
    */
   scheduleConnectedCharacterSweep?(
     key: CharacterKey,
@@ -489,10 +491,10 @@ export function createSearchService(options: {
         expiresAt: searchPolicy.expiresAt,
         at: searchPolicy.at,
         correlationId,
-        // A bot's run is named by its caller class instead.
-        ...(caller.callerClass === "anonymous"
-          ? { startedFrom: input.startedFrom ?? "search" }
-          : {}),
+        startedFrom:
+          caller.callerClass === "bot"
+            ? "bot"
+            : (input.startedFrom ?? "search"),
         freshnessCutoff: new Date(
           searchPolicy.at.getTime() -
             options.config.FRESHNESS_HOURS * 60 * 60 * 1_000
@@ -716,6 +718,7 @@ export function createSearchService(options: {
       const repositories = measuredRepositories(options.repositories, scope);
       let due = false;
       let enqueued = false;
+      let sweepRun: { run: DiscoveryRun; reused: boolean } | null = null;
       try {
         const at = now();
         const cadenceCutoff = new Date(
@@ -754,6 +757,8 @@ export function createSearchService(options: {
           },
           correlationId
         });
+        if (reservation.kind === "active")
+          sweepRun = { run: reservation.run, reused: true };
         if (reservation.kind !== "reserved") return;
         const queueJobId = await options.queue.enqueue({
           runId: reservation.run.id,
@@ -762,6 +767,7 @@ export function createSearchService(options: {
           enqueuedAt: at.toISOString()
         });
         enqueued = true;
+        sweepRun = { run: reservation.run, reused: false };
         await repositories.searchReservations.markEnqueued(
           reservation.run.id,
           queueJobId
@@ -770,6 +776,21 @@ export function createSearchService(options: {
         // Written when the check throws too, since a failed call is the
         // expensive case; the caller logs the failure itself.
         const { dbCalls = 0, dbMs = 0 } = scope.totals();
+        try {
+          // Names the run and character exactly as the worker's own
+          // `discovery_run` will, and nothing of the visit that queued it.
+          if (sweepRun)
+            options.logger?.info({
+              event: "connected_character_sweep_queued",
+              runId: sweepRun.run.id,
+              region: sweepRun.run.rootKey.region,
+              realm: sweepRun.run.rootKey.realm,
+              name: sweepRun.run.rootKey.name,
+              reused: sweepRun.reused
+            });
+        } catch {
+          /* Logging cannot fail the sweep, or hide why it failed. */
+        }
         try {
           // Nothing here may say whose dossier it was: no character key,
           // correlation id or run id (#862).
