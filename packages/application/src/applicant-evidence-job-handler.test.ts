@@ -3555,7 +3555,26 @@ describe("applicant evidence job handler", () => {
               warcraftLogsMs: expect.any(Number),
               // No historic alias, so that bucket was never timed.
               warcraftLogsHistoricAliasMs: null,
+              // A kind with no request was not timed: null, not zero.
+              warcraftLogsKindMs: {
+                historyScan: 0,
+                historyActors: null,
+                characterGuilds: null,
+                guildAttendance: null,
+                guildReports: 0,
+                reportHydration: null,
+                zoneRankings: 0,
+                fightParses: 0,
+                rankingIdentities: 0
+              },
+              warcraftLogsAllowanceMs: expect.any(Number),
+              // Neither provider is configured, so neither was timed.
+              raiderIoRankingsMs: null,
+              raiderIoLoggedEncountersMs: null,
+              blizzardMs: null,
+              publishMs: expect.any(Number),
               dbMs: expect.any(Number),
+              dbMaxCallMs: expect.any(Number),
               dbMaxCallName: expect.any(String)
             }
           }
@@ -3604,13 +3623,16 @@ describe("applicant evidence job handler", () => {
         );
 
         const log = records.find((record) => record.event === "evidence_job")!;
-        expect(costs[0]?.timings).toEqual({
+        expect(costs[0]?.timings).toMatchObject({
           durationMs: log.durationMs,
           queueWaitMs: log.queueWaitMs,
           slotWaitMs: 120,
           warcraftLogsMs: log.warcraftLogsMs,
           warcraftLogsHistoricAliasMs: null,
+          warcraftLogsAllowanceMs: log.warcraftLogsAllowanceMs,
+          publishMs: log.publishMs,
           dbMs: log.dbMs,
+          dbMaxCallMs: log.dbMaxCallMs,
           dbMaxCallName: log.dbMaxCallName
         });
         expect(log.slotWaitMs).toBe(120);
@@ -7058,6 +7080,169 @@ describe("applicant evidence job handler", () => {
         now: () => new Date("2026-09-28T12:00:00.000Z")
       });
     }
+
+    describe("where the attempt's time goes (#887)", () => {
+      /** A clock that only the named steps move. */
+      function steppedClock() {
+        let clock = 0;
+        return {
+          monotonic: () => clock,
+          taking:
+            <A extends unknown[], R>(ms: number, work: (...args: A) => R) =>
+            async (...args: A): Promise<Awaited<R>> => {
+              clock += ms;
+              return await work(...args);
+            }
+        };
+      }
+      const rankedKill = {
+        raidId: "42",
+        raidName: "The Venomous Abyss",
+        bossId: "7",
+        bossName: "Sszorak",
+        journalBossId: null,
+        bossOrder: 1,
+        killedAt: "2026-09-12T20:00:00.000Z",
+        reportCode: "abc",
+        fightId: 1,
+        difficulty: 5 as const,
+        reportUrl: "https://www.warcraftlogs.com/reports/abc",
+        fightUrl: "https://www.warcraftlogs.com/reports/abc#fight=1",
+        guild: { name: "Guild", region: "eu" as const, realm: "Silvermoon" },
+        performance: {
+          damage: { state: "unavailable" as const },
+          healing: { state: "unavailable" as const },
+          bossDamage: { state: "unavailable" as const }
+        }
+      };
+
+      it("times both rankings steps, the allowance reads and publishing", async () => {
+        const { monotonic, taking } = steppedClock();
+        const evidence = loggedStore();
+        evidence.stageCollection = taking(30, evidence.stageCollection);
+        evidence.publish = taking(400, evidence.publish);
+        const provider = raiderIo();
+        const rankings = vi.fn(
+          taking(1_000, async () => ({ kind: "rankings" as const, rows: [] }))
+        );
+        await loggedHandler(
+          evidence,
+          { ...provider, getMythicBossRankings: rankings },
+          {
+            monotonic,
+            warcraftLogs: {
+              getRateLimit: taking(70, openGate.getRateLimit),
+              getFirstKillReports: taking(5_000, async () => ({
+                ...noKills,
+                kills: [rankedKill]
+              }))
+            }
+          }
+        ).execute(run.id);
+
+        // One lookup for the Warcraft Logs kill, one for the first kill.
+        expect(rankings).toHaveBeenCalledTimes(2);
+        expect(evidence.costs[0]?.timings).toMatchObject({
+          durationMs: 7_570,
+          // The allowance reads are not part of the collection.
+          warcraftLogsMs: 5_000,
+          warcraftLogsAllowanceMs: 140,
+          raiderIoRankingsMs: 2_000,
+          publishMs: 430,
+          // Publishing is repository time, so this holds it too.
+          dbMs: 430,
+          dbMaxCallMs: 400,
+          dbMaxCallName: "evidence.publish"
+        });
+      });
+
+      it("keeps the time of a rankings lookup that throws", async () => {
+        const { monotonic, taking } = steppedClock();
+        const evidence = loggedStore();
+        const provider = raiderIo({
+          getHistoricMythicKills: vi.fn(async () => ({
+            kind: "evidence" as const,
+            kills: []
+          }))
+        });
+        await loggedHandler(
+          evidence,
+          {
+            ...provider,
+            getMythicBossRankings: vi.fn(
+              taking(900, async () => {
+                throw new Error("lookup_failed");
+              })
+            )
+          },
+          {
+            monotonic,
+            warcraftLogs: {
+              ...openGate,
+              getFirstKillReports: async () => ({
+                ...noKills,
+                kills: [rankedKill]
+              })
+            }
+          }
+        ).execute(run.id);
+
+        expect(evidence.costs[0]?.timings?.raiderIoRankingsMs).toBe(900);
+      });
+
+      it("times a republished stage, which stages nothing", async () => {
+        const { monotonic, taking } = steppedClock();
+        const evidence = loggedStore();
+        evidence.staged.set(run.id, {
+          state: "complete",
+          limitationCode: null,
+          parseLimitationCode: null,
+          kills: [],
+          wipes: [],
+          tierBests: [],
+          parsedFightUrls: [],
+          completedAt: "2026-09-28T11:00:00.000Z"
+        } as unknown as StagedEvidenceCollection);
+        evidence.publish = taking(250, evidence.publish);
+
+        await loggedHandler(evidence, raiderIo(), { monotonic }).execute(
+          run.id
+        );
+
+        expect(evidence.costs[0]).toMatchObject({
+          outcome: "republished",
+          timings: {
+            publishMs: 250,
+            // Never reached, so not measured.
+            warcraftLogsAllowanceMs: null,
+            raiderIoRankingsMs: null,
+            blizzardMs: null
+          }
+        });
+      });
+
+      it("times the publication of a stopped run, and one that throws", async () => {
+        const { monotonic, taking } = steppedClock();
+        const evidence = loggedStore();
+        evidence.publish = taking(300, async () => {
+          throw new Error("publish_failed");
+        });
+        await loggedHandler(evidence, raiderIo(), {
+          monotonic,
+          warcraftLogs: {
+            ...openGate,
+            getFirstKillReports: async () => {
+              throw new Error("scan_failed");
+            }
+          }
+        }).execute(run.id);
+
+        expect(evidence.failed).toEqual([
+          { runId: run.id, code: "collection_failed" }
+        ]);
+        expect(evidence.costs[0]?.timings?.publishMs).toBe(300);
+      });
+    });
 
     it("publishes each first kill with its logged encounter read and stored", async () => {
       const evidence = loggedStore();

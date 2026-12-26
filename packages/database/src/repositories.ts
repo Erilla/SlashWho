@@ -1388,7 +1388,30 @@ export type EvidenceRunCost = Readonly<{
     slotWaitMs: number | null;
     warcraftLogsMs: number | null;
     warcraftLogsHistoricAliasMs: number | null;
+    /**
+     * Each query kind's requests added together (#887). Concurrent requests
+     * each count in full, so the kinds can sum to more than `warcraftLogsMs`.
+     */
+    warcraftLogsKindMs: Readonly<{
+      historyScan: number | null;
+      historyActors: number | null;
+      characterGuilds: number | null;
+      guildAttendance: number | null;
+      guildReports: number | null;
+      reportHydration: number | null;
+      zoneRankings: number | null;
+      fightParses: number | null;
+      rankingIdentities: number | null;
+    }>;
+    /** The opening and closing allowance reads, outside `warcraftLogsMs`. */
+    warcraftLogsAllowanceMs: number | null;
+    raiderIoRankingsMs: number | null;
+    raiderIoLoggedEncountersMs: number | null;
+    blizzardMs: number | null;
+    /** Staging and publishing, which is repository time and so inside `dbMs`. */
+    publishMs: number | null;
     dbMs: number | null;
+    dbMaxCallMs: number | null;
     dbMaxCallName: string | null;
   }> | null;
 }>;

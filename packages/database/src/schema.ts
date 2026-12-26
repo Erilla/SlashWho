@@ -1571,7 +1571,29 @@ export const characterEvidenceRunCosts = pgTable(
     warcraftLogsHistoricAliasMs: integer("warcraft_logs_historic_alias_ms"),
     dbMs: integer("db_ms"),
     /** The repository call that took longest, a static label from source. */
-    dbMaxCallName: text("db_max_call_name")
+    dbMaxCallName: text("db_max_call_name"),
+    /**
+     * The rest of the line's timings (#887), null on every earlier row. The
+     * per-kind times add concurrent requests together, so they can exceed
+     * `warcraft_logs_ms`, and `publish_ms` is inside `db_ms`.
+     */
+    warcraftLogsHistoryScanMs: integer("warcraft_logs_history_scan_ms"),
+    warcraftLogsHistoryActorsMs: integer("warcraft_logs_history_actors_ms"),
+    warcraftLogsCharacterGuildsMs: integer("warcraft_logs_character_guilds_ms"),
+    warcraftLogsGuildAttendanceMs: integer("warcraft_logs_guild_attendance_ms"),
+    warcraftLogsGuildReportsMs: integer("warcraft_logs_guild_reports_ms"),
+    warcraftLogsReportHydrationMs: integer("warcraft_logs_report_hydration_ms"),
+    warcraftLogsZoneRankingsMs: integer("warcraft_logs_zone_rankings_ms"),
+    warcraftLogsFightParsesMs: integer("warcraft_logs_fight_parses_ms"),
+    warcraftLogsRankingIdentitiesMs: integer(
+      "warcraft_logs_ranking_identities_ms"
+    ),
+    warcraftLogsAllowanceMs: integer("warcraft_logs_allowance_ms"),
+    raiderIoRankingsMs: integer("raiderio_rankings_ms"),
+    raiderIoLoggedEncountersMs: integer("raiderio_logged_encounters_ms"),
+    blizzardMs: integer("blizzard_ms"),
+    publishMs: integer("publish_ms"),
+    dbMaxCallMs: integer("db_max_call_ms")
   },
   (table) => [
     primaryKey({

@@ -32,6 +32,69 @@ import {
  */
 const SQL_BLOCK = /```sql\n([\s\S]*?)```/g;
 
+/** The step timings of an attempt that entered none of them (#887). */
+const untimedSteps = {
+  warcraftLogsKindMs: {
+    historyScan: null,
+    historyActors: null,
+    characterGuilds: null,
+    guildAttendance: null,
+    guildReports: null,
+    reportHydration: null,
+    zoneRankings: null,
+    fightParses: null,
+    rankingIdentities: null
+  },
+  warcraftLogsAllowanceMs: null,
+  raiderIoRankingsMs: null,
+  raiderIoLoggedEncountersMs: null,
+  blizzardMs: null,
+  publishMs: null,
+  dbMaxCallMs: null
+};
+
+/** Each step column with a value of its own, so a transposed pair shows. */
+const stepColumns = {
+  warcraft_logs_history_scan_ms: 101,
+  warcraft_logs_history_actors_ms: 102,
+  warcraft_logs_character_guilds_ms: 103,
+  warcraft_logs_guild_attendance_ms: 104,
+  warcraft_logs_guild_reports_ms: 105,
+  warcraft_logs_report_hydration_ms: 106,
+  warcraft_logs_zone_rankings_ms: 107,
+  warcraft_logs_fight_parses_ms: 108,
+  warcraft_logs_ranking_identities_ms: 109,
+  warcraft_logs_allowance_ms: 110,
+  raiderio_rankings_ms: 111,
+  raiderio_logged_encounters_ms: 112,
+  blizzard_ms: 113,
+  // Zero is a step measured to have taken no time, never an unmeasured one.
+  publish_ms: 0,
+  db_max_call_ms: 115
+};
+const timedSteps = {
+  warcraftLogsKindMs: {
+    historyScan: 101,
+    historyActors: 102,
+    characterGuilds: 103,
+    guildAttendance: 104,
+    guildReports: 105,
+    reportHydration: 106,
+    zoneRankings: 107,
+    fightParses: 108,
+    rankingIdentities: 109
+  },
+  warcraftLogsAllowanceMs: 110,
+  raiderIoRankingsMs: 111,
+  raiderIoLoggedEncountersMs: 112,
+  blizzardMs: 113,
+  publishMs: 0,
+  dbMaxCallMs: 115
+};
+const unmeasuredStepColumns = Object.fromEntries(
+  Object.keys(stepColumns).map((column) => [column, null])
+);
+
 /**
  * Tier searches, attendance searches found empty, and evidence run costs.
  *
@@ -1595,6 +1658,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         raiderio_limitation_code: null,
         limitation_query: null,
         raiderio_historic_requests: null,
+        ...unmeasuredStepColumns,
         duration_ms: null,
         warcraft_logs_ms: null,
         db_ms: null,
@@ -1674,7 +1738,20 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await repositories.evidence.openRunCost(opening(runId));
         await repositories.evidence.fail(runId, "collection_failed");
         await repositories.evidence.closeCancelledRunCosts();
-        await repositories.evidence.recordRunCost(cost(runId));
+        await repositories.evidence.recordRunCost(
+          cost(runId, {
+            timings: {
+              ...timedSteps,
+              durationMs: 41_250,
+              queueWaitMs: 7_200,
+              slotWaitMs: 0,
+              warcraftLogsMs: 38_900,
+              warcraftLogsHistoricAliasMs: null,
+              dbMs: 310,
+              dbMaxCallName: "evidence.publish"
+            }
+          })
+        );
         await repositories.evidence.openRunCost(opening(runId));
         await expect(
           repositories.evidence.closeCancelledRunCosts()
@@ -1682,6 +1759,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
 
         expect(await rows()).toEqual([
           expect.objectContaining({
+            ...stepColumns,
             outcome: "published",
             points_spent: 760.25,
             history_scan_requests: 12,
@@ -1966,6 +2044,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
             slotWaitMs: 0,
             warcraftLogsMs: 38_900,
             warcraftLogsHistoricAliasMs: 1_200,
+            ...timedSteps,
             dbMs: 310,
             dbMaxCallName: "evidence.publish"
           }
@@ -1980,6 +2059,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         slot_wait_ms: 0,
         warcraft_logs_ms: 38_900,
         warcraft_logs_historic_alias_ms: 1_200,
+        ...stepColumns,
         db_ms: 310,
         db_max_call_name: "evidence.publish"
       });
@@ -1999,6 +2079,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       await repositories.evidence.recordRunCost(
         cost(partial, {
           timings: {
+            ...untimedSteps,
             durationMs: 900,
             queueWaitMs: null,
             slotWaitMs: null,
@@ -2012,6 +2093,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
 
       const recorded = await rows();
       expect(recorded.find((row) => row.run_id === unmeasured)).toMatchObject({
+        ...unmeasuredStepColumns,
         duration_ms: null,
         queue_wait_ms: null,
         slot_wait_ms: null,
@@ -2021,6 +2103,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         db_max_call_name: null
       });
       expect(recorded.find((row) => row.run_id === partial)).toMatchObject({
+        ...unmeasuredStepColumns,
         duration_ms: 900,
         queue_wait_ms: null,
         slot_wait_ms: null,
@@ -2241,6 +2324,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       await repositories.evidence.recordRunCost(
         cost(oldRun, {
           timings: {
+            ...untimedSteps,
             durationMs: 1_000,
             queueWaitMs: 50,
             slotWaitMs: 50,
@@ -2280,7 +2364,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       );
 
       it("finds exactly the sixteen queries the document describes", () => {
-        expect(queries).toHaveLength(16);
+        expect(queries).toHaveLength(17);
       });
 
       it("tells a fallback to the service allowance from a visitor's own spend (#856)", async () => {
@@ -2309,7 +2393,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           cost(stripped, { credentials: "service_fallback", pointsSpent: 12.5 })
         );
 
-        const result = await pool.query(queries[14] as string);
+        const result = await pool.query(queries[15] as string);
         expect(result.rows).toEqual([
           {
             reserved_with_visitor_key: true,
@@ -2383,7 +2467,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         // No mark, so no floor for anything to hold.
         await publish(altKey, at, [newer], [], []);
 
-        const result = await pool.query(queries[13] as string);
+        const result = await pool.query(queries[14] as string);
 
         expect(result.rows).toEqual([
           {
@@ -2523,7 +2607,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await seed(rootKey, hoursAgo(1), 900, 3);
 
         // The document's deploy time is the reader's to set.
-        const query = (queries[15] as string).replace(
+        const query = (queries[16] as string).replace(
           /timestamptz '[^']+'/,
           "now() - interval '1 day'"
         );
@@ -2600,7 +2684,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await settled({ state: "complete" }, { outcome: "complete" });
         await settled({ state: "complete" }, { outcome: "republished" });
 
-        const result = await pool.query(queries[12] as string);
+        const result = await pool.query(queries[13] as string);
 
         const none = {
           limitation_code: null,
@@ -2692,6 +2776,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           cancelled: Partial<EvidenceRunCostOpening> = {}
         ): Promise<string> {
           const timings = {
+            ...untimedSteps,
             durationMs: 60_000,
             queueWaitMs: null,
             slotWaitMs: null,
@@ -2750,7 +2835,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
 
         it("bounds its spend from the next opening reading", async () => {
           const runId = await seed();
-          const result = await pool.query(queries[11] as string);
+          const result = await pool.query(queries[12] as string);
           expect(result.rows).toEqual([
             expect.objectContaining({
               run_id: runId,
@@ -2762,7 +2847,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
 
         it("leaves its spend unknown across the hourly reset", async () => {
           await seed({ pointsResetInSecondsBefore: 600 });
-          const result = await pool.query(queries[11] as string);
+          const result = await pool.query(queries[12] as string);
           expect(result.rows).toEqual([
             expect.objectContaining({ spent_upper_bound: null })
           ]);
@@ -2799,7 +2884,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           const origins = await pool.query<{
             attempts: string;
             unmeasured: string;
-          }>(queries[9] as string);
+          }>(queries[10] as string);
           expect(
             origins.rows.reduce((sum, row) => sum + Number(row.attempts), 0)
           ).toBe(3);
@@ -2824,7 +2909,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           });
         }
 
-        const result = await pool.query(queries[10] as string);
+        const result = await pool.query(queries[11] as string);
 
         // The alt's run is counted under the search that queued it.
         expect(result.rows).toEqual([
@@ -2841,7 +2926,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await reserveRun(rootKey, new Date());
         await reserveRun(altKey, new Date());
 
-        const result = await pool.query(queries[8] as string);
+        const result = await pool.query(queries[9] as string);
 
         expect(result.rows).toEqual([{ origin: "dossier_read", runs: "2" }]);
       });
@@ -2856,7 +2941,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
           cost(unmeasured, { origin: "refresh", pointsSpent: null })
         );
 
-        const result = await pool.query(queries[9] as string);
+        const result = await pool.query(queries[10] as string);
 
         expect(result.rows).toEqual([
           {
@@ -2876,6 +2961,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         await repositories.evidence.recordRunCost(
           cost(quick, {
             timings: {
+              ...untimedSteps,
               durationMs: 2_000,
               queueWaitMs: 1_800_100,
               slotWaitMs: 100,
@@ -2904,6 +2990,79 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
             slot_wait_p95_ms: "100",
             mean_warcraft_logs_ms: "1500",
             mean_db_ms: "60"
+          })
+        ]);
+      });
+
+      it("splits a run's time between its steps, from the rows that timed them", async () => {
+        const timings = {
+          ...untimedSteps,
+          queueWaitMs: null,
+          slotWaitMs: null,
+          warcraftLogsHistoricAliasMs: null,
+          dbMaxCallName: "evidence.publish"
+        };
+        const before = await reserveRun(rootKey, new Date());
+        const first = await reserveRun(altKey, new Date());
+        // Recorded before #887: a duration, but no step to take from it.
+        await repositories.evidence.recordRunCost(
+          cost(before, {
+            timings: {
+              ...timings,
+              durationMs: 90_000,
+              warcraftLogsMs: 1_000,
+              dbMs: 60
+            }
+          })
+        );
+        await repositories.evidence.recordRunCost(
+          cost(first, {
+            recovery: { ...cost(first).recovery, raiderIoMs: 1_000 },
+            timings: {
+              ...timings,
+              durationMs: 10_000,
+              warcraftLogsMs: 5_000,
+              warcraftLogsAllowanceMs: 200,
+              raiderIoRankingsMs: 600,
+              raiderIoLoggedEncountersMs: 400,
+              blizzardMs: 300,
+              publishMs: 700,
+              dbMs: 1_500,
+              dbMaxCallMs: 650
+            }
+          })
+        );
+        // Overlapping steps can add up to more than the attempt: the
+        // remainder is shown below zero, not raised to it.
+        await repositories.evidence.recordRunCost(
+          cost(first, {
+            attempt: 2,
+            recovery: { ...cost(first).recovery, raiderIoMs: null },
+            timings: {
+              ...timings,
+              durationMs: 1_000,
+              warcraftLogsMs: 6_000,
+              dbMs: 100,
+              dbMaxCallMs: 50
+            }
+          })
+        );
+
+        const result = await pool.query(queries[8] as string);
+
+        expect(result.rows).toEqual([
+          expect.objectContaining({
+            mode: "full",
+            attempts: "2",
+            mean_duration_ms: "5500",
+            mean_warcraft_logs_ms: "5500",
+            mean_allowance_ms: "100",
+            mean_raiderio_ms: "1000",
+            mean_blizzard_ms: "150",
+            // (10,000 - 7,500) and (1,000 - 6,000).
+            mean_other_ms: "-1250",
+            mean_db_ms: "800",
+            mean_publish_ms: "350"
           })
         ]);
       });

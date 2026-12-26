@@ -252,7 +252,8 @@ describe("database migrations", () => {
       { idx: 85, tag: "0086_evidence_run_cost_opening" },
       { idx: 86, tag: "0087_evidence_run_cost_reasons" },
       { idx: 87, tag: "0088_evidence_run_service_fallback" },
-      { idx: 88, tag: "0089_discovery_run_sweep_sealed_at" }
+      { idx: 88, tag: "0089_discovery_run_sweep_sealed_at" },
+      { idx: 89, tag: "0090_evidence_run_step_timings" }
     ]);
   });
 

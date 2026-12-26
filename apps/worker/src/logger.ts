@@ -23,6 +23,10 @@ const allowlist = new Set([
   "queueWaitMs",
   // evidence_job: the part of that wait spent ready to run (#889).
   "slotWaitMs",
+  // evidence_job: staging and publishing the collection (#887).
+  "publishMs",
+  "publishCalls",
+  "publishMaxCallMs",
   // Process lifecycle: worker_exit's code and uptime (#874).
   "signal",
   "port",

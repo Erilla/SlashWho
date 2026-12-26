@@ -1051,12 +1051,40 @@ line, so run latency outlives Railway's log rotation:
 - `warcraft_logs_ms` and `warcraft_logs_historic_alias_ms`: time inside the
   Warcraft Logs collection, and inside the extra scan for a historic alias.
 - `db_ms`: the attempt's repository calls added together. `db_max_call_name`
-  names the single slowest call.
+  names the single slowest call and `db_max_call_ms` is how long it took.
+
+Since #887 it also keeps the time of each step:
+
+- `warcraft_logs_allowance_ms`: the opening and closing reads of the hourly
+  allowance. Each is made on its own, before and after the collection, so this
+  is not part of `warcraft_logs_ms` and overlaps nothing. The opening read also
+  resolves the character's Warcraft Logs identity when one request can do both.
+- `warcraft_logs_<kind>_ms`: one column per query kind, from
+  `warcraft_logs_history_scan_ms` to `warcraft_logs_ranking_identities_ms`.
+  Each adds its requests' own times together, historic alias scans included.
+  Requests run at the same time, so the kinds can sum to far more than
+  `warcraft_logs_ms`. Read them to see which kind was slow, never as shares
+  of the run.
+- `raiderio_historic_ms` (kept since before #502), `raiderio_rankings_ms` and
+  `raiderio_logged_encounters_ms`: the kill list, the world-rank lookups and
+  the logged encounters. The rankings time covers Warcraft Logs kills and
+  Raider.IO first kills, one after the other.
+- `blizzard_ms`: the achievements read.
+- `publish_ms`: staging the collection and publishing it. A republished stage
+  was staged by an earlier attempt, so its time is the publication alone. This
+  is repository time, so `db_ms` holds it too.
+
+A step that fails still records the time it took.
+
+The `publication` row in `character_evidence_run_phases` is timed on the
+database's clock, from the start of the publishing transaction. It leaves out
+staging and the final commit, which `publish_ms` includes. **Rows from before
+#887 always read 0 ms**, so do not average across that deploy.
 
 **Null means not measured**, never a zero. That covers a job enqueued without
 a timestamp, a bucket the attempt never entered (no historic alias, or a run
 stopped before it reached Warcraft Logs) and every row recorded before #502,
-or before #889 for `slot_wait_ms`.
+before #889 for `slot_wait_ms`, or before #887 for the step times.
 The query counts measured rows apart for this reason.
 
 ```sql
@@ -1084,10 +1112,54 @@ GROUP BY mode
 ORDER BY attempts DESC;
 ```
 
-The buckets are not a breakdown of `duration_ms`, so they will not sum to it.
-Time outside any timed call is in none of them. That includes Raider.IO
-rankings, Blizzard and the handler's own work. The Raider.IO historic lookup
-has its own column, `raiderio_historic_ms`.
+How a run's time divides between its steps:
+
+```sql
+WITH attempts AS (
+  SELECT mode,
+         duration_ms,
+         coalesce(warcraft_logs_ms, 0)
+           + coalesce(warcraft_logs_historic_alias_ms, 0) AS warcraft_logs,
+         coalesce(warcraft_logs_allowance_ms, 0) AS allowance,
+         coalesce(raiderio_historic_ms, 0)
+           + coalesce(raiderio_rankings_ms, 0)
+           + coalesce(raiderio_logged_encounters_ms, 0) AS raiderio,
+         coalesce(blizzard_ms, 0) AS blizzard,
+         coalesce(db_ms, 0) AS db,
+         coalesce(publish_ms, 0) AS publish
+  FROM character_evidence_run_costs
+  WHERE recorded_at >= now() - interval '7 days'
+    AND outcome <> 'running'
+    -- Only attempts recorded since #887, whose steps were timed.
+    AND db_max_call_ms IS NOT NULL
+)
+SELECT mode,
+       count(*) AS attempts,
+       round(avg(duration_ms)) AS mean_duration_ms,
+       round(avg(warcraft_logs)) AS mean_warcraft_logs_ms,
+       round(avg(allowance)) AS mean_allowance_ms,
+       round(avg(raiderio)) AS mean_raiderio_ms,
+       round(avg(blizzard)) AS mean_blizzard_ms,
+       round(avg(duration_ms - warcraft_logs - allowance - raiderio - blizzard))
+         AS mean_other_ms,
+       round(avg(db)) AS mean_db_ms,
+       round(avg(publish)) AS mean_publish_ms
+FROM attempts
+GROUP BY mode
+ORDER BY attempts DESC;
+```
+
+- `mean_other_ms` is the attempt less its provider steps: database work,
+  publishing and the handler's own work.
+- `mean_db_ms` and `mean_publish_ms` stand beside the split, not in it. Some
+  database calls run while Warcraft Logs is being read, and the
+  logged-encounter step makes its own, so do not subtract them from `other`.
+- **A null step counts as no time here**, because every row the query reads was
+  recorded since #887 and a null then means the attempt never entered that
+  step. Older rows are left out by `db_max_call_ms`, which every attempt since
+  has: on them a null means not recorded, and `other` would be too large.
+- `other` can be negative if steps overlap. It is shown as it is, so that an
+  overlap is seen rather than hidden.
 
 ## What asked for the run
 
