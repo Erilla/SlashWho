@@ -50,6 +50,7 @@ export type UpstreamCallKind =
   | "historic_encounter_rankings"
   | "historic_ranked_report"
   | "report_fight_parses"
+  | "report_ranked_characters"
   | "character_zone_parses"
   | "rate_limit"
   | "ranking_character_identities"

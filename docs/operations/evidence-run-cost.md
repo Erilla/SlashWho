@@ -422,7 +422,8 @@ report would throw away the answers paid for beside it.
   few more when the failure is slow to show. A timeout also skips the identity
   request, so what was read is not applied and is asked for again.
 
-`fight_parses_requests` still counts one a report and compares with older rows.
+`fight_parses_requests` still counts one a report and compares with older rows,
+except for the second request a former name's report needs (below).
 `fightParsesMs` in the `evidence_job` log line does not: it adds up requests
 that now overlap, so it can exceed the time the phase took. Use the phase's
 wall time instead. The phase opens when its first answer arrives and closes
@@ -475,6 +476,34 @@ Read the `12+` rows for the speed-up; a run of a few reports is over in one
 round. A higher `throttled_pct` would mean four at once is too many. Scan depth
 moves `mean_points` more than parses do, so compare it only between similar
 samples.
+
+### Parses under a former name
+
+A renamed player's ranking rows carry the ID, name and realm of the night, not
+the current ones (measured 2026-12-26, #784). So a kill credited through a
+former name used to be read as having no parses. Now, when `ReportFightParses`
+ranks somebody for the fights asked about and the character's current name is
+not among the report's players, one `ReportRankedCharacters` request asks that
+report which of its IDs is the character's.
+
+- **Cost: about 1 point a request, inferred and not measured.** That is the
+  floor for any request, and `rankedCharacters` alone should add about 0.01 to
+  0.02 for each ranked character. Only such a report sends it. A character who
+  was never renamed is among the players, so their runs make the same requests.
+- **Counted** in `fight_parses_requests` and against
+  `EVIDENCE_PARSE_REQUEST_CAP`. A run with more of those than reports read has
+  met a former name.
+- **Asked once.** An answer settles the fight, whether or not it paired
+  anybody. An outage, a throttle or a spent cap leaves the fight unread, under
+  the usual retries. So does a run whose own character lookup failed for a
+  passing reason, since it has no current ID to pair by.
+- **Near the cap a run overlaps less.** It keeps a second request back for each
+  report still unanswered, so a cap split between several former names finishes
+  some reports each run instead of half-reading four. A cap of 2 leaves one
+  request, which cannot finish such a report.
+- **Not retroactive.** A settled fight recorded as read before this keeps its
+  `parses_read_at`, and no run asks for it again. `ops:rebuild` does not change
+  that: it clears terminal marks, not that stamp.
 
 ### History pages overlap
 

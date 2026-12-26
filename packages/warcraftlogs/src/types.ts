@@ -97,7 +97,11 @@ export type WarcraftLogsQueryType =
   | "report_hydration"
   /** `CharacterZoneParses`, one per raid zone read for tier bests. */
   | "zone_rankings"
-  /** `ReportFightParses`, one per report group hydrated. */
+  /**
+   * `ReportFightParses`, one per report group hydrated, and
+   * `ReportRankedCharacters`, one more for a report that ranks somebody while
+   * the character's current name is not among its players (#784).
+   */
   | "fight_parses"
   /** `RankingCharacterIdentities`, one shared lookup per run. */
   | "ranking_identities";
@@ -625,6 +629,13 @@ export interface WarcraftLogsGateway {
        * rows, so the two must name the same character.
        */
       characterId?: number;
+      /**
+       * Why `characterId` is absent, when resolving it failed. Without the ID
+       * a kill credited through a former name cannot have its parses paired
+       * (#784): a failure that may pass leaves such a fight unread for a later
+       * run, where a profile Warcraft Logs does not have settles it.
+       */
+      characterIdLimitation?: WarcraftLogsLimitation;
       /**
        * Kills another provider attributes to the character, with the guild
        * they were in. They are where to look, never evidence: one that no
