@@ -129,6 +129,7 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "invalid_base_url",
   "invalid_blizzard_base_url",
   "invalid_blizzard_hourly_request_budget",
+  "invalid_blizzard_sweep_first_cycle_cap",
   "invalid_blizzard_sweep_request_cap",
   "invalid_character_id",
   "invalid_character_key",
