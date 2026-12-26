@@ -46,7 +46,10 @@ it("starts the read the client would send, and hands it over once", async () => 
   // The first read's trigger, as the client's own first read sends it (#863).
   expect(fetchMock).toHaveBeenCalledWith(path, {
     cache: "no-store",
-    headers: { "x-dossier-read": "first" }
+    headers: {
+      "x-dossier-read": "first",
+      "x-dossier-connections-pending": "1"
+    }
   });
   const early = takeEarlyDossierRead(path);
   expect(early).not.toBeNull();

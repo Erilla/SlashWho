@@ -18,11 +18,26 @@ export const dossierReadTriggers = [
 
 export type DossierReadTrigger = (typeof dossierReadTriggers)[number];
 
-/** The header a read sends to say what triggered it. */
+/**
+ * Sent by a page that knows the dossier's `connectionsPending` (#796). A page
+ * loaded before that field existed validates the dossier strictly and would
+ * refuse it whole, so the server leaves the field out unless it is asked for.
+ */
+const connectionsPendingHeader = "x-dossier-connections-pending";
+
+/** The headers a full read sends: what triggered it, and what it understands. */
 export function dossierReadHeaders(
   trigger: DossierReadTrigger
 ): Record<string, string> {
-  return { [dossierReadTriggerHeader]: trigger };
+  return {
+    [dossierReadTriggerHeader]: trigger,
+    [connectionsPendingHeader]: "1"
+  };
+}
+
+/** Whether the page making this read knows `connectionsPending`. */
+export function acceptsConnectionsPending(headers: Headers): boolean {
+  return headers.get(connectionsPendingHeader) === "1";
 }
 
 /**

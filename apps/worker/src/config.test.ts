@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { firstCycleRequestCap } from "@slashwho/application";
+import { describe, expect, it } from "vitest";
 
 import { loadWorkerConfig } from "./config";
 
@@ -134,6 +135,47 @@ it("rejects missing Blizzard credentials and invalid sweep bounds", () => {
       BLIZZARD_HOURLY_REQUEST_BUDGET: "300"
     })
   ).toThrow("invalid_blizzard_sweep_request_cap");
+});
+
+describe("BLIZZARD_SWEEP_FIRST_CYCLE_CAP (#796)", () => {
+  const load = (values: Record<string, string>) =>
+    loadWorkerConfig({ ...environment, ...values });
+
+  it("defaults to a cap that covers a new root's setup and a first block", () => {
+    const config = load({});
+    const first = config.blizzardSweepFirstCycleCap;
+    // The relationship the default rests on: a first cycle at this cap reads
+    // some candidates, a continuation is never smaller, and both fit the hour.
+    expect(
+      firstCycleRequestCap(
+        {
+          requestCap: config.blizzardSweepRequestCap,
+          firstCycleRequestCap: first
+        },
+        0
+      )
+    ).toBe(first);
+    expect(first).toBeLessThan(config.blizzardSweepRequestCap);
+    expect(first + config.blizzardSweepRequestCap).toBeLessThanOrEqual(
+      config.blizzardHourlyRequestBudget
+    );
+  });
+
+  it("follows a sweep cap set below the default", () => {
+    expect(
+      load({ BLIZZARD_SWEEP_REQUEST_CAP: "20" }).blizzardSweepFirstCycleCap
+    ).toBe(20);
+  });
+
+  it("takes a value up to the sweep cap and refuses any other", () => {
+    const set = (value: string) =>
+      load({ BLIZZARD_SWEEP_FIRST_CYCLE_CAP: value });
+    expect(set("300").blizzardSweepFirstCycleCap).toBe(300);
+    for (const value of ["301", "0", "-1", "many"])
+      expect(() => set(value)).toThrow(
+        "invalid_blizzard_sweep_first_cycle_cap"
+      );
+  });
 });
 
 it.each([undefined, ""])(

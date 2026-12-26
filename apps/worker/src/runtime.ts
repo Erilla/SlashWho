@@ -517,6 +517,7 @@ export function createFingerprintIntegration(
     }),
     fingerprint: {
       requestCap: config.blizzardSweepRequestCap,
+      firstCycleRequestCap: config.blizzardSweepFirstCycleCap,
       // The sweep offers as many reads as the client will run at once; the
       // client, not the sweep, holds the line.
       readConcurrency: BLIZZARD_WORKER_REQUEST_LIMITS.maxConcurrent,

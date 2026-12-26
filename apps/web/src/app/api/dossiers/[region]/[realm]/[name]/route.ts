@@ -1,4 +1,7 @@
-import { parseDossierReadTrigger } from "../../../../../../lib/dossier-read-trigger";
+import {
+  acceptsConnectionsPending,
+  parseDossierReadTrigger
+} from "../../../../../../lib/dossier-read-trigger";
 import { loadWebConfig } from "../../../../../../server/config";
 import { resolveCredentialOverrides } from "../../../../../../server/credential-headers";
 import { getContainer } from "../../../../../../server/container";
@@ -62,7 +65,11 @@ export async function GET(
     // which has no body to read back here (#828).
     const { dossier } = result;
     return scope.time("respond", () =>
-      Promise.resolve().then(() => dossierResponse(dossier))
+      Promise.resolve().then(() =>
+        dossierResponse(dossier, {
+          connectionsPending: acceptsConnectionsPending(request.headers)
+        })
+      )
     );
   });
 }

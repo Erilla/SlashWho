@@ -531,6 +531,20 @@ export function createSnapshotRepositories(
         return result.rows[0] ? readSnapshot(pool, result.rows[0].id) : null;
       },
 
+      async hasPublished(key) {
+        const result = await pool.query(
+          `SELECT 1
+           FROM snapshots snapshot
+           JOIN characters root ON root.id = snapshot.root_character_id
+           WHERE root.region = $1
+             AND root.realm_slug = $2
+             AND root.normalized_name = $3
+           LIMIT 1`,
+          [key.region, key.realm, key.name]
+        );
+        return result.rows.length > 0;
+      },
+
       async listReverseDeclaredCharacters(key) {
         const result = await pool.query<SnapshotCharacterRow>(
           `WITH latest_snapshots AS (

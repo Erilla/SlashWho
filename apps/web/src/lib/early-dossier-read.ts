@@ -1,6 +1,6 @@
 import { credentialStorageKey } from "./api-credentials";
 import {
-  dossierReadTriggerHeader,
+  dossierReadHeaders,
   type DossierReadTrigger
 } from "./dossier-read-trigger";
 import {
@@ -28,8 +28,8 @@ type EarlyReadSlot = EarlyRead | null | undefined;
 /** What the client's own first read sends, so the two log alike (#863). */
 const firstReadTrigger: DossierReadTrigger = "first";
 
-/** A string as a script literal that cannot close the `<script>` it is in. */
-function scriptLiteral(value: string): string {
+/** A value as a script literal that cannot close the `<script>` it is in. */
+function scriptLiteral(value: string | Record<string, string>): string {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
@@ -38,7 +38,7 @@ function scriptLiteral(value: string): string {
  * HTML is still parsing rather than after the client has hydrated (#667).
  *
  * It sends exactly the request the client would: `GET` with `no-store`, the
- * visitor's cookies and the first read's trigger header (#863). A visitor
+ * visitor's cookies and the first read's own headers (#863). A visitor
  * with credentials saved in this browser is left to the client, whose `credentialHeadersForRequest` checks the account
  * session before attaching them; any saved value is enough to stand aside,
  * so the script never sends a read the client would have sent differently.
@@ -48,7 +48,7 @@ function scriptLiteral(value: string): string {
  * leaves the read to the client.
  */
 export function earlyDossierReadScript(path: string): string {
-  return `(function(path,key,slot,header,trigger){if(window[slot]!==undefined)return;try{var raw=window.localStorage.getItem(key);if(raw){var saved=JSON.parse(raw);for(var field in saved){if(typeof saved[field]==="string"&&saved[field])return;}}}catch(e){}try{var headers={};headers[header]=trigger;var response=fetch(path,{cache:"no-store",headers:headers});response.catch(function(){});window[slot]={path:path,response:response};}catch(e){}})(${scriptLiteral(path)},${scriptLiteral(credentialStorageKey)},${scriptLiteral(earlyReadSlot)},${scriptLiteral(dossierReadTriggerHeader)},${scriptLiteral(firstReadTrigger)});`;
+  return `(function(path,key,slot,headers){if(window[slot]!==undefined)return;try{var raw=window.localStorage.getItem(key);if(raw){var saved=JSON.parse(raw);for(var field in saved){if(typeof saved[field]==="string"&&saved[field])return;}}}catch(e){}try{var response=fetch(path,{cache:"no-store",headers:headers});response.catch(function(){});window[slot]={path:path,response:response};}catch(e){}})(${scriptLiteral(path)},${scriptLiteral(credentialStorageKey)},${scriptLiteral(earlyReadSlot)},${scriptLiteral(dossierReadHeaders(firstReadTrigger))});`;
 }
 
 /**

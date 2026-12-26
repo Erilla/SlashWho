@@ -3110,6 +3110,122 @@ describe("DossierPageClient staged research", () => {
     expect(requests).toHaveLength(4);
   });
 
+  describe("while a sweep is still adding characters (#796)", () => {
+    const pendingMessage =
+      "Linked characters are still being found, so more may be added.";
+    const pending = (value: ApplicantDossier): ApplicantDossier => ({
+      ...value,
+      connectionsPending: true,
+      research: { state: "partial", message: pendingMessage }
+    });
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+
+    it("reads again with no evidence running, until the sweep finishes", async () => {
+      // Break caught: with nothing collecting, the page never read again, so
+      // characters a later cycle found stayed missing until a reload.
+      vi.useFakeTimers();
+      const answers = [pending(expanded), expanded];
+      const reads: RequestInit[] = [];
+      const fetchMock = vi.fn((input: string, init?: RequestInit) => {
+        if (input !== dossierPath)
+          return Promise.reject(new Error(`Unexpected request: ${input}`));
+        reads.push(init!);
+        return Promise.resolve(Response.json(answers.shift()));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      render(
+        <DossierPageClient
+          identity={identity}
+          initialDossier={pending(expanded)}
+          jobId={null}
+        />
+      );
+      expect(screen.getByText(pendingMessage)).toBeVisible();
+
+      await advance(999);
+      expect(reads).toHaveLength(0);
+      await advance(1);
+      expect(reads).toHaveLength(1);
+      expect(reads[0]!.headers).toMatchObject({
+        "x-dossier-connections-pending": "1"
+      });
+      expect(screen.getByText(pendingMessage)).toBeVisible();
+
+      await advance(2_000);
+      expect(reads).toHaveLength(2);
+      expect(screen.queryByText(pendingMessage)).toBeNull();
+      expect(screen.getByText(expanded.research.message)).toBeVisible();
+
+      await advance(10 * 60_000);
+      expect(reads).toHaveLength(2);
+    });
+
+    it("keeps one timer when evidence is running too", async () => {
+      // Break caught: a second poll beside the evidence watch would double the
+      // reads and let two answers race.
+      vi.useFakeTimers();
+      const runId = "10000000-0000-4000-8000-000000000013";
+      const progressPath = `/api/dossiers/evidence-runs?ids=${runId}`;
+      const shown: ApplicantDossier = {
+        ...pending(withEvidenceState(expanded, "scanning")),
+        evidenceRunIds: [runId]
+      };
+      let inFlight = 0;
+      let most = 0;
+      const at: { path: string; ms: number }[] = [];
+      const start = performance.now();
+      const fetchMock = vi.fn(async (input: string) => {
+        at.push({ path: input, ms: Math.round(performance.now() - start) });
+        most = Math.max(most, (inFlight += 1));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        inFlight -= 1;
+        return Response.json(
+          input === dossierPath
+            ? shown
+            : {
+                runs: [
+                  {
+                    id: runId,
+                    key: identity,
+                    state: "running",
+                    version: "running",
+                    evidenceState: "scanning",
+                    collectionProgress: []
+                  }
+                ]
+              }
+        );
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      render(
+        <DossierPageClient
+          identity={identity}
+          initialDossier={shown}
+          jobId={null}
+        />
+      );
+
+      await advance(20_000);
+
+      expect(most).toBe(1);
+      const full = at.filter((read) => read.path === dossierPath);
+      // Due 1, 2, 4 and 8 s after the read before, each a request or so late.
+      expect(full).toHaveLength(4);
+      for (const [index, delayMs] of [1_000, 2_000, 4_000, 8_000].entries()) {
+        const since = index === 0 ? 0 : full[index - 1]!.ms;
+        expect(full[index]!.ms - since).toBeGreaterThanOrEqual(delayMs);
+        expect(full[index]!.ms - since).toBeLessThan(delayMs + 200);
+      }
+      // The cheap ask carries on between them, at no more than its own pace.
+      const progress = at.filter((read) => read.path === progressPath);
+      expect(progress.length).toBeGreaterThan(10);
+      expect(progress.length).toBeLessThanOrEqual(40 + full.length);
+    });
+  });
+
   it("reads in full when a partial character's retry falls due while another run is watched", async () => {
     // Break caught (#707 review): the resuming character has no active run,
     // so the watch never re-read the dossier that queues its retry. With the

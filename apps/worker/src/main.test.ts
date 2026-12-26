@@ -48,6 +48,7 @@ const config: WorkerConfig = {
   evidenceParseRequestCap: 8,
   evidenceTierSearchRequestCap: 60,
   blizzardSweepRequestCap: 300,
+  blizzardSweepFirstCycleCap: 50,
   blizzardHourlyRequestBudget: 28_800,
   fingerprintMinimumCommon: 200,
   fingerprintMinimumIdenticalPercent: 20,

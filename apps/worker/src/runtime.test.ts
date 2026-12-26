@@ -344,6 +344,7 @@ const config: WorkerConfig = {
   evidenceParseRequestCap: 8,
   evidenceTierSearchRequestCap: 60,
   blizzardSweepRequestCap: 300,
+  blizzardSweepFirstCycleCap: 50,
   blizzardHourlyRequestBudget: 28_800,
   fingerprintMinimumCommon: 200,
   fingerprintMinimumIdenticalPercent: 20,
@@ -802,6 +803,7 @@ describe("worker runtime", () => {
     });
     expect(integration.fingerprint).toEqual({
       requestCap: 300,
+      firstCycleRequestCap: 50,
       readConcurrency: 10,
       hourlyBudget: 28_800,
       cadenceMs: 604_800_000,

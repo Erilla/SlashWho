@@ -178,6 +178,8 @@ export interface SnapshotRepository {
     options?: { signal?: AbortSignal }
   ): Promise<StoredSnapshot | null>;
   getCurrent(key: CharacterKey): Promise<StoredSnapshot | null>;
+  /** Whether any run has ever published a snapshot rooted at this character. */
+  hasPublished(key: CharacterKey): Promise<boolean>;
   /**
    * Characters whose current snapshot stores this key as their direct declared
    * main. Only the first declared-main membership is direct (later ones are a
