@@ -5,6 +5,7 @@ import {
 } from "@slashwho/domain";
 
 import type { Queryable } from "../sql";
+import { characterColumns, suppressionActive } from "../suppression-sql";
 
 /**
  * Former names follow the same removal rules as connected characters: one
@@ -13,24 +14,8 @@ import type { Queryable } from "../sql";
  * or is lifted needs no data change.
  */
 
-/** SQL that holds while the named character is under an active suppression. */
-export const suppressionActive = (
-  name: Readonly<{ region: string; realm: string; name: string }>
-) => `EXISTS (
-          SELECT 1
-            FROM suppressed_characters suppression
-           WHERE suppression.region = ${name.region}
-             AND suppression.realm_slug = ${name.realm}
-             AND suppression.normalized_name = ${name.name}
-             AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-        )`;
-
-/** The same for a `character_historic_aliases` row read as `alias`. */
-export const aliasSuppressed = suppressionActive({
-  region: "alias.region",
-  realm: "alias.realm_slug",
-  name: "alias.normalized_name"
-});
+/** Holds while a `character_historic_aliases` row read as `alias` is suppressed. */
+export const aliasSuppressed = suppressionActive(characterColumns("alias"));
 
 /**
  * A run's stored `historic_alias_progress`, without the former names under an

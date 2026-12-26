@@ -153,6 +153,69 @@ describe("application suppression policy", () => {
     expect(enqueued).toHaveLength(0);
   });
 
+  const spelt = {
+    region: "eu",
+    realm: "twisting-nether",
+    name: "éxample"
+  } as const;
+  const spellings = [
+    { ...spelt, realm: "twistingnether" },
+    { ...spelt, realm: "twisting--nether-" },
+    { ...spelt, name: spelt.name.normalize("NFD") }
+  ];
+
+  it.each(spellings)(
+    "compares $realm/$name in one canonical spelling",
+    async (key) => {
+      await repositories.suppressions.suppress(spelt, "private reason", null);
+
+      await expect(repositories.suppressions.isActive(key, now)).resolves.toBe(
+        true
+      );
+      // Answered as asked, because callers match the answer to their own keys.
+      await expect(
+        repositories.suppressions.listActive([key, root], now)
+      ).resolves.toEqual([key]);
+      await expect(
+        service.create({
+          characterUrl: `https://raider.io/characters/${key.region}/${key.realm}/${encodeURIComponent(key.name)}`,
+          headers: new Headers({ "x-real-ip": "203.0.113.8" })
+        })
+      ).resolves.toEqual({ kind: "not_found", code: "suppressed_character" });
+      expect(enqueued).toHaveLength(0);
+
+      await repositories.suppressions.suppress(spelt, "expired", new Date(0));
+      await expect(repositories.suppressions.isActive(key, now)).resolves.toBe(
+        false
+      );
+    }
+  );
+
+  it.each(spellings)(
+    "hides a snapshot and group stored as $realm/$name",
+    async (key) => {
+      const run = await repositories.runs.createOrReuse(key, "anonymous");
+      await repositories.snapshots.create({
+        runId: run.id,
+        rootKey: key,
+        state: "complete",
+        limitationCode: null,
+        refreshedAt: now,
+        characters: [observation(key, "Example", "input")]
+      });
+      await expect(
+        repositories.snapshots.getCurrent(key)
+      ).resolves.not.toBeNull();
+      await expect(
+        repositories.groupReads.read(key, now)
+      ).resolves.not.toBeNull();
+
+      await repositories.suppressions.suppress(spelt, "private reason", null);
+      await expect(repositories.snapshots.getCurrent(key)).resolves.toBeNull();
+      await expect(repositories.groupReads.read(key, now)).resolves.toBeNull();
+    }
+  );
+
   it("hides a pre-existing job after its root is suppressed", async () => {
     // Break caught: the job endpoint could keep disclosing a removed character URL.
     await repositories.suppressions.suppress(

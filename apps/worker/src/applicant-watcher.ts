@@ -1,5 +1,10 @@
 import type { Pool, PoolClient } from "pg";
-import type { DiscoveryQueue, Repositories } from "@slashwho/database";
+import {
+  characterColumns,
+  sameCharacterSpelling,
+  type DiscoveryQueue,
+  type Repositories
+} from "@slashwho/database";
 import { startApplicantCollection } from "@slashwho/application";
 import type { CharacterKey, RaiderIoGateway } from "@slashwho/domain";
 import type { WarcraftLogsGateway } from "@slashwho/warcraftlogs";
@@ -74,8 +79,12 @@ export async function wasSuppressedAt(
   at: Date
 ): Promise<boolean> {
   const result = await pool.query(
-    `SELECT 1 FROM applicant_suppression_history
-     WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3
+    `SELECT 1 FROM applicant_suppression_history history
+     WHERE ${sameCharacterSpelling(characterColumns("history"), {
+       region: "$1::text",
+       realm: "$2::text",
+       name: "$3::text"
+     })}
        AND suppressed_at <= $4 AND (expires_at IS NULL OR expires_at > $4)
        AND (ended_at IS NULL OR ended_at > $4)
      LIMIT 1`,

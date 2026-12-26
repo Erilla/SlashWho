@@ -18,6 +18,7 @@ import { lockRebuildShared, lockGroups } from "./character-connections";
 import { lockFingerprintSweeps } from "./locks";
 import { CAPPED_SWEEP_LIMITATION } from "./fingerprint-sweeps";
 import { type SweepFacts, sweepProgress } from "./sweep-progress";
+import { suppressionActive } from "./suppression-sql";
 
 export const activeRunSql = "('queued', 'running', 'retrying')";
 
@@ -121,10 +122,10 @@ export function createDiscoveryRunRepositories(
           );
 
           const suppression = await client.query(
-            `SELECT 1 FROM suppressed_characters
-             WHERE region = $1 AND realm_slug = $2 AND normalized_name = $3
-               AND (expires_at IS NULL OR expires_at > $4)
-             LIMIT 1`,
+            `SELECT 1 WHERE ${suppressionActive(
+              { region: "$1::text", realm: "$2::text", name: "$3::text" },
+              "$4::timestamptz"
+            )}`,
             [input.key.region, input.key.realm, input.key.name, input.at]
           );
           if (suppression.rowCount === 1) {

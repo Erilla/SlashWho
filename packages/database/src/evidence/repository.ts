@@ -2,6 +2,7 @@ import type { CharacterKey } from "@slashwho/domain";
 import type { Pool, PoolClient } from "pg";
 import { createRosterProfileResolutionRepository } from "../roster-profile-resolutions";
 import { chargeCallerBucket } from "../caller-bucket";
+import { characterColumns, suppressionActive } from "../suppression-sql";
 import { runCorrelationId } from "../correlation-id";
 import { lockCharacterEvidence } from "../locks";
 import {
@@ -42,11 +43,7 @@ import {
   CURRENT_RAIDER_IO_TIER_READ_VERSION,
   isEvidenceFresh
 } from "./freshness";
-import {
-  aliasSuppressed,
-  collectableAliasProgress,
-  suppressionActive
-} from "./former-names";
+import { aliasSuppressed, collectableAliasProgress } from "./former-names";
 import {
   loadCompletedEvidence,
   killEvidenceIsHydrated,
@@ -533,7 +530,7 @@ export function createEvidenceRepositories(
                 AND character.region = $1 AND character.realm_slug = $2
                 AND character.normalized_name = $3
                 AND alias.region = $4 AND alias.realm_slug = $5
-                AND alias.normalized_name = $6
+                AND normalize(alias.normalized_name, NFC) = normalize($6, NFC)
                 AND NOT ${aliasSuppressed}`,
             [
               key.region,
@@ -544,11 +541,13 @@ export function createEvidenceRepositories(
               alias.name
             ]
           );
-          if (result.rowCount === 1) {
+          // Two rows when the name was stored in both forms of an accent.
+          const removed = (result.rowCount ?? 0) > 0;
+          if (removed) {
             await invalidateHistoricAliasKillScan(client, key);
             await requestHistoricAliasRecollection(client, key);
           }
-          return result.rowCount === 1 ? "removed" : "missing";
+          return removed ? "removed" : "missing";
         });
       },
       reserve: (input, measureReadStep) =>
@@ -1013,14 +1012,7 @@ export function createEvidenceRepositories(
              LEFT JOIN character_evidence_run_phases phases
                ON phases.run_id = runs.id
             WHERE runs.id = ANY($1::uuid[])
-              AND NOT EXISTS (
-                SELECT 1 FROM suppressed_characters suppressed
-                 WHERE suppressed.region = runs.region
-                   AND suppressed.realm_slug = runs.realm_slug
-                   AND suppressed.normalized_name = runs.normalized_name
-                   AND (suppressed.expires_at IS NULL
-                        OR suppressed.expires_at > $2)
-              )
+              AND NOT ${suppressionActive(characterColumns("runs"), "$2")}
             GROUP BY runs.id, runs.status, runs.limitation_code`,
           [ids, at]
         );

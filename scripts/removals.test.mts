@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { parseRemovalOperation } from "./removals.mts";
+import { parseRemovalOperation, removalWarnings } from "./removals.mts";
 
 it("accepts the documented pnpm separator before the removal command", () => {
   // Break caught: pnpm forwards the literal `--`, so the documented maintainer
@@ -71,4 +71,17 @@ it("refuses operations without a command, character, or reason", () => {
       "r".repeat(129)
     ])
   ).toThrow("removal_reason_invalid");
+});
+
+it("warns about a spelling no stored character has", () => {
+  // Break caught: a mistyped name was reported active with nothing to say that
+  // it matched no character.
+  const result = { command: "add", active: true, stored: true } as const;
+  expect(removalWarnings(result)).toEqual([]);
+  expect(removalWarnings({ ...result, stored: false })).toEqual([
+    expect.stringContaining("check the spelling")
+  ]);
+  expect(removalWarnings({ ...result, command: "expire" })).toEqual([
+    expect.stringContaining("another spelling")
+  ]);
 });

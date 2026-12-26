@@ -61,6 +61,30 @@ function canonicalIdentity(key: {
   return `${key.region}/${key.realm}/${key.name}`;
 }
 
+/**
+ * What a maintainer should check about a result. `stored` is whether a
+ * character is stored under exactly this spelling, and never changes the
+ * outcome: a removal may be made before a character is first searched.
+ */
+export function removalWarnings(result: {
+  command: Command;
+  active: boolean;
+  stored: boolean;
+}): string[] {
+  const warnings: string[] = [];
+  if (!result.stored) {
+    warnings.push(
+      "warning: no stored character has exactly this region, realm and name; check the spelling"
+    );
+  }
+  if (result.command === "expire" && result.active) {
+    warnings.push(
+      "warning: still suppressed by a removal stored under another spelling; expire that one too"
+    );
+  }
+  return warnings;
+}
+
 async function main(): Promise<void> {
   const operation = parseRemovalOperation(process.argv.slice(2));
   const databaseUrl = process.env.DATABASE_URL;
@@ -88,6 +112,14 @@ async function main(): Promise<void> {
     process.stdout.write(
       `${JSON.stringify({ character: canonicalIdentity(key), active })}\n`
     );
+    const stored = await repositories.characters.find(key);
+    for (const warning of removalWarnings({
+      command: operation.command,
+      active,
+      stored
+    })) {
+      process.stderr.write(`${warning}\n`);
+    }
     if (operation.command === "verify" && !active) process.exitCode = 2;
   } finally {
     await pool.end();

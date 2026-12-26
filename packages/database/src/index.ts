@@ -32,6 +32,7 @@ export {
   WORKER_POOL_MAX
 } from "./connection-budget";
 export { createPostgresRepositories } from "./postgres-repositories";
+export { characterColumns, sameCharacterSpelling } from "./suppression-sql";
 export type { GroupRead, GroupReadRepository } from "./group-reads";
 export type { SweepProgress } from "./sweep-progress";
 export type { EvidenceRunWait, EvidenceWaitRepository } from "./evidence-waits";

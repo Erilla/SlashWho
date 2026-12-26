@@ -2,6 +2,7 @@ import type { CharacterKey } from "@slashwho/domain";
 import type { Pool, PoolClient } from "pg";
 import { activeRunSql } from "./discovery-runs";
 import { finishFingerprintSweep } from "./fingerprint-sweeps";
+import { characterColumns, suppressionActive } from "./suppression-sql";
 import { lockFingerprintSweeps, lockRoot } from "./locks";
 import {
   type SnapshotCharacterRow,
@@ -85,14 +86,7 @@ export async function loadSnapshots(
     FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(id, position)
     JOIN snapshots s ON s.id = requested.id
     JOIN characters root ON root.id = s.root_character_id
-    WHERE NOT EXISTS (
-        SELECT 1
-        FROM suppressed_characters suppression
-        WHERE suppression.region = root.region
-          AND suppression.realm_slug = root.realm_slug
-          AND suppression.normalized_name = root.normalized_name
-          AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-      )
+    WHERE NOT ${suppressionActive(characterColumns("root"))}
     ORDER BY requested.position`,
     [ids]
   );
@@ -119,14 +113,7 @@ export async function loadSnapshots(
     FROM snapshot_characters membership
     JOIN characters character ON character.id = membership.character_id
     WHERE membership.snapshot_id = ANY($1::uuid[])
-      AND NOT EXISTS (
-        SELECT 1
-        FROM suppressed_characters suppression
-        WHERE suppression.region = character.region
-          AND suppression.realm_slug = character.realm_slug
-          AND suppression.normalized_name = character.normalized_name
-          AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-      )
+      AND NOT ${suppressionActive(characterColumns("character"))}
     ORDER BY membership.snapshot_id, membership.display_order`,
     [snapshotResult.rows.map((row) => row.id)]
   );
@@ -517,13 +504,7 @@ export function createSnapshotRepositories(
              AND root.realm_slug = $2
              AND root.normalized_name = $3
              AND run.status = 'complete'
-             AND NOT EXISTS (
-               SELECT 1 FROM suppressed_characters suppression
-               WHERE suppression.region = root.region
-                 AND suppression.realm_slug = root.realm_slug
-                 AND suppression.normalized_name = root.normalized_name
-                 AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-             )
+             AND NOT ${suppressionActive(characterColumns("root"))}
            ORDER BY snapshot.refreshed_at DESC, snapshot.id DESC
            LIMIT 1`,
           [key.region, key.realm, key.name]
@@ -591,13 +572,7 @@ export function createSnapshotRepositories(
              )
              AND (root.region, root.realm_slug, root.normalized_name)
                  <> ($1, $2, $3)
-             AND NOT EXISTS (
-               SELECT 1 FROM suppressed_characters suppression
-               WHERE suppression.region = root.region
-                 AND suppression.realm_slug = root.realm_slug
-                 AND suppression.normalized_name = root.normalized_name
-                 AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-             )
+             AND NOT ${suppressionActive(characterColumns("root"))}
            ORDER BY root.region, root.realm_slug, root.normalized_name`,
           [key.region, key.realm, key.name]
         );
@@ -641,13 +616,7 @@ export function createSnapshotRepositories(
                FROM snapshot_characters membership
                JOIN characters member ON member.id = membership.character_id
                WHERE membership.snapshot_id = snapshot.id
-                 AND NOT EXISTS (
-                   SELECT 1 FROM suppressed_characters member_suppression
-                   WHERE member_suppression.region = member.region
-                     AND member_suppression.realm_slug = member.realm_slug
-                     AND member_suppression.normalized_name = member.normalized_name
-                     AND (member_suppression.expires_at IS NULL OR member_suppression.expires_at > now())
-                 )
+                 AND NOT ${suppressionActive(characterColumns("member"))}
              ) AS character_count
            FROM snapshots snapshot
            JOIN characters root ON root.id = snapshot.root_character_id
@@ -656,13 +625,7 @@ export function createSnapshotRepositories(
              AND root.realm_slug = $2
              AND root.normalized_name = $3
              AND run.status = 'complete'
-             AND NOT EXISTS (
-               SELECT 1 FROM suppressed_characters root_suppression
-               WHERE root_suppression.region = root.region
-                 AND root_suppression.realm_slug = root.realm_slug
-                 AND root_suppression.normalized_name = root.normalized_name
-                 AND (root_suppression.expires_at IS NULL OR root_suppression.expires_at > now())
-             )
+             AND NOT ${suppressionActive(characterColumns("root"))}
              ${cursorClause}
            ORDER BY snapshot.refreshed_at DESC, snapshot.id DESC
            LIMIT ${limitParameter}`,

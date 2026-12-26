@@ -11,6 +11,11 @@ import type { Repositories } from "./repositories";
 import { one, withConsistentRead, withTransaction } from "./sql";
 import { createGroupEdits } from "./group-edits";
 import { loadRootsInProgress } from "./group-reads";
+import {
+  characterColumns,
+  connectedColumns,
+  suppressionActive
+} from "./suppression-sql";
 
 export function createSmallStoreRepositories(
   pool: Pool
@@ -188,13 +193,7 @@ export function createSmallStoreRepositories(
            WHERE owner.region = $1
              AND owner.realm_slug = $2
              AND owner.normalized_name = $3
-             AND NOT EXISTS (
-               SELECT 1 FROM suppressed_characters suppression
-               WHERE suppression.region = connection.connected_region
-                 AND suppression.realm_slug = connection.connected_realm_slug
-                 AND suppression.normalized_name = connection.connected_normalized_name
-                 AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-             )
+             AND NOT ${suppressionActive(connectedColumns("connection"))}
            ORDER BY connection.created_at,
                     connection.connected_region,
                     connection.connected_realm_slug,
@@ -293,12 +292,10 @@ export function createSmallStoreRepositories(
 
       async isActive(key, at = new Date()) {
         const result = await pool.query(
-          `SELECT 1 FROM suppressed_characters
-           WHERE region = $1
-             AND realm_slug = $2
-             AND normalized_name = $3
-             AND (expires_at IS NULL OR expires_at > $4)
-           LIMIT 1`,
+          `SELECT 1 WHERE ${suppressionActive(
+            { region: "$1::text", realm: "$2::text", name: "$3::text" },
+            "$4::timestamptz"
+          )}`,
           [key.region, key.realm, key.name, at]
         );
         return result.rowCount === 1;
@@ -311,12 +308,13 @@ export function createSmallStoreRepositories(
           realm: string;
           name: string;
         }>(
-          `SELECT region, realm_slug AS realm, normalized_name AS name
-           FROM suppressed_characters
-           WHERE (region, realm_slug, normalized_name) IN (
-               SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
-             )
-             AND (expires_at IS NULL OR expires_at > $4)`,
+          // Answers with the keys as asked for, which callers match by, not
+          // as the suppression spells them.
+          `SELECT asked.region, asked.realm_slug AS realm,
+                  asked.normalized_name AS name
+             FROM unnest($1::text[], $2::text[], $3::text[])
+                    AS asked(region, realm_slug, normalized_name)
+            WHERE ${suppressionActive(characterColumns("asked"), "$4::timestamptz")}`,
           [
             keys.map((key) => key.region),
             keys.map((key) => key.realm),
@@ -415,13 +413,7 @@ export function createSmallStoreRepositories(
                ON root.region = search.region
               AND root.realm_slug = search.realm_slug
               AND root.normalized_name = search.normalized_name
-             WHERE NOT EXISTS (
-               SELECT 1 FROM suppressed_characters suppression
-               WHERE suppression.region = search.region
-                 AND suppression.realm_slug = search.realm_slug
-                 AND suppression.normalized_name = search.normalized_name
-                 AND (suppression.expires_at IS NULL OR suppression.expires_at > now())
-             )
+             WHERE NOT ${suppressionActive(characterColumns("search"))}
              ORDER BY search.searched_at DESC, search.region, search.realm_slug,
                       search.normalized_name
              LIMIT $1`,
