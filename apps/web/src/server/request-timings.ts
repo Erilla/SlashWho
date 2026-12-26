@@ -44,6 +44,7 @@ export const webRequestEndpoints: ReadonlySet<string> = new Set([
   "dossier_connection_removal",
   "dossier_evidence_runs",
   "dossier_historic_alias",
+  "dossier_load",
   "dossier_recent_searches",
   "dossier_refresh",
   "dossier_research_status",
