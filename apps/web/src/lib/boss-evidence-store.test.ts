@@ -261,3 +261,39 @@ describe("createBossEvidenceStore", () => {
     expect(store.get(ansurek).state).toBe("ready");
   });
 });
+
+describe("evidence that carries every kill of a frozen dossier (#837)", () => {
+  const later = "2025-01-21T20:30:00.000Z";
+  const kill = (at: string) => ({
+    killedAt: at,
+    guild: null,
+    historicWorldRank: null,
+    reportUrl,
+    characters: [],
+    parses: []
+  });
+
+  it("is held to the kills it carries, not the few the dossier lists", async () => {
+    const { store, reads } = setUp();
+    store.shown(dossier("demo"));
+    store.open(ansurek);
+    const read = {
+      ...evidence("demo"),
+      kills: [later, killedAt].flatMap((at) => evidence("demo", at).kills),
+      firstKills: [kill(later), kill(killedAt)]
+    };
+    await reads[0]!.answer({ kind: "ready", evidence: read });
+    expect(store.get(ansurek)).toEqual({ state: "ready", evidence: read });
+  });
+
+  it("is refused when its reports are listed against other kills", async () => {
+    const { store, reads } = setUp();
+    store.shown(dossier("demo"));
+    store.open(ansurek);
+    await reads[0]!.answer({
+      kind: "ready",
+      evidence: { ...evidence("demo"), firstKills: [kill(later)] }
+    });
+    expect(store.get(ansurek).state).toBe("updating");
+  });
+});

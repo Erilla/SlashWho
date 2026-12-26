@@ -3,11 +3,21 @@ import type {
   DossierBossEvidence
 } from "@slashwho/contracts";
 
-type BossEvidence = Pick<DossierBossEvidence, "kills" | "wipes">;
+type Boss = ApplicantDossier["raids"][number]["bosses"][number];
+type Kill = Extract<Boss, { state: "kill" }>["firstKills"][number];
+
+type AllKills = Readonly<{
+  /** Every kill `kills` is listed against, where the dossier left some out. */
+  firstKills?: readonly Kill[];
+}>;
+
+export type BossEvidenceRead = DossierBossEvidence & AllKills;
+
+type BossEvidence = Pick<DossierBossEvidence, "kills" | "wipes"> & AllKills;
 
 /** What a read of one boss's evidence answered. */
 export type BossEvidenceAnswer =
-  | Readonly<{ kind: "ready"; evidence: DossierBossEvidence }>
+  | Readonly<{ kind: "ready"; evidence: BossEvidenceRead }>
   /** The dossier on show is no longer the one the server would show. */
   | Readonly<{ kind: "stale" }>
   | Readonly<{ kind: "rate_limited"; retryAt: number | null }>
@@ -41,14 +51,19 @@ export type BossEvidenceState =
 const LOADING: BossEvidenceState = { state: "loading" };
 const UPDATING: BossEvidenceState = { state: "updating" };
 
-function withoutRosters({ kills, wipes }: BossEvidence): BossEvidence {
+function withoutRosters({
+  kills,
+  wipes,
+  firstKills
+}: BossEvidence): BossEvidence {
   return {
+    ...(firstKills ? { firstKills } : {}),
+    wipes,
     kills: kills.map(({ killedAt, reportUrl, reports }) => ({
       killedAt,
       reportUrl,
       reports
-    })),
-    wipes
+    }))
   };
 }
 
@@ -60,12 +75,12 @@ function withoutRosters({ kills, wipes }: BossEvidence): BossEvidence {
 function belongsTo(
   dossier: ApplicantDossier,
   { raidId, bossId }: BossRef,
-  { kills }: BossEvidence
+  { kills, firstKills }: BossEvidence
 ): boolean {
   const boss = dossier.raids
     .find((raid) => raid.raidId === raidId)
     ?.bosses.find((item) => item.bossId === bossId);
-  const shown = boss?.state === "kill" ? boss.firstKills : [];
+  const shown = firstKills ?? (boss?.state === "kill" ? boss.firstKills : []);
   return (
     shown.length === kills.length &&
     shown.every(
@@ -89,6 +104,11 @@ export type BossEvidenceStore = Readonly<{
   retry: (boss: BossRef) => void;
   /** A full read has put this dossier on show, in place of any before it. */
   shown: (dossier: ApplicantDossier) => void;
+  /**
+   * Set where the dossier lists only the kills its closed cards can lead with,
+   * so a panel must not pass them off as all of them before its read (#837).
+   */
+  leadingKillsOnly?: boolean;
 }>;
 
 const idOf = ({ raidId, bossId }: BossRef) => `${raidId}\0${bossId}`;
@@ -96,7 +116,8 @@ const idOf = ({ raidId, bossId }: BossRef) => `${raidId}\0${bossId}`;
 export function createBossEvidenceStore(
   load: BossEvidenceLoader,
   /** Reads the dossier again; false when that put nothing newer on show. */
-  reread: () => Promise<boolean>
+  reread: () => Promise<boolean>,
+  { leadingKillsOnly = false }: Readonly<{ leadingKillsOnly?: boolean }> = {}
 ): BossEvidenceStore {
   const listeners = new Set<() => void>();
   const entries = new Map<string, BossEvidenceState>();
@@ -185,6 +206,7 @@ export function createBossEvidenceStore(
   }
 
   return {
+    leadingKillsOnly,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
