@@ -282,7 +282,7 @@ const allowlist = new Set([
 // The one web record that names a character (#881): the canonical key the
 // worker's `discovery_run` logs for the same `runId`, and whether the run was
 // already active. Kept on this event alone, so no `http_request` can carry them.
-const eventFields = new Map([
+export const eventFields: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [
     "connected_character_sweep_queued",
     new Set(["region", "realm", "name", "reused"])

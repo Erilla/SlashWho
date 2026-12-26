@@ -2343,6 +2343,7 @@ describe("discovery job handler", () => {
         region: "eu",
         realm: "silvermoon",
         name: "root",
+        startedFrom: null,
         attempt: 1,
         outcome: "character_not_found",
         state: null,
