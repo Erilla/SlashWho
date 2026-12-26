@@ -2074,6 +2074,8 @@ export interface FingerprintSweepRepository {
      */
     runId: string;
     limitationCode: string | null;
+    /** How many of that run's cycles have published (#883). */
+    publishedCycles: number;
   } | null>;
   /**
    * Counts one continuation cycle that re-enqueued without advancing the
@@ -2640,6 +2642,8 @@ export interface Repositories {
   groupReads: GroupReadRepository;
   /** Optional so test repositories need not carry it; waits then show no time. */
   evidenceWaits?: import("./evidence-waits").EvidenceWaitRepository;
+  /** Optional for the same reason; a run without it records no cost. */
+  discoveryCycleCosts?: import("./discovery-cycle-costs").DiscoveryCycleCostRepository;
   fingerprintDeliveries?: import("./fingerprint-delivery").FingerprintDeliveryRepository;
   accountAuth: AccountAuthRepository;
   accountMail: AccountMailRepository;

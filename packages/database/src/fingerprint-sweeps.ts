@@ -652,11 +652,22 @@ export function createFingerprintSweepRepositories(
           resume_excluded_tournament_characters: unknown;
           resume_snapshot_id: string | null;
           discovery_run_id: string | null;
+          published_cycles: number;
         }>(
+          // The root narrows the count to an indexed read.
           `SELECT state.resume_after, state.resume_limitation_code,
                   state.resume_historical_guilds,
                   state.resume_excluded_tournament_characters,
-                  state.resume_snapshot_id, snapshot.discovery_run_id
+                  state.resume_snapshot_id, snapshot.discovery_run_id,
+                  (SELECT count(*)::int
+                     FROM fingerprint_sweep_admissions admission
+                     JOIN fingerprint_sweep_reservations reservation
+                       ON reservation.admission_id = admission.id
+                    WHERE admission.region = state.region
+                      AND admission.realm_slug = state.realm_slug
+                      AND admission.normalized_name = state.normalized_name
+                      AND admission.discovery_run_id = snapshot.discovery_run_id
+                      AND reservation.published) AS published_cycles
            FROM fingerprint_sweep_states state
            LEFT JOIN snapshots snapshot
              ON snapshot.id = state.resume_snapshot_id
@@ -681,7 +692,8 @@ export function createFingerprintSweepRepositories(
           ),
           excludedTournamentCharacterIds: stringArrayFromDatabase(
             row.resume_excluded_tournament_characters
-          )
+          ),
+          publishedCycles: row.published_cycles
         };
       },
 

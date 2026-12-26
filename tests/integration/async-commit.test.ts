@@ -300,6 +300,38 @@ describe("commits that do not wait for the disk", () => {
     ).toEqual([{ setting: "off", written: ["character_evidence_run_costs"] }]);
   });
 
+  it("records what a discovery cycle cost without waiting", async () => {
+    const { runId, reservationId } = await admitted();
+    expect(
+      await commitsOf(() =>
+        repositories.discoveryCycleCosts!.record({
+          runId,
+          reservationId,
+          attempt: 1,
+          continuation: false,
+          cycleIndex: 1,
+          outcome: "snapshot",
+          failure: null,
+          failureStatus: null,
+          requestsUsed: 1,
+          historicalGuilds: null,
+          eligibleCandidates: null,
+          remainingCandidates: null,
+          durationMs: 1,
+          queueWaitMs: null,
+          setupMs: null,
+          sweepMs: null,
+          blizzardCalls: null,
+          blizzardCallMs: null,
+          blizzardMaxCallMs: null,
+          blizzardLimiterWaitMs: null,
+          dbCalls: null,
+          dbMs: null
+        })
+      )
+    ).toEqual([{ setting: "off", written: ["discovery_cycle_costs"] }]);
+  });
+
   it("waits when Cutting Edges are read, alone or beside other moves", async () => {
     // Break caught: the dossier takes "Cutting Edges collected" from this
     // stored step for as long as the run is the newest, and nothing after it

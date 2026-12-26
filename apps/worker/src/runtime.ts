@@ -129,14 +129,15 @@ const STALE_ACTIVE_EVIDENCE_CREDENTIAL_RETENTION_MS = 6 * 60 * 60_000;
  */
 const ABANDONED_EVIDENCE_RUN_RETENTION_MS = 8 * 60 * 60_000;
 /**
- * How long a run's recorded points spend is kept (#342). Four weeks, and
+ * How long a run's recorded cost is kept: an evidence attempt's points spend
+ * (#342) and a discovery cycle's figures (#883). Four weeks, and
  * deliberately weeks rather than years: the question this table answers is
  * always "what does a run cost *now*", and a row older than this describes a
  * configuration that no longer runs. Keeping those would re-open the trap the
  * table was built to close -- a budget re-derived from measurements of a
  * deployment nobody is running any more.
  */
-const EVIDENCE_RUN_COST_RETENTION_MS = 28 * 24 * 60 * 60_000;
+const RUN_COST_RETENTION_MS = 28 * 24 * 60 * 60_000;
 /**
  * How long a run nothing has ever touched -- no job id, never claimed -- may
  * stay active before recovery releases it. `reserve` inserts the row and
@@ -1516,6 +1517,7 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
     | undefined;
   let removedCollectionStages: number | undefined;
   let removedRunCosts: number | undefined;
+  let removedDiscoveryCycleCosts: number | undefined;
   let expired: Awaited<ReturnType<typeof cleanupExpired>> | undefined;
   let recoveredSearches: number | undefined;
   // On the injected logger rather than console.info: this record passes
@@ -1531,6 +1533,7 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
       activeRunKeysCleared: clearedCredentials?.active,
       removedCollectionStages,
       removedRunCosts,
+      removedDiscoveryCycleCosts,
       removedRateLimits: expired?.rateLimits,
       removedNegativeCache: expired?.negativeCache,
       removedSuppressions: expired?.suppressions,
@@ -1555,9 +1558,11 @@ async function cacheCleanup(context: WorkerContext): Promise<void> {
     // left to hold a copy of the evidence indefinitely.
     removedCollectionStages =
       await repositories.evidence.clearSettledCollectionStages();
-    removedRunCosts = await repositories.evidence.clearExpiredRunCosts(
-      new Date(Date.now() - EVIDENCE_RUN_COST_RETENTION_MS)
-    );
+    const costCutoff = new Date(Date.now() - RUN_COST_RETENTION_MS);
+    removedRunCosts =
+      await repositories.evidence.clearExpiredRunCosts(costCutoff);
+    removedDiscoveryCycleCosts =
+      await repositories.discoveryCycleCosts?.clearExpired(costCutoff);
     recoveredSearches = await recoverPendingSearches(repositories, queue);
   } catch (error) {
     record({ error });

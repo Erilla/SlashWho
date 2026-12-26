@@ -155,6 +155,13 @@ export type DiscoverFingerprintMatchesOptions = {
    * they ended. For measuring only.
    */
   onSetupSettled?: () => void;
+  /**
+   * How many candidates this sweep has to read, once its rosters are read, and
+   * how many of them are past the cursor it ends with. Called when they are
+   * listed, with every one still remaining, and again if the sweep succeeds.
+   * Never called by a sweep that ended before listing any. For measuring only.
+   */
+  onCandidates?: (count: { eligible: number; remaining: number }) => void;
   /** How long to wait before a failed read's one retry. Jittered by default. */
   retryDelayMs?: () => number;
 };
@@ -617,6 +624,10 @@ export async function discoverFingerprintMatches(
       seen.add(candidateId);
       eligible.push({ candidate, id: candidateId });
     }
+    options.onCandidates?.({
+      eligible: eligible.length,
+      remaining: eligible.length
+    });
 
     const verifiedRootFingerprint = rootFingerprint;
     const concurrency = readConcurrency(options.readConcurrency);
@@ -754,10 +765,12 @@ export async function discoverFingerprintMatches(
 
     // The cursor stops at the first candidate whose read never completed, so
     // the next sweep resumes there rather than skipping it.
-    for (const result of settled) {
+    let sweptThrough = 0;
+    for (const [index, result] of settled.entries()) {
       if (result === undefined || result.kind === "unread") break;
       if (result.kind === "skipped") continue;
       lastSweptId = result.id;
+      sweptThrough = index + 1;
       if (result.match) matches.push(result.match);
     }
 
@@ -791,6 +804,10 @@ export async function discoverFingerprintMatches(
     matches = matches.filter(
       (match) => !suppressedMatches.has(canonicalCharacterId(match.key))
     );
+    options.onCandidates?.({
+      eligible: eligible.length,
+      remaining: capped ? eligible.length - sweptThrough : 0
+    });
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason;
     if (isFingerprintCapReached(error)) {

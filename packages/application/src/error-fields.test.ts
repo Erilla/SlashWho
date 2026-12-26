@@ -67,6 +67,8 @@ const preservedCodes = [
   "character_terminal_tier_time_invalid",
   "concurrency_limit_invalid",
   "database_url_required",
+  "discovery_cycle_cost_cutoff_invalid",
+  "discovery_cycle_cost_record_timed_out",
   "discovery_queue_enqueue_not_created",
   "discovery_queue_not_ready",
   "discovery_queue_stop_timeout",
