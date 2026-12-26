@@ -41,6 +41,8 @@ export function fingerprintFromBytes(body: ArrayBuffer): ParsedFingerprint {
 /** Parses an achievements body, wherever the work runs. */
 export interface FingerprintParser {
   parse(body: ArrayBuffer): Promise<ParsedFingerprint>;
+  /** Parses handed to a thread and not yet answered, across every thread. */
+  pendingParses?(): number;
 }
 
 /**
@@ -60,7 +62,6 @@ export type ParserThreadUsage = {
 export interface FingerprintParserPool extends FingerprintParser {
   /** Ends the pool's threads. Parsing after this runs on the calling thread. */
   close(): Promise<void>;
-  /** Parses handed to a thread and not yet answered, across every thread. */
   pendingParses(): number;
   /**
    * The threads' cumulative event-loop time. A thread that dies counts up to

@@ -241,6 +241,18 @@ p95 values three to five times the p50 in the shell phase and in the
 stored-keys scenario at 150 ms. The rerun above was steady, so treat a single
 run's p95 with care.
 
+### What visitors measure
+
+Issue #795. Everything above comes from the profiler on one machine. Each
+dossier page view on `test` now also reports its own figures, as
+`client_dossier_load` events; see
+[dossier page loads](../operations/dossier-page-loads.md) for the fields and
+the command that adds them up.
+
+No baseline has been recorded yet. It needs the deployed page, and goes here:
+one table for each group the command prints, with the date, the commit and the
+number of views.
+
 ## Where the time goes
 
 1. **Before the read starts: about 80 ms after the shell, and about 110–120 ms

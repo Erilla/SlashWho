@@ -36,6 +36,10 @@ includes the wait for a connection, and `raiderio_rankings_ms` is
 `raiderIoRankingsMs`. `cache_failures` counts only requests that had at least
 one, because the line leaves the field out otherwise.
 
+`dossier_load` (#795) is the exception to one line a request: anyone can call
+it, so its lines are bounded and only this table counts every request. See
+[dossier page loads](dossier-page-loads.md).
+
 ## Why a histogram
 
 Percentiles from separate hours or processes cannot be averaged. Histogram

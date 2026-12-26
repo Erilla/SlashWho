@@ -120,6 +120,20 @@ function fromAnswer(
           ? `searched recently; again after ${formatTime(character.searchableAgainAt)}`
           : "searched recently"
       };
+    // Not "recently": it was searched days ago, and is not searched again
+    // because that search went through the tier and found nothing (#851).
+    case "settled":
+      return {
+        standing: "searched",
+        status: [
+          character.searchedAt
+            ? `searched ${formatTime(character.searchedAt)} and nothing was found in this tier`
+            : "already searched and nothing was found in this tier",
+          ...(character.searchableAgainAt
+            ? [`again after ${formatTime(character.searchableAgainAt)}`]
+            : [])
+        ].join("; ")
+      };
     case "busy":
       return {
         standing: "skipped",
