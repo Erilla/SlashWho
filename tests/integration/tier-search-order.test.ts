@@ -181,7 +181,7 @@ describe("ordering and settling a tier search press", () => {
       },
       tierSearch: {
         raidId: tier,
-        outcome: (options.outcome ?? "complete") as "complete",
+        outcome: options.outcome ?? "complete",
         requests,
         guilds: requests > 0 ? 1 : 0,
         reportsHydrated: 0,
