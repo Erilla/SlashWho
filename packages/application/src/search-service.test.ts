@@ -288,6 +288,7 @@ function policyFixture(
       async markRetrying() {},
       async completeWithLiveSweepSnapshot() {},
       async recordGuildReadsDropped() {},
+      async markCompletionSeen() {},
       async fail() {},
       async find(id) {
         return activeRun?.id === id ? activeRun : null;
@@ -1194,6 +1195,110 @@ describe("job telemetry", () => {
       key,
       enqueuedAt: "2026-09-15T11:30:00.000Z"
     });
+  });
+});
+
+describe("completion seen by a page (#886)", () => {
+  const byPage = { seenByPage: true };
+  async function finished(
+    status: DiscoveryRun["status"],
+    completionSeenAt: Date | null = null,
+    logger?: StructuredLogger
+  ) {
+    const fixture = policyFixture(logger ? { logger } : {});
+    const created = await fixture.service.create(fixture.command);
+    if (created.kind !== "job") throw new Error("fixture_not_queued");
+    const { runs } = fixture.repositories;
+    const run = (await runs.find(created.jobId))!;
+    runs.find = async () => ({ ...run, status, completionSeenAt });
+    const mark = vi.spyOn(runs, "markCompletionSeen");
+    return { ...fixture, jobId: created.jobId, mark };
+  }
+
+  it.each(["complete", "failed"] as const)(
+    "records the first answer that the run is %s",
+    async (status) => {
+      const { service, jobId, mark } = await finished(status);
+      await service.getRun(jobId, undefined, byPage);
+      expect(mark).toHaveBeenCalledExactlyOnceWith(jobId);
+    }
+  );
+
+  it("writes nothing for a run already seen, still going, or asked after by another caller", async () => {
+    const seen = await finished("complete", now);
+    await seen.service.getRun(seen.jobId, undefined, byPage);
+    expect(seen.mark).not.toHaveBeenCalled();
+    for (const status of ["queued", "running", "retrying"] as const) {
+      const going = await finished(status);
+      await going.service.getRun(going.jobId, undefined, byPage);
+      expect(going.mark).not.toHaveBeenCalled();
+    }
+    const other = await finished("complete");
+    await other.service.getRun(other.jobId);
+    await other.service.getRun(other.jobId, undefined, { seenByPage: false });
+    expect(other.mark).not.toHaveBeenCalled();
+  });
+
+  it("answers without waiting for the write", async () => {
+    const { service, jobId, mark } = await finished("complete");
+    mark.mockReturnValue(new Promise(() => undefined));
+    await expect(
+      service.getRun(jobId, undefined, byPage)
+    ).resolves.toMatchObject({ status: "complete" });
+  });
+
+  it("answers when the write fails, and logs it by code alone", async () => {
+    const warn = vi.fn();
+    const { service, jobId, mark } = await finished("complete", null, {
+      info: vi.fn(),
+      warn,
+      error: vi.fn()
+    });
+    mark.mockRejectedValue(new Error("Fakename#1234 https://raider.io/x"));
+    await expect(
+      service.getRun(jobId, undefined, byPage)
+    ).resolves.toMatchObject({ status: "complete" });
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledExactlyOnceWith({
+        event: "search_completion_seen_failed",
+        errorName: "Error",
+        errorCode: null
+      })
+    );
+  });
+
+  it("names a visitor's search, a page's refresh, an added character and a sweep, but not the bot", async () => {
+    const startOf = async (
+      work: (fixture: ReturnType<typeof policyFixture>) => Promise<unknown>
+    ) => {
+      const fixture = policyFixture({
+        current: snapshot(new Date("2026-08-01T12:00:00.000Z"))
+      });
+      const reserve = vi.spyOn(
+        fixture.repositories.searchReservations,
+        "reserve"
+      );
+      await work(fixture);
+      return reserve.mock.calls[0]![0].startedFrom;
+    };
+    expect(await startOf((f) => f.service.create(f.command))).toBe("search");
+    for (const startedFrom of ["page", "connection"] as const)
+      expect(
+        await startOf((f) => f.service.create({ ...f.command, startedFrom }))
+      ).toBe(startedFrom);
+    expect(
+      await startOf((f) => f.service.scheduleConnectedCharacterSweep!(key))
+    ).toBe("sweep");
+    expect(
+      await startOf((f) =>
+        f.service.create({
+          ...f.command,
+          headers: new Headers({
+            authorization: `Bearer ${config.BOT_API_KEY}`
+          })
+        })
+      )
+    ).toBeUndefined();
   });
 });
 

@@ -60,10 +60,14 @@ function post(body: unknown): Request {
   });
 }
 
-function poll(jobId: string): Promise<Response> {
-  return GET(new Request("https://slashwho.example/api/dossiers/jobs/x"), {
-    params: Promise.resolve({ jobId })
-  });
+function poll(
+  jobId: string,
+  headers: Record<string, string> = {}
+): Promise<Response> {
+  return GET(
+    new Request("https://slashwho.example/api/dossiers/jobs/x", { headers }),
+    { params: Promise.resolve({ jobId }) }
+  );
 }
 
 function job(joinedExistingRun: boolean) {
@@ -217,6 +221,27 @@ describe("dossier_research_status's run id and job status (#885)", () => {
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(await response.json()).toEqual({ status, error: null });
       expect(mocks.getRun).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    [{ "sec-fetch-site": "same-origin" }, true],
+    [{ "sec-fetch-site": "same-origin", authorization: "Bearer key" }, false],
+    [{ authorization: "Bearer key" }, false],
+    [{ "sec-fetch-site": "cross-site" }, false],
+    // The address opened by hand, and a script.
+    [{ "sec-fetch-site": "none" }, false],
+    [{}, false]
+  ] as Array<[Record<string, string>, boolean]>)(
+    "tells a page's poll from another caller's: %j (#886)",
+    async (headers, seenByPage) => {
+      mocks.getRun.mockResolvedValue(storedRun("complete"));
+      await poll(runId, headers);
+      expect(mocks.getRun).toHaveBeenCalledExactlyOnceWith(
+        runId,
+        expect.anything(),
+        { seenByPage }
+      );
     }
   );
 

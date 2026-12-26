@@ -50,7 +50,8 @@ export type CreateSearchCommand = Readonly<{
   characterUrl: string;
   headers: Pick<Headers, "get">;
   correlationId?: string | undefined;
-  startedFrom?: "page" | undefined;
+  /** Absent for a visitor's own search. */
+  startedFrom?: "page" | "connection" | undefined;
 }>;
 
 /**
@@ -154,10 +155,15 @@ export interface SearchService {
     headers: Pick<Headers, "get">,
     scope?: MeasurementScope
   ): Promise<PublicReadAuthorizationResult>;
-  /** `scope` charges the run and suppression reads to the request's totals. */
+  /**
+   * `scope` charges the run and suppression reads to the request's totals.
+   * `seenByPage` says a visitor's page is asking, so the first answer that the
+   * run has finished is recorded (#886). Leave it out for any other caller.
+   */
   getRun(
     jobId: string,
-    scope?: MeasurementScope
+    scope?: MeasurementScope,
+    asker?: Readonly<{ seenByPage: boolean }>
   ): Promise<JobStatusResponse | null>;
   getCurrent(key: CharacterKey): Promise<CharacterResource | null>;
   getHistory(key: CharacterKey, cursor?: string): Promise<HistoryPage | null>;
@@ -284,6 +290,23 @@ export function createSearchService(options: {
       });
     pendingRootLookups.set(id, lookup);
     return lookup;
+  }
+
+  /**
+   * Never awaited, so it can neither delay nor fail the poll that calls it, and
+   * on the unmeasured repositories, because the request's totals may be written
+   * before it settles.
+   */
+  async function recordCompletionSeen(runId: string): Promise<void> {
+    try {
+      await options.repositories.runs.markCompletionSeen(runId);
+    } catch (error) {
+      logFailure(
+        options.logger,
+        { event: "search_completion_seen_failed" },
+        error
+      );
+    }
   }
 
   async function limitedRead(
@@ -466,6 +489,10 @@ export function createSearchService(options: {
         expiresAt: searchPolicy.expiresAt,
         at: searchPolicy.at,
         correlationId,
+        // A bot's run is named by its caller class instead.
+        ...(caller.callerClass === "anonymous"
+          ? { startedFrom: input.startedFrom ?? "search" }
+          : {}),
         freshnessCutoff: new Date(
           searchPolicy.at.getTime() -
             options.config.FRESHNESS_HOURS * 60 * 60 * 1_000
@@ -633,7 +660,7 @@ export function createSearchService(options: {
           };
     },
 
-    async getRun(jobId, scope) {
+    async getRun(jobId, scope, asker) {
       const repositories = scope
         ? measuredRepositories(options.repositories, scope)
         : options.repositories;
@@ -643,6 +670,15 @@ export function createSearchService(options: {
         (await repositories.suppressions.isActive(run.rootKey, now()))
       ) {
         return null;
+      }
+      // Only a run read back as unseen is written to, so a repeated poll costs
+      // no write.
+      if (
+        asker?.seenByPage &&
+        (run.status === "complete" || run.status === "failed") &&
+        run.completionSeenAt === null
+      ) {
+        void recordCompletionSeen(run.id);
       }
       return serializeJobStatus(run);
     },
@@ -706,6 +742,7 @@ export function createSearchService(options: {
           key,
           callerClass: "anonymous",
           callerBucketHash: "fingerprint-sweep-visit",
+          startedFrom: "sweep",
           limit: 1_000_000,
           expiresAt: new Date(at.getTime() + 3_600_000),
           at,

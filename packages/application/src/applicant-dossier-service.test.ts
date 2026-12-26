@@ -2117,6 +2117,7 @@ describe("applicant dossier service", () => {
         async markRetrying() {},
         async completeWithLiveSweepSnapshot() {},
         async recordGuildReadsDropped() {},
+        async markCompletionSeen() {},
         async fail() {},
         async find() {
           return null;
@@ -2445,6 +2446,7 @@ describe("applicant dossier service", () => {
 
     expect(search.create).toHaveBeenCalledWith(
       expect.objectContaining({
+        startedFrom: "connection",
         characterUrl: "https://raider.io/characters/eu/silvermoon/ryalts"
       }),
       scope

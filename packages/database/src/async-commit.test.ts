@@ -36,6 +36,7 @@ it("lists every write that commits without waiting for the disk (#1029)", () => 
     })
   );
   expect(writes.sort()).toEqual([
+    "discovery-runs.ts markCompletionSeen",
     "evidence/repository.ts markRaiderIoTierReads",
     "evidence/repository.ts markTerminalTiers",
     "evidence/repository.ts openRunCost",

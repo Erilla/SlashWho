@@ -368,6 +368,9 @@ function createMemoryRepositories(): Repositories {
         run.status = "complete";
         run.snapshotId = snapshotId;
       },
+      async markCompletionSeen() {
+        throw new Error("not used");
+      },
       async recordGuildReadsDropped(id) {
         if (!runs.has(id)) throw new Error("discovery_run_not_found");
       },

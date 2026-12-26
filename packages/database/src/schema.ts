@@ -122,9 +122,19 @@ export const discoveryRuns = pgTable(
     correlationId: uuid("correlation_id"),
     // When the run's sweep chain sealed (#884). `completed_at` is when cycle 1
     // published. Null until it seals, and on a run that sealed before this.
-    sweepSealedAt: timestamp("sweep_sealed_at", { withTimezone: true })
+    sweepSealedAt: timestamp("sweep_sealed_at", { withTimezone: true }),
+    // When a page following the run was first told it had finished (#886). Null
+    // means no page was recorded as seeing it, never that nobody did.
+    completionSeenAt: timestamp("completion_seen_at", { withTimezone: true }),
+    // What started the run: a `DiscoveryStart`. Null for the bot and the
+    // applicant watcher, which `caller_class` names, and on older rows.
+    startedFrom: text("started_from")
   },
   (table) => [
+    check(
+      "discovery_runs_started_from_check",
+      sql`${table.startedFrom} IN ('search', 'page', 'connection', 'sweep')`
+    ),
     uniqueIndex("discovery_runs_one_active_root_idx")
       .on(table.rootRegion, table.rootRealmSlug, table.rootNormalizedName)
       .where(sql`${table.status} in ('queued', 'running', 'retrying')`)

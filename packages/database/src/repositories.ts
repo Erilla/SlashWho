@@ -18,6 +18,12 @@ import type { GroupReadRepository } from "./group-reads";
 import type { SweepProgress } from "./sweep-progress";
 
 export type CallerClass = "anonymous" | "bot";
+/**
+ * What started a discovery run nobody's API key did (#886): a visitor's
+ * search, a page refreshing the stale group it opened, a character added to a
+ * dossier, or a dossier visit that found a sweep due. A closed set.
+ */
+export type DiscoveryStart = "search" | "page" | "connection" | "sweep";
 export type EvidenceRunStatus =
   "queued" | "running" | "retrying" | "complete" | "partial" | "failed";
 export type DiscoverySource =
@@ -37,6 +43,8 @@ export interface DiscoveryRun {
   startedAt: Date | null;
   completedAt: Date | null;
   snapshotId: string | null;
+  /** When a page was first told the run had finished (#886); null if none was. */
+  completionSeenAt?: Date | null;
 }
 
 /**
@@ -2129,6 +2137,8 @@ export interface SearchReservationRepository {
      * this call creates. A value that is not a uuid is written as null.
      */
     correlationId?: string | null | undefined;
+    /** What asked for this run (#886), written only on a run this creates. */
+    startedFrom?: DiscoveryStart | undefined;
   }): Promise<SearchReservationResult>;
   checkAllowance?(input: {
     callerBucketHash: string;
@@ -2648,6 +2658,11 @@ export interface Repositories {
      * failure, replacing any count an earlier attempt of the same run left.
      */
     recordGuildReadsDropped(id: string, count: number): Promise<void>;
+    /**
+     * Records that a page has been told this run finished (#886). Keeps the
+     * first time, and does nothing for a run that has not finished.
+     */
+    markCompletionSeen(id: string): Promise<void>;
     find(id: string): Promise<DiscoveryRun | null>;
     findActive(key: CharacterKey): Promise<DiscoveryRun | null>;
     /** Every active run for any of these keys, for a dossier-wide state read. */
