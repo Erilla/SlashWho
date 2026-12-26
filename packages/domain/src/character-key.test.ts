@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  foldRealm,
   isValidCharacterKey,
+  isValidGuild,
   parseApplicantCharacterUrl,
   parseWarcraftLogsCharacterIdUrl,
   parseRaiderIoCharacterUrl,
@@ -163,5 +165,27 @@ describe("canonical character key", () => {
     { region: "eu", realm: "silvermoon", name: "alt?" }
   ])("rejects %o", (key) => {
     expect(isValidCharacterKey(key as never)).toBe(false);
+  });
+});
+
+describe("guild identity", () => {
+  it.each([
+    ["Aggra-Português", "aggra-portugues"],
+    ["pozzo-delleternità", "pozzo-delleternita"],
+    ["twisting-nether", "twisting-nether"]
+  ])("folds the realm %s to %s", (realm, expected) => {
+    expect(foldRealm(realm)).toBe(expected);
+  });
+
+  it.each([
+    [{ name: "Old Guild", region: "eu", realm: "aggra-portugues" }, true],
+    [{ name: "Old Guild", region: "eu", realm: "aggra-português" }, false],
+    [{ name: "Old Guild", region: "eu", realm: "Draenor" }, false],
+    [{ name: "Old Guild", region: "cn", realm: "draenor" }, false],
+    [{ name: " ", region: "eu", realm: "draenor" }, false]
+  ])("says whether %o can be addressed: %s", (guild, expected) => {
+    expect(isValidGuild(guild as Parameters<typeof isValidGuild>[0])).toBe(
+      expected
+    );
   });
 });

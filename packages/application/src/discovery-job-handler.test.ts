@@ -4293,6 +4293,46 @@ describe("observation writes after publication", () => {
     });
   });
 
+  it("reads a former guild on an accented realm by Blizzard's realm slug", async () => {
+    // Break caught: Warcraft Logs' accented spelling reached the Blizzard
+    // client, which refused it, so every run of the character failed (#1039).
+    const harness = handlerHarness({ roster: rosterOf(1) });
+    harness.repositories.evidence.getCompleted = async () =>
+      ({
+        kills: ["aggra-português", "Aggra-Portugues", "pozzo-delleternità"].map(
+          (realm) => ({ guild: { name: "Old Guild", region: "eu", realm } })
+        )
+      }) as never;
+
+    await harness.handler.execute(harness.runId);
+
+    expect(harness.blizzardGateway.historicalGuildRosterCalls).toEqual([
+      "eu/aggra-portugues/Old Guild",
+      "eu/pozzo-delleternita/Old Guild"
+    ]);
+    expect(harness.snapshots.created).toHaveLength(1);
+  });
+
+  it("publishes when a former guild cannot be addressed", async () => {
+    const harness = handlerHarness({ roster: rosterOf(1) });
+    const connections = recordingConnections();
+    harness.repositories.characterConnections = connections.repository;
+    harness.repositories.evidence.getCompleted = async () =>
+      ({
+        kills: [{ guild: { name: "Gone", region: "eu", realm: "гордунни" } }]
+      }) as never;
+
+    await harness.handler.execute(harness.runId);
+
+    expect(harness.blizzardGateway.historicalGuildRosterCalls).toEqual([]);
+    expect(harness.snapshots.created).toHaveLength(1);
+    expect(connections.writes[0]!.families[1]).toMatchObject({
+      family: "fingerprint",
+      decision: "added_only",
+      reason: "skipped_guild"
+    });
+  });
+
   it("carries a skipped historical guild on a capped cycle to the write as added_only", async () => {
     const harness = handlerHarness({
       roster: rosterOf(400),

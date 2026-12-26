@@ -296,6 +296,67 @@ describe("discoverFingerprintMatches", () => {
     });
   });
 
+  it.each([
+    ["a realm outside the slug form", { name: "Gone", realm: "гордунни" }],
+    ["a realm still accented", { name: "Gone", realm: "aggra-português" }],
+    ["no name", { name: " ", realm: "draenor" }]
+  ])(
+    "skips and counts a historical guild with %s, never asking for it",
+    async (_reason, identity) => {
+      // Break caught: the client refused such a guild with an error that is not
+      // a "not found", so one stored guild failed every run of the root (#1039).
+      const kept = { name: "Kept", region: "eu" as const, realm: "draenor" };
+      const gateway = gatewayFor([], {
+        [keyId(root)]: fingerprint(200),
+        [keyId(matchingKey)]: fingerprint(200)
+      });
+      const asked = vi.fn(async () => [candidate(matchingKey)]);
+      const outcome = await discoverFingerprintMatches(
+        root,
+        { ...gateway, getGuildRosterByIdentity: asked },
+        {
+          ...options,
+          requestCap: 10,
+          historicalGuilds: [{ ...identity, region: "eu" }, kept]
+        }
+      );
+
+      expect(outcome).toMatchObject({
+        kind: "matched",
+        characters: [{ key: matchingKey }],
+        skippedHistoricalGuilds: 1
+      });
+      expect(asked.mock.calls).toEqual([[kept, undefined]]);
+    }
+  );
+
+  it.each([
+    ["an upstream failure", { kind: "transient", status: 503 }],
+    ["a fault of our own", new Error("invalid_guild_identity")]
+  ])("still fails on %s for a guild it can address", async (_reason, error) => {
+    const gateway = gatewayFor([], { [keyId(root)]: fingerprint(200) });
+    const outcome = await discoverFingerprintMatches(
+      root,
+      {
+        ...gateway,
+        getGuildRosterByIdentity: async () => {
+          throw error;
+        }
+      },
+      {
+        ...options,
+        requestCap: 10,
+        retryDelayMs: () => 0,
+        historicalGuilds: [{ name: "Kept", region: "eu", realm: "draenor" }]
+      }
+    );
+
+    expect(outcome).toMatchObject({
+      kind: "failure",
+      code: "upstream_unavailable"
+    });
+  });
+
   it("counts a skipped historical guild on a capped sweep too", async () => {
     // Break caught: only `matched` carried the count, so a chain that skipped a
     // 404'd guild in a capped cycle sealed as a full read and retracted links.

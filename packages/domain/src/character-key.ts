@@ -36,6 +36,27 @@ export function isValidCharacterKey(key: CharacterKey): boolean {
   );
 }
 
+/**
+ * A realm slug as every key and Blizzard request spells it. Raider.IO and
+ * Warcraft Logs slugs keep a realm's accents ("aggra-português"); Blizzard's
+ * drop them ("aggra-portugues").
+ */
+export function foldRealm(realm: string): string {
+  return realm
+    .toLocaleLowerCase("en-US")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "");
+}
+
+/** Whether a guild is named well enough to ask Blizzard for it. */
+export function isValidGuild(guild: CharacterGuild): boolean {
+  return (
+    supportedRegions.includes(guild.region) &&
+    realmSlugPattern.test(guild.realm) &&
+    guild.name.trim().length > 0
+  );
+}
+
 function invalidCharacterUrl(): never {
   throw new Error("invalid_character_url");
 }
@@ -75,9 +96,7 @@ function parseCharacterPath(url: URL, expectedPrefix: string): CharacterKey {
   const [region, accentedRealm, name] = rest.map((part) =>
     part.toLocaleLowerCase("en-US")
   ) as [string, string, string];
-  // Raider.IO slugs keep a realm's accents ("aggra-português"); Blizzard's,
-  // which every lookup uses, drop them ("aggra-portugues").
-  const realm = accentedRealm.normalize("NFD").replace(/\p{M}/gu, "");
+  const realm = foldRealm(accentedRealm);
   if (
     !supportedRegions.includes(region as Region) ||
     !realmSlugPattern.test(realm) ||

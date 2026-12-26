@@ -8,6 +8,7 @@ import {
 } from "./failure-cause";
 
 import {
+  isValidGuild,
   toRaiderIoUrl,
   type CharacterGuild,
   type CharacterKey
@@ -80,7 +81,8 @@ export type FingerprintSweepOutcome =
       /** The root's own roster or profile answered not found, so nothing was
        * read to match against. Such a match proves no absence. */
       unreadRoot?: true;
-      /** Historical guilds skipped because their roster answered not found. */
+      /** Historical guilds skipped because their roster answered not found, or
+       * because they could not be asked for. */
       skippedHistoricalGuilds?: number;
     }
   | {
@@ -94,8 +96,8 @@ export type FingerprintSweepOutcome =
        */
       resumeAfter?: string;
       /**
-       * Historical guilds skipped because their roster answered not found. A
-       * chain's seal must not retract links a capped cycle's skip never read.
+       * Historical guilds skipped, as for `matched`. A chain's seal must not
+       * retract links a capped cycle's skip never read.
        */
       skippedHistoricalGuilds?: number;
       /**
@@ -502,6 +504,12 @@ export async function discoverFingerprintMatches(
   }
 
   try {
+    const knownGuilds = uniqueGuilds(options.historicalGuilds ?? []);
+    // The gateway refuses a guild it cannot address as our own fault, which
+    // would fail every run of this root. It is as unreadable as one that no
+    // longer exists, so it is skipped and counted the same way (#1039).
+    const historicalGuilds = knownGuilds.filter(isValidGuild);
+    skippedHistoricalGuilds = knownGuilds.length - historicalGuilds.length;
     const rosterCandidates: FingerprintCandidate[] = [];
     let rootFingerprint: ReadonlyMap<number, number> = new Map();
     // In the order a serial sweep makes them, which is also the order their
@@ -521,7 +529,7 @@ export async function discoverFingerprintMatches(
           rootFingerprint = fingerprint;
         }
       },
-      ...uniqueGuilds(options.historicalGuilds ?? []).map((guild) => ({
+      ...historicalGuilds.map((guild) => ({
         historical: true,
         read: () => gateway.getGuildRosterByIdentity(guild, options.signal),
         accept(roster: unknown) {

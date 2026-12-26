@@ -19,6 +19,7 @@ import {
   discoverCharacter,
   discoverFingerprintMatches,
   failureCause,
+  foldRealm,
   type CharacterGuild,
   type CharacterKey,
   type DiscoveryOutcome,
@@ -449,12 +450,14 @@ function historicalGuildsFromEvidence(
       // Rows stored before WCL supplied a guild region cannot safely address a
       // Blizzard namespace. They remain display evidence, just not sweep input.
       if (!guild?.region) continue;
-      const id = `${guild.region}/${guild.realm}/${guild.name}`;
+      // Kills keep Warcraft Logs' spelling, which Blizzard does not answer to.
+      const realm = foldRealm(guild.realm);
+      const id = `${guild.region}/${realm}/${guild.name}`;
       if (!guilds.has(id)) {
         guilds.set(id, {
           name: guild.name,
           region: guild.region,
-          realm: guild.realm
+          realm
         });
       }
     }
