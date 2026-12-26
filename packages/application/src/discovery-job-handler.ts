@@ -1,9 +1,9 @@
 import { StaleFingerprintDeliveryError } from "@slashwho/database/fingerprint-delivery-error";
 import type {
   DiscoverCharacterJob,
-  DiscoveryCycleOutcome,
   DiscoveryWorkContext,
   JobTelemetry,
+  DiscoveryCycleOutcome,
   ObservationWriteInput,
   CharacterGroupMerge,
   FingerprintReleaseReason,

@@ -250,6 +250,32 @@ describe("commits that do not wait for the disk", () => {
     expect(await mark()).toEqual([]);
   });
 
+  it("records an evidence run's progress without waiting", async () => {
+    const runId = await reserved();
+    expect(await commitsOf(() => phaseMove(runId, "active"))).toEqual([
+      { setting: "off", written: ["character_evidence_run_phases"] }
+    ]);
+    expect(
+      await commitsOf(() =>
+        repositories.evidence.openRunCost({
+          runId,
+          attempt: 1,
+          credentials: "own",
+          pointsLimitPerHour: null,
+          pointsRemainingBefore: null,
+          pointsResetInSecondsBefore: null,
+          requestCapUsed: 1,
+          parseRequestCapUsed: 1,
+          mode: "full",
+          origin: "dossier_read",
+          tierSearchRaidId: null,
+          queueWaitMs: null,
+          slotWaitMs: null
+        })
+      )
+    ).toEqual([{ setting: "off", written: ["character_evidence_run_costs"] }]);
+  });
+
   it("records what a discovery cycle cost without waiting", async () => {
     const { runId, reservationId } = await admitted();
     expect(
@@ -280,32 +306,6 @@ describe("commits that do not wait for the disk", () => {
         })
       )
     ).toEqual([{ setting: "off", written: ["discovery_cycle_costs"] }]);
-  });
-
-  it("records an evidence run's progress without waiting", async () => {
-    const runId = await reserved();
-    expect(await commitsOf(() => phaseMove(runId, "active"))).toEqual([
-      { setting: "off", written: ["character_evidence_run_phases"] }
-    ]);
-    expect(
-      await commitsOf(() =>
-        repositories.evidence.openRunCost({
-          runId,
-          attempt: 1,
-          credentials: "own",
-          pointsLimitPerHour: null,
-          pointsRemainingBefore: null,
-          pointsResetInSecondsBefore: null,
-          requestCapUsed: 1,
-          parseRequestCapUsed: 1,
-          mode: "full",
-          origin: "dossier_read",
-          tierSearchRaidId: null,
-          queueWaitMs: null,
-          slotWaitMs: null
-        })
-      )
-    ).toEqual([{ setting: "off", written: ["character_evidence_run_costs"] }]);
   });
 
   it("waits when Cutting Edges are read, alone or beside other moves", async () => {
