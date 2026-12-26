@@ -449,7 +449,7 @@ function policyFixture(
       async collectedKeys() {
         return [];
       },
-      async recordHistoricRankLookup() {},
+      async recordHistoricRankLookups() {},
       async listResumable() {
         return [];
       },

@@ -615,7 +615,7 @@ function createMemoryRepositories(): Repositories {
       async collectedKeys() {
         return [];
       },
-      async recordHistoricRankLookup() {},
+      async recordHistoricRankLookups() {},
       async listResumable() {
         return [];
       },

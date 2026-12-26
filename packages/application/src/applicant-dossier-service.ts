@@ -1622,8 +1622,8 @@ async function assembleDossier(options: {
       : restoreMissingHistoricRanks({
           kills: evidence.flatMap((item) => item.kills),
           raiderio: options.raiderio,
-          recordLookup: (...args) =>
-            options.repositories.evidence.recordHistoricRankLookup(...args),
+          recordLookups: (...args) =>
+            options.repositories.evidence.recordHistoricRankLookups(...args),
           concurrency: options.concurrency,
           signal: options.signal
         })
