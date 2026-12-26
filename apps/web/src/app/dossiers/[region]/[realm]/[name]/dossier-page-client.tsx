@@ -41,6 +41,7 @@ import {
   type BossEvidenceAnswer,
   type BossRef
 } from "../../../../../lib/boss-evidence-store";
+import { createConnectionsWatch } from "../../../../../lib/connections-watch";
 import { createDiscoveryJobPollSchedule } from "../../../../../lib/discovery-job-poll-schedule";
 import { createEvidenceRunWatch } from "../../../../../lib/evidence-run-watch";
 import { patchEvidenceProgress } from "../../../../../lib/evidence-progress-patch";
@@ -324,6 +325,8 @@ function DossierPageState({
   // The runs the shown dossier is waiting on (#690). The poll asks after these
   // and re-reads the dossier only for published evidence.
   const [runWatch] = useState(createEvidenceRunWatch);
+  // When to re-read for characters a sweep is still adding (#796).
+  const [connectionsWatch] = useState(createConnectionsWatch);
   // The dossier the poll's own read produced, which it has already counted.
   const polledDossier = useRef<ApplicantDossier | null>(null);
   // Courtesy row updates are not full reads and cannot reset watch/retry times.
@@ -351,12 +354,14 @@ function DossierPageState({
       lastRead.current = { dossier, at: Date.now() };
     // Any other read that shows a dossier is a full read too: the first one,
     // research, a refresh, a tier search.
-    if (dossier !== polledDossier.current)
+    if (dossier !== polledDossier.current) {
       runWatch.shown(
         dossier?.evidenceRunIds ?? [],
         dossier ? fullReadDurations.current.get(dossier) : undefined
       );
-  }, [dossier, runWatch]);
+      connectionsWatch.shown(dossier?.connectionsPending === true);
+    }
+  }, [connectionsWatch, dossier, runWatch]);
 
   const dossierApi = useMemo(() => dossierApiPath(identity), [identity]);
 
@@ -860,7 +865,7 @@ function DossierPageState({
         lastRead.current.at,
         Date.now()
       );
-      if (watched.length > 0 && !resumeDue) {
+      if (watched.length > 0 && !resumeDue && !connectionsWatch.due()) {
         const sequenceAtStart = appliedSequence.current;
         const fullDossierAtStart = lastRead.current.dossier;
         let progress: DossierApiResult<EvidenceRunProgressResponse>;
@@ -916,7 +921,10 @@ function DossierPageState({
           const decision = runWatch.observe(progress.data.runs);
           if (decision.kind === "unchanged") {
             setPollUnavailable(false);
-            return decision;
+            return {
+              kind: "unchanged",
+              delayMs: connectionsWatch.within(decision.delayMs)
+            };
           }
         } else if (
           progress.kind === "refused" &&
@@ -954,13 +962,20 @@ function DossierPageState({
           runIds,
           performance.now() - fullReadStartedAt
         );
+        const connectionsPending = result.data.connectionsPending === true;
+        connectionsWatch.shown(connectionsPending);
         polledDossier.current = result.data;
         lastRead.current = { dossier: result.data, at: Date.now() };
         return {
           kind: "snapshot",
           value: { dossier: result.data, sequence },
           // Runs to watch: ask after them next rather than on the backoff.
-          delayMs: runIds.length > 0 ? delayMs : undefined
+          delayMs:
+            runIds.length > 0
+              ? connectionsWatch.within(delayMs)
+              : connectionsPending
+                ? connectionsWatch.within(Infinity)
+                : undefined
         };
       }
       if (result.kind === "refused") {
@@ -979,7 +994,7 @@ function DossierPageState({
       appliedSequence.current = sequence;
       return { kind: "terminal", response: result.response };
     },
-    [dossierApi, runWatch, readFullDossier]
+    [connectionsWatch, dossierApi, runWatch, readFullDossier]
   );
 
   const applyFreshDossier = useCallback(
@@ -1019,7 +1034,9 @@ function DossierPageState({
     active:
       canAddCharacters &&
       !pollStopped &&
-      (liveEvidence || hasLiveTierSearch(dossier)),
+      (liveEvidence ||
+        hasLiveTierSearch(dossier) ||
+        dossier?.connectionsPending === true),
     // Runs to watch are asked after at once, which also records where they
     // were as the dossier was read.
     firstDelayMs: dossier?.evidenceRunIds?.length ? 0 : undefined,

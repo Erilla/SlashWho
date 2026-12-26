@@ -188,8 +188,14 @@ const bodyFacts = new WeakMap<Response, BodyFacts>();
  * so it is not validated again, and its character count and size are noted
  * here, so the body is not read back and parsed for them (#828).
  */
-export function dossierResponse(dossier: ValidatedApplicantDossier): Response {
-  const body = JSON.stringify(dossier);
+export function dossierResponse(
+  dossier: ValidatedApplicantDossier,
+  { connectionsPending }: Readonly<{ connectionsPending: boolean }>
+): Response {
+  // `undefined` leaves the field out of the JSON, for a page too old to know it.
+  const body = JSON.stringify(
+    connectionsPending ? dossier : { ...dossier, connectionsPending: undefined }
+  );
   const response = new Response(body, {
     headers: {
       "cache-control": "no-store",

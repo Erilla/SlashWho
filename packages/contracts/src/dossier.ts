@@ -635,7 +635,16 @@ export const applicantDossierSchema = z
      * through `GET /api/dossiers/evidence-runs` and re-reads the dossier only
      * when one of them moves. Absent when nothing is collecting.
      */
-    evidenceRunIds: z.array(z.uuid()).min(1).optional()
+    evidenceRunIds: z.array(z.uuid()).min(1).optional(),
+    /**
+     * More linked characters may still join this dossier, because its own
+     * discovery sweep is part way through (#796). The page reads the dossier
+     * again until this goes. Absent once the sweep has finished, given up, or
+     * run for longer than a page should wait. Sent only to a page that asks
+     * for it: this contract is strict, so one loaded before the field existed
+     * would refuse the whole dossier.
+     */
+    connectionsPending: z.literal(true).optional()
   })
   .strict();
 

@@ -323,6 +323,9 @@ function policyFixture(
       async getCurrent() {
         return options.current ?? null;
       },
+      async hasPublished() {
+        return options.current != null;
+      },
       async listReverseDeclaredCharacters() {
         return [];
       },
@@ -620,6 +623,25 @@ describe("search freshness policy", () => {
       enqueued,
       dbCalls,
       dbMs: expect.any(Number)
+    });
+
+    it("queues no second sweep while the root's own is still adding members (#796)", async () => {
+      const { logger, group, sweep, enqueued } = setup();
+      const read = (await group())!;
+      const live = {
+        ...read,
+        sweepStates: [
+          {
+            key,
+            lastPublishedAt: now,
+            resumeAfter: "eu/silvermoon/member",
+            continuationFailures: 0
+          }
+        ]
+      };
+      for (let visit = 0; visit < 5; visit += 1) await sweep(live);
+      expect(enqueued).toHaveLength(0);
+      expect(logger.info).toHaveBeenLastCalledWith(line(false, false, 0));
     });
 
     it("records a sweep it queued, then one that is no longer due", async () => {

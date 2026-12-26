@@ -701,7 +701,7 @@ describe("withHttpRequest", () => {
     };
     const sent = await withHttpRequest(
       "dossier",
-      async () => dossierResponse(dossier),
+      async () => dossierResponse(dossier, { connectionsPending: false }),
       logger
     );
     const readBack = await withHttpRequest(
@@ -722,8 +722,11 @@ describe("withHttpRequest", () => {
     expect(sent.headers.get("cache-control")).toBe("no-store");
 
     // A type test: a copy with a field added is no longer a validated one.
-    // @ts-expect-error -- the spread drops the mark
-    dossierResponse({ ...dossier, groupStale: true });
+    dossierResponse(
+      // @ts-expect-error -- the spread drops the mark
+      { ...dossier, groupStale: true },
+      { connectionsPending: false }
+    );
   });
 
   it("records an empty response as zero bytes", async () => {

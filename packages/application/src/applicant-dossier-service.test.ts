@@ -5644,6 +5644,68 @@ describe("group dossier admission and root access", () => {
         expect(!!result.dossier.groupStale).toBe(condition === "stale");
     }
   );
+  describe("connectionsPending (#796)", () => {
+    const minutesAgo = (minutes: number) =>
+      new Date(Date.now() - minutes * 60_000);
+    function pendingRead(
+      sweep: Partial<GroupRead["sweepStates"][number]> = {},
+      publishedMinutesAgo = 0
+    ) {
+      const context = fixture();
+      const group = withGroupRead(context.repositories);
+      Object.assign(group, {
+        ownSnapshot: {
+          ...group.ownSnapshot!,
+          refreshedAt: minutesAgo(publishedMinutesAgo)
+        },
+        sweepStates: [
+          {
+            key: root,
+            lastPublishedAt: new Date(),
+            resumeAfter: "eu/silvermoon/member",
+            continuationFailures: 0,
+            ...sweep
+          }
+        ]
+      });
+      return { ...context, group };
+    }
+    async function dossierOf(context: ReturnType<typeof pendingRead>) {
+      const result = await context.dossiers.read(root);
+      if (result.kind !== "ready") throw new Error("dossier_not_ready");
+      return result.dossier;
+    }
+
+    it("says so while the root's own sweep has a cursor, never that the list is complete", async () => {
+      const dossier = await dossierOf(pendingRead());
+      expect(dossier.connectionsPending).toBe(true);
+      expect(dossier.research).toEqual({
+        state: "partial",
+        message:
+          "Linked characters are still being found, so more may be added."
+      });
+    });
+
+    it.each([
+      ["the sweep has sealed", { resumeAfter: null }, 0],
+      ["the sweep gave up", { continuationFailures: 5 }, 0],
+      ["only a linked character's sweep is running", { key: alt }, 0],
+      ["ten minutes have passed", {}, 10]
+    ])("is absent once %s", async (_name, sweep, publishedMinutesAgo) => {
+      const dossier = await dossierOf(pendingRead(sweep, publishedMinutesAgo));
+      expect(dossier).not.toHaveProperty("connectionsPending");
+    });
+
+    it("queues nothing more however often the page reads again", async () => {
+      // Break caught: the page now reads in full while members are added, and
+      // each of those reads can reserve evidence.
+      const context = pendingRead();
+      await dossierOf(context);
+      const queued = context.enqueueCharacterEvidence.mock.calls.length;
+      for (let read = 0; read < 5; read += 1) await dossierOf(context);
+      expect(context.enqueueCharacterEvidence).toHaveBeenCalledTimes(queued);
+    });
+  });
   it("does not borrow freshness through a suppressed folded-in member", async () => {
     const { dossiers, repositories } = fixture();
     const group = withGroupRead(repositories);

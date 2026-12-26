@@ -37,7 +37,10 @@ import type {
   StoredCharacterTierBestParse,
   StoredSnapshot
 } from "@slashwho/database";
-import { groupMemberFacts } from "@slashwho/domain";
+import {
+  groupMemberFacts,
+  MAX_CONTINUATION_NON_PROGRESS_CYCLES
+} from "@slashwho/domain";
 import {
   buildApplicantDossier,
   collectGuildRaidNights,
@@ -1486,7 +1489,10 @@ async function assembleDossier(options: {
    * What only this page's read knows of the dossier. Passed in, not added to
    * the result, because the dossier is validated once, here (#828).
    */
-  pageFields?: Pick<ContractApplicantDossier, "groupStale" | "rejected">;
+  pageFields?: Pick<
+    ContractApplicantDossier,
+    "groupStale" | "rejected" | "connectionsPending"
+  >;
   /** Only the submitted character is covered, whoever it is connected to. */
   rootOnly?: boolean;
   /** The roster is unknown and only durable evidence for the submitted root is shown. */
@@ -1844,6 +1850,37 @@ async function assembleDossier(options: {
   return options.scope
     ? options.scope.time("assemble", assemble)
     : assemble((inner) => inner());
+}
+
+/**
+ * How long after a snapshot is published its page is told that more characters
+ * may join it. Most sweeps finish in seconds. One waiting on the hourly budget
+ * can take hours, and a page must not re-read its whole dossier for all of it.
+ */
+const CONNECTIONS_PENDING_MS = 10 * 60_000;
+
+/**
+ * Whether the character's own sweep is still adding members to the snapshot on
+ * show. The cursor is cleared as the sweep's last cycle publishes; a sweep that
+ * gave up keeps it, and adds nothing more.
+ */
+function areConnectionsPending(
+  group: GroupRead,
+  root: CharacterKey,
+  at: Date
+): boolean {
+  if (
+    !group.ownSnapshot ||
+    at.getTime() - group.ownSnapshot.refreshedAt.getTime() >=
+      CONNECTIONS_PENDING_MS
+  )
+    return false;
+  return group.sweepStates.some(
+    (state) =>
+      canonicalCharacterId(state.key) === canonicalCharacterId(root) &&
+      state.resumeAfter !== null &&
+      state.continuationFailures < MAX_CONTINUATION_NON_PROGRESS_CYCLES
+  );
 }
 
 /** The character a submitted URL names, or null when it names none. */
@@ -2825,14 +2862,22 @@ export function createApplicantDossierService(options: {
         characterUrl: entry.raiderIoUrl,
         displayName: entry.displayName
       }));
+      const connectionsPending = areConnectionsPending(group, key, at);
       const { dossier } = await assembleDossier({
         root: key,
         evidenceOrigin: "dossier_read",
         subjects: selected,
         skippedSubjects: skipped,
         excludedSubjects: excludedOrdered,
-        research: resolved.research,
+        research: connectionsPending
+          ? {
+              state: "partial",
+              message:
+                "Linked characters are still being found, so more may be added."
+            }
+          : resolved.research,
         pageFields: {
+          ...(connectionsPending ? { connectionsPending: true as const } : {}),
           ...(groupStale ? { groupStale: true } : {}),
           ...(rejected.length ? { rejected } : {})
         },

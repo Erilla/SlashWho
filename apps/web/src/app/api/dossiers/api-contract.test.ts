@@ -161,6 +161,7 @@ vi.mock("../../../server/config", () => ({
   })
 }));
 
+import { dossierReadHeaders } from "../../../lib/dossier-read-trigger";
 import { POST } from "./route";
 import { GET } from "./[region]/[realm]/[name]/route";
 import { GET as GET_BOSS } from "./[region]/[realm]/[name]/raids/[raidId]/bosses/[bossId]/route";
@@ -435,6 +436,32 @@ describe("GET /api/dossiers/:region/:realm/:name", () => {
     expect(await triggerOf("poll, refresh")).toBeUndefined();
     expect(await triggerOf("eu/silvermoon/ryii")).toBeUndefined();
     expect(await triggerOf("poll".repeat(2_000))).toBeUndefined();
+  });
+
+  it("sends connectionsPending only to a page that knows it (#796)", async () => {
+    // Break caught: the contract is strict, so a page loaded before the deploy
+    // would refuse the whole dossier for one field it does not know.
+    read = {
+      kind: "ready",
+      dossier: parseApplicantDossier({ ...dossier, connectionsPending: true })
+    };
+    const get = async (headers: Record<string, string>) => {
+      const response = await GET(
+        new Request(
+          "https://slashwho.example/api/dossiers/eu/silvermoon/ryii",
+          { headers: { "x-real-ip": "203.0.113.8", ...headers } }
+        ),
+        characterContext
+      );
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      return (await response.json()) as Record<string, unknown>;
+    };
+
+    expect(await get(dossierReadHeaders("poll"))).toMatchObject({
+      connectionsPending: true
+    });
+    const older = await get({ "x-dossier-read": "poll" });
+    expect(older).toEqual(JSON.parse(JSON.stringify(dossier)));
   });
 
   it("rejects rate-limited reads before gathering third-party dossier evidence", async () => {
