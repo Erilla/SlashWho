@@ -39,6 +39,13 @@ export type { CharacterGroupMerge } from "./repositories";
 export { groupMemberFacts } from "./group-reads";
 export { countingComponents } from "./character-connections";
 export { RejectionDidNotSplitError, rejectedBetweenIds } from "./group-edits";
+export {
+  webRequestDurationBoundsMs,
+  webRequestMeasures,
+  type WebRequestMeasure,
+  type WebRequestTimingRepository,
+  type WebRequestTimings
+} from "./web-request-timings";
 export { mergeRaiderIoFirstKills } from "./evidence/merge";
 export { loadCharacterGroupsAudit } from "./character-groups-audit";
 export type {

@@ -14,6 +14,7 @@ import {
   smallint,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
   type AnyPgColumn
@@ -2138,5 +2139,54 @@ export const warcraftLogsCharacterIds = pgTable(
     }),
     index("warcraft_logs_character_ids_character_id_idx").on(table.characterId),
     check("warcraft_logs_character_ids_positive", sql`${table.characterId} > 0`)
+  ]
+);
+
+/**
+ * Each web process's hourly request totals per endpoint, status and kind of
+ * dossier read (#867). The migration's CHECKs hold the hour, the endpoint's
+ * shape, the histogram's length, and that a null sum is one nothing measured.
+ */
+export const webRequestTimings = pgTable(
+  "web_request_timings",
+  {
+    bucketStart: timestamp("bucket_start", { withTimezone: true }).notNull(),
+    endpoint: text("endpoint").notNull(),
+    status: smallint("status").notNull(),
+    readKind: text("read_kind"),
+    writerId: uuid("writer_id").notNull(),
+    requestCount: integer("request_count").notNull(),
+    durationMsSum: bigint("duration_ms_sum", { mode: "number" }).notNull(),
+    durationMsMax: integer("duration_ms_max").notNull(),
+    durationCounts: integer("duration_counts").array().notNull(),
+    dbMsSum: bigint("db_ms_sum", { mode: "number" }),
+    dbMsRequests: integer("db_ms_requests").notNull(),
+    assembleMsSum: bigint("assemble_ms_sum", { mode: "number" }),
+    assembleMsRequests: integer("assemble_ms_requests").notNull(),
+    respondMsSum: bigint("respond_ms_sum", { mode: "number" }),
+    respondMsRequests: integer("respond_ms_requests").notNull(),
+    raiderIoRankingsMsSum: bigint("raiderio_rankings_ms_sum", {
+      mode: "number"
+    }),
+    raiderIoRankingsMsRequests: integer(
+      "raiderio_rankings_ms_requests"
+    ).notNull(),
+    blizzardMsSum: bigint("blizzard_ms_sum", { mode: "number" }),
+    blizzardMsRequests: integer("blizzard_ms_requests").notNull(),
+    responseBytesSum: bigint("response_bytes_sum", { mode: "number" }),
+    responseBytesRequests: integer("response_bytes_requests").notNull(),
+    cacheFailuresSum: bigint("cache_failures_sum", { mode: "number" }),
+    cacheFailuresRequests: integer("cache_failures_requests").notNull()
+  },
+  (table) => [
+    unique("web_request_timings_key")
+      .on(
+        table.bucketStart,
+        table.endpoint,
+        table.status,
+        table.readKind,
+        table.writerId
+      )
+      .nullsNotDistinct()
   ]
 );

@@ -2629,6 +2629,8 @@ export interface Repositories {
   /** Optional so test repositories need not carry it; waits then show no time. */
   evidenceWaits?: import("./evidence-waits").EvidenceWaitRepository;
   fingerprintDeliveries?: import("./fingerprint-delivery").FingerprintDeliveryRepository;
+  /** Optional for the same reason; a web without it keeps no timings. */
+  webRequestTimings?: import("./web-request-timings").WebRequestTimingRepository;
   accountAuth: AccountAuthRepository;
   accountMail: AccountMailRepository;
   accountTokens: AccountTokenRepository;
