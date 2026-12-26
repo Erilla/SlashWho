@@ -103,22 +103,62 @@ answer gives all 3 rows.
 
 ## Part 2: parses for kills credited through a former name
 
-When a kill is credited through a report's `rankedCharacters`, keep that entry's
-`id`, name and realm for the rest of the run, for that report only. A parse row
-in the same report is the character's if all three match. The existing check of
-each row's ID against `character(id:)` stays.
+**Ask the report for the pairing, once, when the parse answer shows it is
+needed.** That answer already lists the report's players. If it has ranking rows
+for the fights we asked about, but the current name is not among the players,
+send one more request for the same report:
+`rankedCharacters { id canonicalID name server }`.
 
-- The re-read asks for `id` beside `canonicalID`. The ranked walk already does.
-- If a kill came through a former name and this run holds no such entry, do not
-  record its parses as read. Leave them for a run that does.
-- A report without exactly one matching entry gives nothing, as today.
-- No migration, no setting, no new request, and nothing about a name is stored.
-- Fights already recorded as read are not asked again without `ops:rebuild`, as
-  in Part 1.
+A parse row is the character's if the report has exactly one entry whose
+`canonicalID` is the current ID, and the row's ID, name and realm all match that
+entry.
 
-Tests: the case above gains its 3 rows; a namesake on another realm does not; a
-row with the right name and another ID does not; an unrenamed character makes the
-same requests as before; a parse-only run leaves such a fight unread.
+This works the same in the run that finds the kill and in a parse-only run. No
+run has to remember which kills came through a former name.
+
+- **Cost.** One request, about 1 point **[inferred]**, only for such a report. An
+  unrenamed character is always among the players, so nothing changes for it. The
+  request counts against the parse cap.
+- **What stops a repeat.** Once the second request is answered, the fight is
+  recorded as read, whether or not a pairing was found. A settled fight is then
+  not asked again. A kill that has not settled is asked again on every run, as
+  now.
+- **If the second request is not answered,** the existing rules decide. An outage
+  or throttle leaves the fight unread and retries later. A private or missing
+  report is not retried.
+- **If the parse cap runs out between the two requests,** the fight stays unread
+  under `parse_request_cap`. That cannot loop: each report's two requests run one
+  after the other, so with the shipped cap of 24, and four reports read at once,
+  every such run finishes some reports and the next has fewer.
+- **If the current profile did not resolve in this run,** nothing can be paired. A
+  temporary failure leaves the fight unread and retries. A profile Warcraft Logs
+  does not have settles it as read, as today.
+- The row needs no further check against `character(id:)`: the report has already
+  tied its ID to the current profile. Other rows keep that check.
+- No migration, no setting, and nothing about a name is stored. Fights already
+  recorded as read are not asked again without `ops:rebuild`, as in Part 1.
+
+**Considered instead:**
+
+- **Keep the pairing from the run that found the kill.** A parse-only run reads no
+  such report, so it could only leave the fight unread, and would meet it again
+  each time.
+- **Ask for `rankedCharacters` in the parse request itself.** About 0.25 points
+  and no second request, but only if we know beforehand which reports need it. A
+  parse-only run does not, without storing a mark on each kill.
+
+Tests:
+
+- the case above gains its 3 rows, in a full run and in a parse-only run;
+- **a second parse-only run does not ask for the same settled report again,**
+  whether or not the first found a pairing;
+- an outage on the second request leaves the fight unread, and the next run gets
+  the parses;
+- a cap too small for every report still finishes some in each run, until none are
+  left;
+- a namesake on another realm, a row with the right name and another ID, and a
+  report with two matching entries all gain nothing;
+- an unrenamed character makes exactly the same requests as before.
 
 ## Is the pasted ID still worth building?
 
