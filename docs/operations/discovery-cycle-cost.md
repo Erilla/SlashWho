@@ -42,27 +42,27 @@ stored elsewhere:
 **Null means not measured, never zero.** Sums skip nulls, so a total covers the
 attempts that measured it.
 
-| Column                               | `discovery_run` field             | Meaning                                                                                                     |
-| ------------------------------------ | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `reservation_id`                     | `fingerprintReservationId`        | Above                                                                                                       |
-| `attempt`                            | `attempt`                         | The run's attempt. Continuations restart from the run's own, so it is not unique in a chain                 |
-| `continuation`                       | `fingerprintContinuation`         | False for cycle 1 and its retries                                                                           |
-| `cycle_index`                        | `fingerprintCycleIndex`           | Cycles the run had published, plus one. A failed cycle and its retry share it                               |
-| `outcome`                            | `outcome`                         | How the attempt ended                                                                                       |
-| `failure`, `failure_status`          | `failure`, `status`               | Why a read failed. Beside `snapshot`, what ended a published cycle early                                    |
-| `requests_used`                      | `fingerprintUsedRequests`         | Sweep requests handed to the Blizzard client. 0 is real: none were sent                                     |
-| `historical_guilds`                  | `fingerprintHistoricalGuilds`     | Former guilds whose rosters the cycle was given to read                                                     |
-| `eligible_candidates`                | `fingerprintEligibleCandidates`   | Characters the cycle had to read. A continuation counts from its cursor                                     |
-| `remaining_candidates`               | `fingerprintRemainingCandidates`  | Those still past the cursor when it ended                                                                   |
-| `duration_ms`                        | `durationMs`                      | The whole attempt: Raider.IO, setup, sweep and publishing                                                   |
-| `queue_wait_ms`                      | `queueWaitMs`                     | From the job being queued to it starting                                                                    |
-| `setup_ms`                           | `fingerprintSetupMs`              | The root's and former guilds' reads, before any candidate                                                   |
-| `sweep_ms`                           | `fingerprintSweepMs`              | Reading the candidates. Publishing is not in it                                                             |
-| `blizzard_calls`, `blizzard_call_ms` | `blizzardCalls`, `blizzardCallMs` | Calls, and each one's own time added up. Calls overlap, so this exceeds elapsed time                        |
-| `blizzard_max_call_ms`               | `blizzardMaxCallMs`               | The longest call                                                                                            |
-| `blizzard_limiter_wait_ms`           | `blizzardLimiterWaitMs`           | Time calls queued in our own rate limiter, added up. Not in the two above                                   |
-| `blizzard_fingerprint_…`             | `blizzardFingerprint…`            | Where the fingerprint reads' part of `blizzard_call_ms` went. [Below](#where-a-fingerprint-reads-time-goes) |
-| `db_calls`, `db_ms`                  | `dbCalls`, `dbMs`                 | Repository calls, and the elapsed time they were charged                                                    |
+| Column                               | `discovery_run` field             | Meaning                                                                                     |
+| ------------------------------------ | --------------------------------- | ------------------------------------------------------------------------------------------- |
+| `reservation_id`                     | `fingerprintReservationId`        | Above                                                                                       |
+| `attempt`                            | `attempt`                         | The run's attempt. Continuations restart from the run's own, so it is not unique in a chain |
+| `continuation`                       | `fingerprintContinuation`         | False for cycle 1 and its retries                                                           |
+| `cycle_index`                        | `fingerprintCycleIndex`           | Cycles the run had published, plus one. A failed cycle and its retry share it               |
+| `outcome`                            | `outcome`                         | How the attempt ended                                                                       |
+| `failure`, `failure_status`          | `failure`, `status`               | Why a read failed. Beside `snapshot`, what ended a published cycle early                    |
+| `requests_used`                      | `fingerprintUsedRequests`         | Sweep requests handed to the Blizzard client. 0 is real: none were sent                     |
+| `historical_guilds`                  | `fingerprintHistoricalGuilds`     | Former guilds whose rosters the cycle was given to read                                     |
+| `eligible_candidates`                | `fingerprintEligibleCandidates`   | Characters the cycle had to read. A continuation counts from its cursor                     |
+| `remaining_candidates`               | `fingerprintRemainingCandidates`  | Those still past the cursor when it ended                                                   |
+| `duration_ms`                        | `durationMs`                      | The whole attempt: Raider.IO, setup, sweep and publishing                                   |
+| `queue_wait_ms`                      | `queueWaitMs`                     | From the job being queued to it starting                                                    |
+| `setup_ms`                           | `fingerprintSetupMs`              | The root's and former guilds' reads, before any candidate                                   |
+| `sweep_ms`                           | `fingerprintSweepMs`              | Reading the candidates. Publishing is not in it                                             |
+| `blizzard_calls`, `blizzard_call_ms` | `blizzardCalls`, `blizzardCallMs` | Calls, and each one's own time added up. Calls overlap, so this exceeds elapsed time        |
+| `blizzard_max_call_ms`               | `blizzardMaxCallMs`               | The longest call                                                                            |
+| `blizzard_limiter_wait_ms`           | `blizzardLimiterWaitMs`           | Time calls queued in our own rate limiter, added up. Not in the two above                   |
+| `blizzard_fingerprint_…`             | `blizzardFingerprint…`            | How the fingerprint reads' part splits. [Below](#where-a-fingerprint-reads-time-goes)       |
+| `db_calls`, `db_ms`                  | `dbCalls`, `dbMs`                 | Repository calls, and the elapsed time they were charged                                    |
 
 - One Blizzard call can send several requests, so `requests_used` is higher than
   `blizzard_calls`.
