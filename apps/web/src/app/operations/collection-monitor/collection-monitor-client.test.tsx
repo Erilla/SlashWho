@@ -648,6 +648,8 @@ describe("CollectionMonitorClient", () => {
       expect(
         screen.queryByRole("button", { name: "Load older runs" })
       ).not.toBeInTheDocument();
+      // Runs paged in had already finished, so none is announced as news.
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
     });
 
     it("loads older runs as the end of the capped table scrolls into view", async () => {
