@@ -347,6 +347,23 @@ describe("replacing a refused token in a long-lived source (#1023)", () => {
     }
   );
 
+  it("never hands back a token its caller has invalidated", async () => {
+    // Break caught: Warcraft Logs drops a refused token and asks again. After
+    // a refused exchange, it was given the token it had just dropped.
+    let status = 401;
+    let issued = 0;
+    const fetch = vi.fn(async () =>
+      status === 200 ? issue(`token-${++issued}`) : new Response("", { status })
+    );
+    const tokens = source(fetch, undefined);
+    await expect(tokens.token()).rejects.toMatchObject({ status: 401 });
+    vi.advanceTimersByTime(REFUSED_TOKEN_INTERVAL_MS);
+    status = 200;
+    await expect(tokens.token()).resolves.toBe("token-1");
+    tokens.invalidate("token-1");
+    await expect(tokens.token()).resolves.toBe("token-2");
+  });
+
   it("asks once a minute while the endpoint refuses, then recovers", async () => {
     // Break caught: a failed replacement leaves nothing cached, so every
     // later call would ask the token endpoint for itself.

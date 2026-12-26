@@ -128,7 +128,14 @@ export function createClientCredentialsTokenSource(
   const store = tokenCache ? tokenCache.storeFor(options) : createTokenStore();
   /** The latest replacement, or exchange the endpoint answered with a 401. */
   let replacement:
-    { at: number; value: Promise<string>; failed: boolean } | undefined;
+    | {
+        at: number;
+        value: Promise<string>;
+        failed: boolean;
+        /** The token it resolved to, once it has. */
+        issued?: string;
+      }
+    | undefined;
 
   const fail = (
     failure: UpstreamFailure,
@@ -161,10 +168,19 @@ export function createClientCredentialsTokenSource(
 
   function replace(): TokenLease {
     const leased = lease();
-    const started = { at: Date.now(), value: leased.value, failed: false };
-    leased.value.catch(() => {
-      started.failed = true;
-    });
+    const started: NonNullable<typeof replacement> = {
+      at: Date.now(),
+      value: leased.value,
+      failed: false
+    };
+    leased.value.then(
+      (value) => {
+        started.issued = value;
+      },
+      () => {
+        started.failed = true;
+      }
+    );
     replacement = started;
     return leased;
   }
@@ -185,6 +201,11 @@ export function createClientCredentialsTokenSource(
       });
     }
     return leased;
+  }
+
+  function invalidate(value: string): void {
+    store.drop(value);
+    if (replacement?.issued === value) replacement = undefined;
   }
 
   function token(signal?: AbortSignal): Promise<string> {
@@ -315,7 +336,7 @@ export function createClientCredentialsTokenSource(
 
   return {
     token,
-    invalidate: (value) => store.drop(value),
+    invalidate,
     refresh
   };
 }
