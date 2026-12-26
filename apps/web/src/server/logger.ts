@@ -1,6 +1,8 @@
 import { createAllowlistLogger } from "@slashwho/application";
 import pino, { type DestinationStream, type Logger } from "pino";
 
+import { dossierLoadFields } from "../lib/dossier-load-fields";
+
 // This Set, with the one event's fields below it, is the sole control keeping
 // character names, realms, URLs, request bodies, and upstream payloads out of
 // the logs. It is kept
@@ -279,14 +281,18 @@ const allowlist = new Set([
   "navLoadMs"
 ]);
 
-// The one web record that names a character (#881): the canonical key the
-// worker's `discovery_run` logs for the same `runId`, and whether the run was
-// already active. Kept on this event alone, so no `http_request` can carry them.
+// `connected_character_sweep_queued` is the one web record that names a
+// character (#881): the canonical key the worker's `discovery_run` logs for the
+// same `runId`, and whether the run was already active. Kept on that event
+// alone, so no `http_request` can carry them.
 export const eventFields: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [
     "connected_character_sweep_queued",
     new Set(["region", "realm", "name", "reused"])
-  ]
+  ],
+  // How one dossier page view loaded, as its own browser measured it (#795).
+  // Rounded numbers, booleans and closed literals only.
+  ["client_dossier_load", new Set(dossierLoadFields)]
 ]);
 
 // Exported so the logger test can assert every listed field actually

@@ -10,6 +10,7 @@ import {
   type DossierRequestInit,
   type DossierSchema
 } from "./dossier-api";
+import { reportEarlyRead } from "./dossier-load-view";
 
 /**
  * Where the shell's script leaves the read it started, for the client. The
@@ -69,13 +70,15 @@ export function takeEarlyDossierRead(path: string): Promise<Response> | null {
  * otherwise `fetchDossierApi`. The shell's read cannot be aborted, so a caller
  * checks its own signal once this settles, as it does after any read.
  */
-export async function fetchFirstDossierRead<T>(
+export function fetchFirstDossierRead<T>(
   path: string,
   schema: DossierSchema<T>,
   init: DossierRequestInit = {}
 ): Promise<DossierApiResult<T>> {
   const early = takeEarlyDossierRead(path);
+  reportEarlyRead(early !== null);
+  const options = { endpoint: "dossier" } as const;
   return early
-    ? parseDossierResponse(await early, schema)
-    : fetchDossierApi(path, schema, init);
+    ? parseDossierResponse(early, schema, options)
+    : fetchDossierApi(path, schema, init, options);
 }
