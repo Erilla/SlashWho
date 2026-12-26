@@ -187,7 +187,8 @@ function isNotFound(error: unknown): boolean {
   return isUpstreamFailure(error) && error.kind === "not_found";
 }
 
-function isCapReached(error: unknown): boolean {
+/** Whether a gateway refused a request because the sweep's budget is spent. */
+export function isFingerprintCapReached(error: unknown): boolean {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -443,7 +444,7 @@ export async function discoverFingerprintMatches(
       try {
         retried = await request(operation);
       } catch (retryError) {
-        if (!isCapReached(retryError)) throw retryError;
+        if (!isFingerprintCapReached(retryError)) throw retryError;
         // Refused before anything was spent.
         requestsUsed -= 1;
         throw error;
@@ -577,7 +578,7 @@ export async function discoverFingerprintMatches(
           unreadRoot: true
         };
       }
-      if (isCapReached(result.error)) throw result.error;
+      if (isFingerprintCapReached(result.error)) throw result.error;
       // As among candidate reads, a throttle outranks an earlier failure: the
       // next cycle must back off.
       const throttled = setup.find(
@@ -694,7 +695,7 @@ export async function discoverFingerprintMatches(
             settled[index] = { kind: "swept", id };
             return;
           }
-          if (isCapReached(error)) {
+          if (isFingerprintCapReached(error)) {
             // The gateway refused the read before spending anything, and with
             // several reads outstanding more than one can be refused.
             requestsUsed -= 1;
@@ -792,7 +793,7 @@ export async function discoverFingerprintMatches(
     );
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason;
-    if (isCapReached(error)) {
+    if (isFingerprintCapReached(error)) {
       return {
         // Only the roster and root reads throw this, before any candidate.
         kind: "capped",

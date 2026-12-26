@@ -41,8 +41,8 @@ Not reported, because it is not a failure or is reported elsewhere:
   400;
 - throttling: a 429, or an answer with `Retry-After`, is an
   `upstream_throttle` and counts as `...Throttles`;
-- Warcraft Logs' first refusal of a cached token, which is retried with a
-  fresh one. A second refusal is reported;
+- the first refusal of a kept token by Warcraft Logs or Blizzard, which is
+  retried with a fresh one. A second refusal is reported;
 - a Warcraft Logs answer that is valid JSON but that our decoders cannot read.
   `limitationCode` and `limitationQuery` on `evidence_job` cover it.
 
@@ -110,3 +110,25 @@ Logs', so the endpoint tells them apart.
 When requests share one exchange and it fails, each request still waiting
 reports its own `upstream_failure`. A throttled exchange is one response, so it
 is one `upstream_throttle`, counted on the request that started the exchange.
+
+## A refused Blizzard token
+
+When Blizzard answers a read with a 401, the client drops that token, gets a
+new one and sends the read once more (#1023). The retry waits for the request
+limiter, and a sweep's retry is charged to its reservation. This holds for the
+service's own clients and for a visitor's.
+
+Each client replaces a refused token at most once a minute, and calls refused
+together share the replacement. So while a key stays refused, each process
+makes at most one token request a minute for it:
+
+- `auth_rejected` with `callKind: token` means the key itself was refused, as
+  after a secret was rotated. Reads fail without being sent until the next
+  attempt.
+- `auth_rejected` with any other `callKind` means Blizzard issued a token and
+  then refused it.
+
+Either way the client recovers by itself within a minute of the key working
+again. A key refused with a 401 before the client has any token, or once its
+token has expired, is held to the same minute; Warcraft Logs' token requests
+share that rule.

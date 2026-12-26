@@ -1,4 +1,5 @@
 import {
+  isFingerprintCapReached,
   isValidCharacterKey,
   isValidGuild,
   type CharacterGuild,
@@ -277,12 +278,20 @@ export function createBlizzardClient(
 
     const token = await accessToken(() => tokens.token(signal));
     let outcome = await attempt(token);
-    // A cached token can have been revoked since an earlier request, so a
-    // refusal is worth one more try with a fresh one. A client without a
-    // cache asked for its token itself, and reports the refusal as it is.
-    if (outcome instanceof RefusedToken && options.tokenCache) {
+    // A kept token can have been withdrawn since an earlier request, so a
+    // refusal is worth one more try with a fresh one. That try is a request
+    // like any other: charged by its caller and held to the limits (#1023).
+    if (outcome instanceof RefusedToken) {
       const fresh = await accessToken(() => tokens.refresh(token, signal));
-      if (fresh !== null) outcome = await attempt(fresh);
+      if (fresh !== null) {
+        try {
+          outcome = await attempt(fresh);
+        } catch (error) {
+          // With no budget left for the retry, the refusal stands: a sweep on
+          // a revoked key must not read as one that only ran out of requests.
+          if (!isFingerprintCapReached(error)) throw error;
+        }
+      }
     }
     if (!(outcome instanceof RefusedToken)) return outcome;
     reportFailure(options.onFailure, outcome.event);
