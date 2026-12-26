@@ -1,6 +1,7 @@
 import type { CharacterKey } from "@slashwho/domain";
 
 import { record } from "../decode/primitives";
+import type { RealmSpellings } from "../decode/realms";
 import type { CharacterLookup } from "../queries";
 import type { GraphqlResult, WarcraftLogsTransport } from "../transport";
 import type {
@@ -31,6 +32,12 @@ export type ClientContext = Readonly<{
     // The zone catalogue is Warcraft Logs' own static data, the same for
     // every character, and each ranked walk used to ask for it afresh.
     zones?: { value: unknown; at: number };
+    // How Warcraft Logs spells each realm it has named to this client (#784).
+    // Like the zones, its own static data and nothing of any character. Shared
+    // because the request that spells a realm is often not the one that needs
+    // it: a run opens by resolving its character, and a parse-only one reads
+    // nothing else that names the realm.
+    readonly realms: RealmSpellings;
     // One dossier tier press searches up to 30 characters, one run after
     // another, and alts share guilds: each run walked the same guild's
     // attendance across the same window. A walk that finished is kept for a

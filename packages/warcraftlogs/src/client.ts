@@ -13,6 +13,7 @@ import { getRankedKillReports } from "./collect/ranked-backfill";
 import { canonicalIdentity } from "./decode/character";
 import { positiveInteger, validCharacterKey } from "./decode/primitives";
 import { rateLimitFacts } from "./decode/rate-limit";
+import { createRealmSpellings } from "./decode/realms";
 import {
   rateLimitQuery,
   rateLimitWithCharacterQuery,
@@ -81,7 +82,7 @@ export function createWarcraftLogsClient(
   const ctx: ClientContext = {
     graphql,
     monotonic: options.monotonic ?? (() => performance.now()),
-    caches: { attendanceWalks: new Map() }
+    caches: { attendanceWalks: new Map(), realms: createRealmSpellings() }
   };
 
   async function getRateLimit(
@@ -101,7 +102,9 @@ export function createWarcraftLogsClient(
       { name: key.name, realm: key.realm, region: key.region },
       signal
     );
-    return result.kind === "success" ? canonicalIdentity(result.value) : result;
+    return result.kind === "success"
+      ? canonicalIdentity(result.value, ctx.caches.realms)
+      : result;
   }
 
   async function getRateLimitWithIdentity(
@@ -131,7 +134,7 @@ export function createWarcraftLogsClient(
     }
     return {
       rateLimit: rateLimitFacts(result.value),
-      identity: canonicalIdentity(result.value)
+      identity: canonicalIdentity(result.value, ctx.caches.realms)
     };
   }
 
@@ -148,7 +151,7 @@ export function createWarcraftLogsClient(
       signal
     );
     if (result.kind !== "success") return result;
-    const identity = canonicalIdentity(result.value);
+    const identity = canonicalIdentity(result.value, ctx.caches.realms);
     // The payload must answer for the ID asked about, or a pasted ID would
     // be attached to some other character's name and realm.
     return identity.kind === "identity" && identity.characterId !== characterId

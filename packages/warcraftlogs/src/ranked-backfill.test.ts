@@ -447,7 +447,9 @@ describe("ranked Mythic backfill", () => {
               }
             }
           });
-        if (!query.includes("server { slug name }"))
+        if (
+          !query.includes("server { slug name normalizedName region { slug } }")
+        )
           return Response.json({
             errors: [
               {

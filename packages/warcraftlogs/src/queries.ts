@@ -24,16 +24,21 @@ export const RECENT_REPORTS_MAX_PAGE = 5;
  */
 export const GUILD_REPORTS_PER_PAGE = 100;
 
+/**
+ * How Warcraft Logs spells a realm: every part a comparison with a log's own
+ * spelling needs, and the region it holds in (#784). Points are charged per
+ * report part loaded, not per field, so asking for these on a server already
+ * selected should cost nothing; that is inferred, not measured.
+ */
+const REALM_SPELLINGS = "server { slug name normalizedName region { slug } }";
+
 export const resolveCharacterQuery = `
   query ResolveCharacter($name: String!, $realm: String!, $region: String!) {
     characterData {
       character(name: $name, serverSlug: $realm, serverRegion: $region) {
         id
         name
-        server {
-          slug
-          region { slug }
-        }
+        ${REALM_SPELLINGS}
       }
     }
   }
@@ -45,10 +50,7 @@ export const resolveCharacterByIdQuery = `
       character(id: $id) {
         id
         name
-        server {
-          slug
-          region { slug }
-        }
+        ${REALM_SPELLINGS}
       }
     }
   }
@@ -100,7 +102,7 @@ export const recentReportsQuery = (lookup: CharacterLookup) => `
   query RecentReports(${characterParameters(lookup)}, $page: Int!) {
     characterData {
       character(${characterArguments(lookup)}) {
-        server { normalizedName }
+        ${REALM_SPELLINGS}
         recentReports(limit: ${REPORTS_PER_PAGE}, page: $page) {
           data {
             code
@@ -205,7 +207,7 @@ export const reportByCodeQuery = `
           id encounterID name startTime endTime kill difficulty friendlyPlayers
           gameZone { id name }
         }
-        rankedCharacters { canonicalID name server { slug } }
+        rankedCharacters { canonicalID name ${REALM_SPELLINGS} }
       }
     }
   }
@@ -250,7 +252,7 @@ export const historicRankedReportQuery = `
         owner { name }
         guild { name server { slug region { slug } } }
         zone { id name encounters { id journalID } }
-        rankedCharacters { id canonicalID name server { slug name } }
+        rankedCharacters { id canonicalID name ${REALM_SPELLINGS} }
         masterData { actors(type: "Player") { id name server type } }
         fights(difficulty: 5, killType: Kills) {
           id encounterID name startTime endTime kill difficulty friendlyPlayers friendlySpecs
@@ -357,10 +359,7 @@ export const rateLimitWithCharacterQuery = `
       character(name: $name, serverSlug: $realm, serverRegion: $region) {
         id
         name
-        server {
-          slug
-          region { slug }
-        }
+        ${REALM_SPELLINGS}
       }
     }
   }
@@ -375,7 +374,7 @@ export function rankingCharacterIdentityQuery(
   const selections = identities
     .map(
       (_, index) =>
-        `character${index}: character(id: $character${index}) { id name server { slug region { slug } } }`
+        `character${index}: character(id: $character${index}) { id name ${REALM_SPELLINGS} }`
     )
     .join("\n");
   return `query RankingCharacterIdentities(${variables}) { characterData { ${selections} } }`;

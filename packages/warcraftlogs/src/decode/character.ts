@@ -1,4 +1,8 @@
-import { supportedRegions, type CharacterKey } from "@slashwho/domain";
+import {
+  foldRealm,
+  supportedRegions,
+  type CharacterKey
+} from "@slashwho/domain";
 
 import type {
   WarcraftLogsIdentityResult,
@@ -10,8 +14,12 @@ import {
   record,
   validCharacterKey
 } from "./primitives";
+import type { RealmSpellings } from "./realms";
 
-export function canonicalIdentity(value: unknown): WarcraftLogsIdentityResult {
+export function canonicalIdentity(
+  value: unknown,
+  realms: RealmSpellings
+): WarcraftLogsIdentityResult {
   const envelope = record(value);
   const data = envelope && record(envelope.data);
   const characterData = data && record(data.characterData);
@@ -28,10 +36,12 @@ export function canonicalIdentity(value: unknown): WarcraftLogsIdentityResult {
   if (!characterId || !displayName || !realm || !regionSlug) {
     return { kind: "limitation", code: "schema_drift" };
   }
+  realms.learn(server);
 
   const key = {
     region: regionSlug.toLocaleLowerCase("en-US"),
-    realm: realm.toLocaleLowerCase("en-US"),
+    // Warcraft Logs keeps a slug's accents; a key never has them.
+    realm: foldRealm(realm),
     name: displayName.toLocaleLowerCase("en-US")
   } as CharacterKey;
   try {

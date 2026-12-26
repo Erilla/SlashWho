@@ -360,6 +360,12 @@ point, and a report is charged per part that is loaded, not per field:
 
 Filters do not change it: `fights(difficulty: 5)` costs the same as `fights`.
 
+Since #784 every server these requests select, a ranked character's included,
+also gives its `slug`, `name`, `normalizedName` and region, which is how a
+log's own spelling of a realm is matched. No request was added. Charging by
+part rather than by field says the extra fields are free, but that is inferred:
+it has not been measured.
+
 `rankedCharacters` is free only beside `fights`. Beside `masterData` and
 `rankings` alone, as in `ReportFightParses`, it costs 0.01 a ranked character:
 0.22 for 22 and 0.31 for 31, repeated exactly (2026-09-28). Taking it there to

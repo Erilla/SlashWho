@@ -57,10 +57,6 @@ export function normalizedIdentity(value: string): string {
   return value.toLocaleLowerCase("en-US");
 }
 
-export function normalizedRealm(value: string): string {
-  return value.replaceAll(/[^\p{L}\p{N}]/gu, "").toLocaleLowerCase("en-US");
-}
-
 // Recorded 2026-12-23 (#975): the first as a GraphQL error, for the in-game
 // instance 3004, and the second in place of each metric, for 2987.
 const ZONE_REFUSALS: ReadonlySet<string> = new Set([

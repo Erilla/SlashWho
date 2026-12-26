@@ -91,8 +91,14 @@ function harness(
   seed: Readonly<{
     kills: readonly CharacterMythicKillInput[];
     wipes?: readonly CharacterMythicWipeInput[];
+    /** How Warcraft Logs spells the character's realm, and how a log does. */
+    realm?: Readonly<{ server: Record<string, unknown>; logged: string }>;
   }>
 ) {
+  const realm = seed.realm ?? {
+    server: { normalizedName: key.realm },
+    logged: key.realm
+  };
   let at = new Date("2026-12-20T12:00:00.000Z");
   let kills: (CharacterMythicKillInput & {
     id: string;
@@ -192,7 +198,7 @@ function harness(
       headers: { "content-type": "application/json" }
     });
   const masterData = {
-    actors: [{ id: 7, name: key.name, server: key.realm, type: "Player" }]
+    actors: [{ id: 7, name: key.name, server: realm.logged, type: "Player" }]
   };
   const reportOf = (code: string, rows: readonly CharacterMythicKillInput[]) =>
     ({
@@ -235,7 +241,7 @@ function harness(
           data: {
             characterData: {
               character: {
-                server: { normalizedName: key.realm },
+                server: realm.server,
                 recentReports: {
                   has_more_pages: false,
                   data: [...codes].map(([code, rows]) => reportOf(code, rows))
@@ -421,6 +427,32 @@ describe("a light refresh and stored reports it does not read", () => {
     expect(result.kills.map((row) => row.fightUrl)).toContain(
       recovered.fightUrl
     );
+  });
+
+  it("keeps a recovered kill whose log spells the realm in its own language (#784)", async () => {
+    // Break caught: the scan and the re-read both rejected the character, so a
+    // full run finished having found nothing and dropped every stored kill.
+    const character = harness({
+      kills: [own, recovered],
+      realm: {
+        server: {
+          slug: key.realm,
+          name: "Лунная роща",
+          normalizedName: "Луннаяроща",
+          region: { slug: "EU" }
+        },
+        logged: "Луннаяроща"
+      }
+    });
+
+    for (let refresh = 0; refresh < 2; refresh += 1) {
+      const { result } = await character.collect("full", [own], [recovered]);
+
+      expect(result.state).toBe("complete");
+      expect(character.heldUrls().kills).toEqual(
+        [recovered.fightUrl, own.fightUrl].sort()
+      );
+    }
   });
 
   describe("republished from a stage", () => {
