@@ -89,10 +89,10 @@ function wipe(
 
 function harness(
   seed: Readonly<{
-    kills: readonly CharacterMythicKillInput[];
-    wipes?: readonly CharacterMythicWipeInput[];
     /** How Warcraft Logs spells the character's realm, and how a log does. */
     realm?: Readonly<{ server: Record<string, unknown>; logged: string }>;
+    kills: readonly CharacterMythicKillInput[];
+    wipes?: readonly CharacterMythicWipeInput[];
   }>
 ) {
   const realm = seed.realm ?? {
