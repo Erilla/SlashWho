@@ -6,10 +6,13 @@ import type {
   CallerCharge,
   DiscoveryQueue,
   EvidenceRunCredentials,
-  Repositories
+  Repositories,
+  TierSearchSignals
 } from "@slashwho/database";
 import { canonicalCharacterId, type CharacterKey } from "@slashwho/domain";
 
+import { logFailure, type StructuredLogger } from "./log-levels";
+import { measuredRepositories } from "./measured-repositories";
 import type { MeasurementScope } from "./measurement";
 import { retryAfterSeconds } from "./rate-limit";
 import {
@@ -17,6 +20,11 @@ import {
   type SearchCharacterTierResult
 } from "./search-character-tier";
 import { tierSearchWindow, type TierSearchSubject } from "./tier-search";
+import {
+  expectedTierSearchRequests,
+  settledTierSearch,
+  type SettledTierSearch
+} from "./tier-search-signals";
 
 /**
  * The most tier searches one press may queue (#449). Each run keeps its own
@@ -34,6 +42,11 @@ export type DossierTierSearchCharacterOutcome =
       SearchCharacterTierResult,
       { kind: "unknown_tier" | "rate_limited" }
     >
+  /**
+   * An earlier search proves another would find nothing, so none was queued
+   * (#851). `searchedAt` is when that search was made, never this press.
+   */
+  | (Readonly<{ kind: "settled" }> & SettledTierSearch)
   /** Beyond the most one press may queue, so nothing was reserved. */
   | Readonly<{ kind: "over_limit" }>
   /** The reservation or the queue failed for this character alone. */
@@ -68,7 +81,8 @@ const TIER_SEARCH_COUNT_FIELD = {
   busy: "tierSearchBusy",
   no_evidence: "tierSearchNoEvidence",
   over_limit: "tierSearchOverLimit",
-  failed: "tierSearchFailed"
+  failed: "tierSearchFailed",
+  settled: "tierSearchSettled"
 } as const satisfies Record<DossierTierSearchOutcome["outcome"], string>;
 
 export const TIER_SEARCH_COUNT_FIELDS: readonly string[] = Object.values(
@@ -92,8 +106,51 @@ function recordOutcomes(
 }
 
 /**
+ * What is stored about each character, by canonical id, or nothing when it
+ * could not be read. It only saves time, so a press goes on without it: in
+ * the dossier's order, and with no character settled.
+ */
+async function readSignals(
+  options: Readonly<{
+    repositories: Pick<Repositories, "evidence">;
+    raidId: string;
+    scope?: MeasurementScope;
+    logger?: Pick<StructuredLogger, "warn"> | undefined;
+  }>,
+  keys: readonly CharacterKey[]
+): Promise<ReadonlyMap<string, TierSearchSignals>> {
+  const evidence = options.scope
+    ? measuredRepositories(
+        { evidence: options.repositories.evidence },
+        options.scope
+      ).evidence
+    : options.repositories.evidence;
+  try {
+    const signals = await evidence.tierSearchSignals?.(keys, options.raidId);
+    return new Map(
+      (signals ?? []).map((item) => [canonicalCharacterId(item.key), item])
+    );
+  } catch (error) {
+    logFailure(
+      options.logger,
+      { event: "tier_search_signals_read_failed" },
+      error
+    );
+    return new Map();
+  }
+}
+
+/**
  * Searches one tier for every included dossier character (#449): the
- * submitted character and each connected one, in the dossier's order.
+ * submitted character and each connected one, answered in the dossier's order.
+ *
+ * Runs are queued cheapest first (#851), because the queue takes equal
+ * priorities in the order they were sent. Every run keeps the one priority a
+ * tier search has (#844), so a press only rearranges its own: it passes no
+ * run of that priority already waiting, and none sent later passes its long
+ * ones.
+ * A character whose earlier search proves another would find nothing is
+ * answered from that one, with no run, no charge and no place taken.
  *
  * Each character goes through `searchCharacterTier` on its own, so keeps its
  * own reservation, request cap, cooldown and run, and a character that is
@@ -119,6 +176,7 @@ export async function searchDossierTier(options: {
   /** The caller's slot, from `authorizeTierSearch`. */
   charge?: CallerCharge | undefined;
   scope?: MeasurementScope;
+  logger?: Pick<StructuredLogger, "warn"> | undefined;
   limit?: number;
 }): Promise<SearchDossierTierResult> {
   if (tierSearchWindow(options.raidId, options.at) === null) {
@@ -135,7 +193,46 @@ export async function searchDossierTier(options: {
   });
   const limit = options.limit ?? DOSSIER_TIER_SEARCH_CHARACTER_LIMIT;
 
-  const characters: DossierTierSearchCharacterResult[] = [];
+  const signals = await readSignals(
+    options,
+    distinct.map((subject) => subject.key)
+  );
+  const answers = new Map<
+    TierSearchSubject,
+    DossierTierSearchCharacterOutcome
+  >();
+  const unsettled = distinct.filter((subject) => {
+    const known = signals.get(canonicalCharacterId(subject.key));
+    const settled =
+      known && settledTierSearch(known, options.raidId, options.at);
+    if (settled) answers.set(subject, { kind: "settled", ...settled });
+    return !settled;
+  });
+  const expected = (subject: TierSearchSubject) =>
+    expectedTierSearchRequests(
+      signals.get(canonicalCharacterId(subject.key)),
+      options.raidId
+    );
+  // Only the characters sure of a place are put in order, and the sort is
+  // stable. Past the limit the dossier's order decides who gets one, as it
+  // did before: a long search must not lose its place to a short one, or a
+  // large dossier's would never run.
+  const ordered = [
+    ...unsettled
+      .slice(0, limit)
+      .map((subject) => ({ subject, requests: expected(subject) }))
+      .sort((left, right) => left.requests - right.requests)
+      .map(({ subject }) => subject),
+    ...unsettled.slice(limit)
+  ];
+  const answered = (): DossierTierSearchCharacterResult[] =>
+    distinct.flatMap((subject) => {
+      const outcome = answers.get(subject);
+      return outcome
+        ? [{ key: subject.key, displayName: subject.displayName, outcome }]
+        : [];
+    });
+
   const errors: unknown[] = [];
   // Searches this press queued or tried to queue. Refusals cost no request
   // cap, so they take no place (#494 review).
@@ -144,11 +241,10 @@ export async function searchDossierTier(options: {
   let charge = options.charge;
   // One at a time: each reservation takes the character's lock, and a press
   // is bounded by `limit`, so there is nothing to gain from racing them. The
-  // single charge depends on it too.
-  for (const subject of distinct) {
-    const base = { key: subject.key, displayName: subject.displayName };
+  // single charge depends on it too, and so does the queue's order.
+  for (const subject of ordered) {
     if (attempted >= limit) {
-      characters.push({ ...base, outcome: { kind: "over_limit" } });
+      answers.set(subject, { kind: "over_limit" });
       continue;
     }
     try {
@@ -171,20 +267,21 @@ export async function searchDossierTier(options: {
       // Only an uncharged press can meet this, so nothing is queued yet, and
       // every later character would answer the same.
       if (outcome.kind === "rate_limited") {
-        recordOutcomes(options.scope, characters);
+        recordOutcomes(options.scope, answered());
         return {
           kind: "rate_limited",
           retryAfterSeconds: retryAfterSeconds(outcome.retryAt, options.at)
         };
       }
       if (outcome.kind === "queued") attempted += 1;
-      characters.push({ ...base, outcome });
+      answers.set(subject, outcome);
     } catch (error) {
       attempted += 1;
       errors.push(error);
-      characters.push({ ...base, outcome: { kind: "failed" } });
+      answers.set(subject, { kind: "failed" });
     }
   }
+  const characters = answered();
   // Before the throw below, so a press that only failed is counted too.
   recordOutcomes(options.scope, characters);
   // A press that did nothing but fail is a failed press, as it was for one
@@ -197,7 +294,10 @@ export async function searchDossierTier(options: {
 
 function outcomeOf(
   outcome: DossierTierSearchCharacterOutcome
-): Pick<DossierTierSearchOutcome, "outcome" | "searchableAgainAt"> {
+): Pick<
+  DossierTierSearchOutcome,
+  "outcome" | "searchedAt" | "searchableAgainAt"
+> {
   switch (outcome.kind) {
     case "busy":
       return {
@@ -211,6 +311,12 @@ function outcomeOf(
     case "recent":
       return {
         outcome: "searched",
+        searchableAgainAt: outcome.searchableAgainAt.toISOString()
+      };
+    case "settled":
+      return {
+        outcome: "settled",
+        searchedAt: outcome.searchedAt.toISOString(),
         searchableAgainAt: outcome.searchableAgainAt.toISOString()
       };
     case "queued":
@@ -245,7 +351,7 @@ export function dossierTierSearchResponse(
       ? "running"
       : has("already_queued")
         ? "queued"
-        : has("searched")
+        : has("searched") || has("settled")
           ? "searched"
           : has("busy")
             ? "busy"

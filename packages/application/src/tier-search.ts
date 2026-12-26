@@ -55,6 +55,24 @@ export function tierSearchWindow(
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
 
+/** Whether a stored kill or wipe is of this Journal raid. */
+export function isTierEvidence(
+  journalRaidId: string,
+  item: Readonly<{
+    raidName: string;
+    bossName?: string | null | undefined;
+    journalBossId?: string | null | undefined;
+  }>
+): boolean {
+  return (
+    lookupRaidForEvidence({
+      raidName: item.raidName,
+      bossName: item.bossName ?? "",
+      journalBossId: item.journalBossId ?? null
+    })?.raidId === journalRaidId
+  );
+}
+
 /**
  * The Warcraft Logs zones stored evidence places in a Journal raid. Terminal
  * marks are keyed by zone, so this is what lets a search ignore the tier's
@@ -66,14 +84,7 @@ export function tierSearchZoneIds(
 ): ReadonlySet<string> {
   const zones = new Set<string>();
   for (const item of [...stored.kills, ...stored.wipes]) {
-    const raid = lookupRaidForEvidence({
-      raidName: item.raidName,
-      bossName: item.bossName ?? "",
-      journalBossId: item.journalBossId ?? null
-    });
-    if (raid?.raidId === journalRaidId) {
-      zones.add(item.raidId);
-    }
+    if (isTierEvidence(journalRaidId, item)) zones.add(item.raidId);
   }
   return zones;
 }

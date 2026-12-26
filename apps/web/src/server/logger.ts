@@ -158,6 +158,7 @@ const allowlist = new Set([
   "tierSearchNoEvidence",
   "tierSearchOverLimit",
   "tierSearchFailed",
+  "tierSearchSettled",
   "raiderIoCharacterFailure",
   "assembleBuildMs",
   "assembleBuildCalls",
