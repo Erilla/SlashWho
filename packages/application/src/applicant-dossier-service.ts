@@ -2715,6 +2715,7 @@ export function createApplicantDossierService(options: {
           options.evidenceJobCredentialEncryptionKey
         ),
         charge,
+        logger: options.logger,
         ...(scope ? { scope } : {})
       });
     },

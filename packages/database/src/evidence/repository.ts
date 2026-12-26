@@ -63,6 +63,7 @@ import {
   storeRaiderIoLoggedEncounters
 } from "./raiderio-first-kills";
 import { insertEvidenceRows, performanceColumns } from "./rows";
+import { loadTierSearchSignals } from "./tier-search-signals";
 
 /**
  * The distinct guilds a character's stored kills were in. A guild is in the
@@ -641,6 +642,9 @@ export function createEvidenceRepositories(
       async hasCompleted(key) {
         return (await keysWithCompletedEvidence(pool, [key])).length > 0;
       },
+
+      tierSearchSignals: (keys, raidId) =>
+        loadTierSearchSignals(pool, keys, raidId),
 
       async reserveTierSearch({
         key,

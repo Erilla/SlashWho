@@ -145,6 +145,7 @@ const expectedPerformanceFields = [
   "tierSearchNoEvidence",
   "tierSearchOverLimit",
   "tierSearchFailed",
+  "tierSearchSettled",
   "raiderIoCharacterFailure",
   // Process usage over the request (#878); the rest are in baseFields.
   "eventLoopActiveMs",
@@ -767,7 +768,7 @@ it("allowlists every provider cache failure count (#861)", () => {
 
 it("allowlists every tier-search outcome count (#854)", () => {
   // Built from a map, so the source scans cannot see them.
-  expect(TIER_SEARCH_COUNT_FIELDS).toHaveLength(8);
+  expect(TIER_SEARCH_COUNT_FIELDS).toHaveLength(9);
   expect(
     TIER_SEARCH_COUNT_FIELDS.filter((field) => !allowedFields.has(field))
   ).toEqual([]);

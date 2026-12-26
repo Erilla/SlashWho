@@ -735,7 +735,10 @@ export type DossierRefreshResponse = z.infer<
  * collection is in flight for the character, so nothing was reserved.
  * `no_evidence` means the character has nothing collected yet to add to.
  * `over_limit` means the character was beyond the most one press may queue.
- * `failed` means the search could not be queued.
+ * `failed` means the search could not be queued. `settled` means nothing was
+ * queued because the search made at `searchedAt`, more than a day ago, went
+ * through the whole tier and found nothing, and nothing stored since could
+ * change that (#851); a press queues it again from `searchableAgainAt`.
  */
 export const dossierTierSearchOutcomeSchema = z
   .object({
@@ -749,8 +752,11 @@ export const dossierTierSearchOutcomeSchema = z
       "busy",
       "no_evidence",
       "over_limit",
-      "failed"
+      "failed",
+      "settled"
     ]),
+    /** When a `settled` character was searched; absent for the rest. */
+    searchedAt: z.iso.datetime().optional(),
     searchableAgainAt: z.iso.datetime().nullable()
   })
   .strict();
@@ -758,8 +764,8 @@ export const dossierTierSearchOutcomeSchema = z
 /**
  * What a "search this tier" press did across the dossier's characters.
  * `state` summarises them: `queued` when any search was reserved, then
- * `running` or `queued` when one was already in flight, then `searched`, with
- * the earliest `searchableAgainAt`, then `busy`, then `failed` when a search
+ * `running` or `queued` when one was already in flight, then `searched`, for a
+ * recent or a `settled` search, with the earliest `searchableAgainAt`, then `busy`, then `failed` when a search
  * could not be queued, then `no_evidence`.
  * `characters` says what happened to each one.
  */
