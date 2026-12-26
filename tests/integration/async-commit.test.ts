@@ -250,6 +250,38 @@ describe("commits that do not wait for the disk", () => {
     expect(await mark()).toEqual([]);
   });
 
+  it("records what a discovery cycle cost without waiting", async () => {
+    const { runId, reservationId } = await admitted();
+    expect(
+      await commitsOf(() =>
+        repositories.discoveryCycleCosts!.record({
+          runId,
+          reservationId,
+          attempt: 1,
+          continuation: false,
+          cycleIndex: 1,
+          outcome: "snapshot",
+          failure: null,
+          failureStatus: null,
+          requestsUsed: 1,
+          historicalGuilds: null,
+          eligibleCandidates: null,
+          remainingCandidates: null,
+          durationMs: 1,
+          queueWaitMs: null,
+          setupMs: null,
+          sweepMs: null,
+          blizzardCalls: null,
+          blizzardCallMs: null,
+          blizzardMaxCallMs: null,
+          blizzardLimiterWaitMs: null,
+          dbCalls: null,
+          dbMs: null
+        })
+      )
+    ).toEqual([{ setting: "off", written: ["discovery_cycle_costs"] }]);
+  });
+
   it("records an evidence run's progress without waiting", async () => {
     const runId = await reserved();
     expect(await commitsOf(() => phaseMove(runId, "active"))).toEqual([

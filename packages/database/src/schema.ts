@@ -14,6 +14,7 @@ import {
   smallint,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
   type AnyPgColumn
@@ -1125,6 +1126,55 @@ export const fingerprintSweepRequestEvents = pgTable(
   },
   (table) => [
     index("fingerprint_sweep_request_events_window_idx").on(table.requestedAt)
+  ]
+);
+
+/** What each execution of a discovery run cost (#883). Null is not measured. */
+export const discoveryCycleCosts = pgTable(
+  "discovery_cycle_costs",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    discoveryRunId: uuid("discovery_run_id")
+      .notNull()
+      .references(() => discoveryRuns.id, { onDelete: "cascade" }),
+    // Null for an execution that ended without holding a reservation.
+    reservationId: uuid("reservation_id").references(
+      () => fingerprintSweepReservations.id,
+      { onDelete: "cascade" }
+    ),
+    attempt: integer("attempt").notNull(),
+    recordedAt: timestamp("recorded_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    continuation: boolean("continuation").notNull(),
+    cycleIndex: integer("cycle_index"),
+    // A `DiscoveryCycleOutcome`. The migration's CHECKs hold this and the two
+    // failure columns to their closed sets.
+    outcome: text("outcome").notNull(),
+    failure: text("failure"),
+    failureStatus: text("failure_status"),
+    requestsUsed: integer("requests_used").notNull(),
+    historicalGuilds: integer("historical_guilds"),
+    eligibleCandidates: integer("eligible_candidates"),
+    remainingCandidates: integer("remaining_candidates"),
+    durationMs: integer("duration_ms").notNull(),
+    queueWaitMs: integer("queue_wait_ms"),
+    setupMs: integer("setup_ms"),
+    sweepMs: integer("sweep_ms"),
+    blizzardCalls: integer("blizzard_calls"),
+    blizzardCallMs: integer("blizzard_call_ms"),
+    blizzardMaxCallMs: integer("blizzard_max_call_ms"),
+    blizzardLimiterWaitMs: integer("blizzard_limiter_wait_ms"),
+    dbCalls: integer("db_calls"),
+    dbMs: integer("db_ms")
+  },
+  (table) => [
+    unique("discovery_cycle_costs_reservation_attempt_key").on(
+      table.reservationId,
+      table.attempt
+    ),
+    index("discovery_cycle_costs_run_idx").on(table.discoveryRunId),
+    index("discovery_cycle_costs_recorded_idx").on(table.recordedAt)
   ]
 );
 

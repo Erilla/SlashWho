@@ -70,6 +70,8 @@ const authoredCodes: ReadonlySet<string> = new Set([
   "concurrency_limit_invalid",
   "database_url_required",
   "db_pool_exhausted",
+  "discovery_cycle_cost_cutoff_invalid",
+  "discovery_cycle_cost_record_timed_out",
   "discovery_queue_enqueue_not_created",
   "discovery_queue_not_ready",
   "discovery_queue_stop_timeout",

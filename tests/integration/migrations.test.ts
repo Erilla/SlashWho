@@ -72,6 +72,7 @@ describe("database migrations", () => {
       "character_terminal_tiers",
       "character_tier_best_parses",
       "characters",
+      "discovery_cycle_costs",
       "discovery_runs",
       "dossier_character_exclusions",
       "dossier_searches",
@@ -194,7 +195,7 @@ describe("database migrations", () => {
     ) as { entries: Array<{ idx: number; tag: string }> };
 
     expect(
-      journal.entries.slice(-59).map(({ idx, tag }) => ({ idx, tag }))
+      journal.entries.slice(-60).map(({ idx, tag }) => ({ idx, tag }))
     ).toEqual([
       { idx: 32, tag: "0033_history_scan_resume_boundary" },
       { idx: 33, tag: "0034_remove_vestigial_kill_columns" },
@@ -254,7 +255,8 @@ describe("database migrations", () => {
       { idx: 87, tag: "0088_evidence_run_service_fallback" },
       { idx: 88, tag: "0089_discovery_run_sweep_sealed_at" },
       { idx: 89, tag: "0090_evidence_run_step_timings" },
-      { idx: 90, tag: "0091_discovery_run_completion_seen" }
+      { idx: 90, tag: "0091_discovery_run_completion_seen" },
+      { idx: 91, tag: "0093_discovery_cycle_costs" }
     ]);
   });
 
