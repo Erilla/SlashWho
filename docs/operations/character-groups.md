@@ -178,7 +178,7 @@ reading them. It reconciles the stored ledger and groups against a fresh,
 independent read of today's dossiers, and fails loudly rather than silently
 passing bad data forward.
 
-## Reaching the test database
+## Reaching the live database
 
 `ops:rebuild-groups` and `ops:replay-groups` are repository commands that run
 on the maintainer's machine, so, exactly as
@@ -262,7 +262,7 @@ beside the first replay, so a later cycle length can be read against it.
    (`railway deployment list -s worker -e test`), with no older worker still
    running.
 2. Run `corepack pnpm ops:rebuild-groups --confirm <host:port/database>`
-   once, when test is quiet, where the target is the test database's host,
+   once, when test is quiet, where the target is the live (`test`) database's host,
    port and database name. Run without `--confirm` first: the script names
    the `host:port/database` that `DATABASE_URL` points at, never the URL or
    its password, and refuses to run. Railway's proxy hosts are shared across
