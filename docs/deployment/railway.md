@@ -1,5 +1,7 @@
 # Railway deployment
 
+**The environment named `test` is production.** It serves <https://slashwho.com>, deploys `main`, and is the only environment: there is no separate staging or `prod`.
+
 SlashWho runs as three services in a fresh Railway project: PostgreSQL, an unlisted web dossier service, and a worker whose public surface is limited to operational health endpoints. The web and worker images both run the advisory-locked Drizzle migrations before application startup. The web service is not a public API or searchable directory, and the worker never exposes application or character routes.
 
 The checked-in settings follow Railway's current [config-as-code reference](https://docs.railway.com/config-as-code/reference), [Dockerfile guidance](https://docs.railway.com/builds/dockerfiles), and [public networking header contract](https://docs.railway.com/networking/public-networking/specs-and-limits). Recheck those pages when changing the deployment boundary.
@@ -8,13 +10,13 @@ The checked-in settings follow Railway's current [config-as-code reference](http
 
 The prior Railway project has been retired. These instructions assume no existing Railway project, database, service, environment, migration, or deployment.
 
-1. Create one new Railway project with isolated `test` and `prod` environments.
-2. In each environment, add a Railway PostgreSQL service, a web service from this repository, and a worker service from this repository.
+1. Create one new Railway project with one environment, named `test`.
+2. In it, add a Railway PostgreSQL service, a web service from this repository, and a worker service from this repository.
 3. Set the web service's config-as-code path to `/railway.web.toml`; set the worker's to `/railway.worker.toml`.
 4. Confirm the web build uses `Dockerfile.web` and the worker build uses `Dockerfile.worker`.
 5. Add `DATABASE_URL` to both app services as a private reference to the environment's PostgreSQL `DATABASE_URL`. Do not paste the public TCP proxy URL into any service variable. Maintainer commands that must reach the database from outside Railway read `DATABASE_PUBLIC_URL` from the PostgreSQL service transiently instead; see [`docs/operations/removals.md`](../operations/removals.md).
-6. Generate public domains for web and worker. The worker domain serves only `/health`, `/ready`, and the aggregate `/probe`, and exists so the scheduled live smoke can read `/probe`; do not add application routes to it. Do not expose PostgreSQL publicly.
-7. Configure both services to deploy `main` in `test` and `prod` in `prod`. Disable direct production deploys from feature branches. Do not migrate or reuse resources from the retired project.
+6. Generate public domains for web and worker, both on port 8080. The worker domain serves only `/health`, `/ready`, and the aggregate `/probe`, and exists so the scheduled live smoke can read `/probe`; do not add application routes to it. Do not expose PostgreSQL publicly.
+7. Configure both services to deploy `main`. Disable deploys from feature branches. Do not migrate or reuse resources from the retired project.
 
 The checked-in service configs use Railway watch patterns to avoid deploying an
 unaffected service. An application-source edit confined to `apps/web/` deploys
@@ -45,7 +47,7 @@ workers are unsupported. Existing dossiers remain readable during the drain.
 
 ## Variables
 
-Set different values in staging and production. Secrets must be Railway secret variables, never checked into the repository.
+Use values that no other project or local setup shares. Secrets must be Railway secret variables, never checked into the repository.
 
 Web variables:
 
@@ -242,9 +244,9 @@ throttling does not establish character ownership.
 - Both Railway configs gate deployment on `/ready` and restart failed processes up to ten times.
 - Worker draining is 35 seconds, longer than the default 30-second job drain, so graceful shutdown gets the full settlement window.
 
-The scheduled GitHub live smoke reads the worker domain from the repository variable `SLASHWHO_PRODUCTION_WORKER_URL`. Its checked-in 48-hour successful-run threshold tolerates one delayed daily run while still failing when the worker stops completing work. The probe is asserted before the smoke submits the configured dossier character; a fresh dossier is reported as `skipped/inconclusive` for the job path rather than as worker coverage.
+The scheduled GitHub live smoke reads the site's address from the repository variable `SLASHWHO_PRODUCTION_URL` and the worker domain from `SLASHWHO_PRODUCTION_WORKER_URL`. It sends no API key, so it searches as an ordinary visitor does. Its checked-in 48-hour successful-run threshold tolerates one delayed daily run while still failing when the worker stops completing work. The probe is asserted before the smoke submits the configured dossier character; a fresh dossier is reported as `skipped/inconclusive` for the job path rather than as worker coverage.
 
-After each staging deploy, verify `/health`, `/ready`, one new search, one stale refresh, one immutable historical snapshot, rate limiting, a suppressed character, and a graceful worker restart. For the new cold search, confirm that submitted-character evidence and `Linked-character research is still running; this evidence covers only the submitted character.` appear before linked-character discovery finishes. Also open a character with stored evidence but no current discovery snapshot and confirm `Linked-character research is pending; stored evidence is shown only for the submitted character.` appears immediately. Release discovery and confirm `Linked-character research is complete.` replaces either pending state. In `test`, temporarily use a deliberately bounded fingerprint sweep to exercise a capped run and confirm `Additional linked characters may exist; this dossier is not exhaustive.` appears, then confirm that the continuation cycles run without operator action and the message becomes `Linked-character research is complete.` once the roster is exhausted. Restore the normal test budget afterwards. Promote only the validated `main` commit by fast-forwarding `prod`.
+After a deploy that could affect them, verify `/health`, `/ready`, one new search, one stale refresh, one immutable historical snapshot, rate limiting, a suppressed character, and a graceful worker restart. For the new cold search, confirm that submitted-character evidence and `Linked-character research is still running; this evidence covers only the submitted character.` appear before linked-character discovery finishes. Also open a character with stored evidence but no current discovery snapshot and confirm `Linked-character research is pending; stored evidence is shown only for the submitted character.` appears immediately. Release discovery and confirm `Linked-character research is complete.` replaces either pending state. In a local setup, not on the live site, use a deliberately bounded fingerprint sweep to exercise a capped run and confirm `Additional linked characters may exist; this dossier is not exhaustive.` appears, then confirm that the continuation cycles run without operator action and the message becomes `Linked-character research is complete.` once the roster is exhausted.
 
 ## Memory
 
@@ -460,10 +462,9 @@ The exposure therefore grows with time rather than being constant. Shortly after
 Running the client in Docker avoids installing a matching client locally, and the image tag must match the server's major version (the service runs `postgres-ssl:18`):
 
 ```bash
-export DATABASE_URL="$(railway variables list --service Postgres --environment prod --kv | sed -n 's/^DATABASE_PUBLIC_URL=//p')"
-test -n "$DATABASE_URL" || echo "enable the Postgres TCP proxy for this environment first"
+# First export DATABASE_URL with the block in docs/operations/removals.md.
 docker run --rm -e DATABASE_URL postgres:18-alpine \
-  pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" > "slashwho-prod-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" > "slashwho-$(date -u +%Y%m%dT%H%M%SZ).dump"
 unset DATABASE_URL
 ```
 
@@ -484,4 +485,4 @@ railway --version
 python -c "import pathlib,tomllib; [tomllib.loads(pathlib.Path(p).read_text()) for p in ('railway.web.toml','railway.worker.toml')]"
 ```
 
-Railway CLI 5.20.0 no longer exposes the former standalone TOML `config validate` command; its `railway config plan` command targets linked-project `.railway/railway.ts` infrastructure instead. Before creating services, compare both TOMLs with Railway's current config-as-code schema/reference and parse them as above. Once staging is linked, deploy each config and inspect the deployment details' resolved build/deploy configuration before enabling production autodeploys.
+Railway CLI 5.20.0 no longer exposes the former standalone TOML `config validate` command; its `railway config plan` command targets linked-project `.railway/railway.ts` infrastructure instead. Before creating services, compare both TOMLs with Railway's current config-as-code schema/reference and parse them as above. Once the project is linked, deploy each config and inspect the deployment details' resolved build/deploy configuration before enabling autodeploys.
