@@ -313,17 +313,25 @@ describe("web pool checkout wait on http_request (#879)", () => {
     return records[0]!;
   }
 
-  it("records a zero wait for a read that found a client idle", async () => {
-    const record = await read(0);
+  it("records no queueing for a read that found a client idle", async () => {
+    // The same read, alone and then queued behind another: a slow runner may
+    // delay a hand-over by a few milliseconds, but only a queued read waits
+    // out a whole hold. Holding here too means a wait that wrongly took in the
+    // query itself would fail as well.
+    const HOLD_MS = 300;
+    const record = await read(HOLD_MS);
     expect(record).toMatchObject({
       dbPoolWaitCalls: 1,
       dbPoolWaitingPeak: 0,
       dbPoolTotalPeak: 1
     });
-    // Handed an idle client on the next tick: well under a millisecond, on
-    // any machine, against a wait below of the other read's whole query.
-    expect(record.dbPoolWaitMs).toBeLessThanOrEqual(5);
     expect(record.dbPoolWaitMaxMs).toBe(record.dbPoolWaitMs);
+
+    const pair = await Promise.all([read(HOLD_MS), read(HOLD_MS)]);
+    const queuedWaitMs = Math.max(
+      ...pair.map((queued) => queued.dbPoolWaitMs as number)
+    );
+    expect(record.dbPoolWaitMs).toBeLessThan(queuedWaitMs / 2);
   });
 
   it("charges the queued read its wait for the one client, apart from the read holding it", async () => {

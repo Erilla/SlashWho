@@ -20,6 +20,8 @@ type ChangeLogUnavailable = Readonly<{
   kind: "unavailable";
   generatedAt: Date;
   reason: string;
+  /** Set after a rate-limit refusal: when GitHub will answer again. */
+  retryAt?: Date;
 }>;
 
 export type ChangelogResult = Readonly<
@@ -33,6 +35,34 @@ export type ChangelogResult = Readonly<
   | ChangeLogUnavailable
 >;
 
+/**
+ * What one process has already learnt from GitHub (#1065). The anonymous
+ * allowance is 60 requests an hour and a load from nothing spends about 41, so
+ * a refresh must not read again what cannot have changed. Lost on restart.
+ */
+type ChangelogMemory = {
+  /** The success of each deployment known to have succeeded, by its id. */
+  readonly successes: Map<number, GithubDeploymentStatus>;
+  /** Each commit's message, or null when it has none, by SHA. */
+  readonly messages: Map<string, string | null>;
+  /** Each environment's last complete load. */
+  readonly environments: Map<
+    string,
+    Readonly<{ key: string; entries: readonly ChangeLogEnvironment[] }>
+  >;
+  /** No request is sent before this time, set by a rate-limit refusal. */
+  heldUntil: number;
+};
+
+function createChangelogMemory(): ChangelogMemory {
+  return {
+    successes: new Map(),
+    messages: new Map(),
+    environments: new Map(),
+    heldUntil: 0
+  };
+}
+
 type ChangelogLoadOptions = Readonly<{
   environment?: Readonly<Record<string, string | undefined>>;
   repository?: string;
@@ -43,6 +73,9 @@ type ChangelogLoadOptions = Readonly<{
   maxDeploymentsPerEnvironment?: number;
   /** Where a failed GitHub read is logged (#861). */
   logger?: Pick<StructuredLogger, "warn"> | undefined;
+  /** Carried from one load to the next; a load without it starts afresh. */
+  memory?: ChangelogMemory;
+  now?: () => number;
 }>;
 
 type GithubDeployment = Readonly<{
@@ -50,6 +83,8 @@ type GithubDeployment = Readonly<{
   environment: string | null;
   sha: string;
   created_at: string;
+  /** Moves with every new status, so it tells a settled page from a changed one. */
+  updated_at: string;
   statuses_url: string;
   description?: string | null;
 }>;
@@ -175,6 +210,46 @@ function createHeaders(token: string | undefined): HeadersInit {
   return headers;
 }
 
+/** GitHub refused a request for the rate limit, or one is not worth sending. */
+class GithubRateLimitError extends Error {
+  override readonly name = "GithubRateLimitError";
+  constructor(readonly retryAt: number) {
+    super("github_rate_limited");
+  }
+}
+
+/** When a rate-limit refusal ends, or null for any other response. */
+function rateLimitEnd(response: Response, now: number): number | null {
+  if (response.status !== 403 && response.status !== 429) return null;
+  const retryAfter = Number(response.headers.get("retry-after"));
+  if (retryAfter > 0) return now + retryAfter * 1000;
+  const spent = response.headers.get("x-ratelimit-remaining") === "0";
+  const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
+  if (spent && reset > now) return reset;
+  // GitHub asks for at least a minute when it gives no usable time.
+  return spent || response.status === 429 ? now + 60_000 : null;
+}
+
+/** Sends nothing between a rate-limit refusal and the time it ends. */
+function holdWhileRateLimited(
+  fetchInstance: typeof globalThis.fetch,
+  memory: ChangelogMemory,
+  now: () => number
+): typeof globalThis.fetch {
+  return async (input, init) => {
+    if (now() < memory.heldUntil) {
+      throw new GithubRateLimitError(memory.heldUntil);
+    }
+    const response = await fetchInstance(input, init);
+    const end = rateLimitEnd(response, now());
+    if (end !== null) {
+      memory.heldUntil = Math.max(memory.heldUntil, end);
+      throw new GithubRateLimitError(memory.heldUntil);
+    }
+    return response;
+  };
+}
+
 async function fetchJson<T>(
   fetchInstance: typeof globalThis.fetch,
   input: string,
@@ -215,34 +290,52 @@ async function readDeploymentCommitMessage(
   return commit.commit?.message ?? null;
 }
 
-async function readStatusOrNull(
+/** The deployment's success, null when it has none, undefined when unread. */
+async function readSuccess(
   fetchInstance: typeof globalThis.fetch,
-  statusUrl: string,
-  headers: HeadersInit
-): Promise<GithubDeploymentStatus | null> {
+  deployment: GithubDeployment,
+  headers: HeadersInit,
+  memory: ChangelogMemory
+): Promise<GithubDeploymentStatus | null | undefined> {
+  const known = memory.successes.get(deployment.id);
+  if (known) return known;
   try {
-    return await readDeploymentStatus(fetchInstance, statusUrl, headers);
-  } catch {
-    return null;
+    const status = await readDeploymentStatus(
+      fetchInstance,
+      deployment.statuses_url,
+      headers
+    );
+    if (status) memory.successes.set(deployment.id, status);
+    return status;
+  } catch (error) {
+    // Every later read would be refused too, so the load as a whole failed.
+    if (error instanceof GithubRateLimitError) throw error;
+    return undefined;
   }
 }
 
-async function readCommitMessageOrNull(
+/** The commit's message, null when it has none, undefined when unread. */
+async function readCommitMessage(
   fetchInstance: typeof globalThis.fetch,
   repository: string,
   sha: string,
-  headers: HeadersInit
-): Promise<string | null> {
+  headers: HeadersInit,
+  memory: ChangelogMemory
+): Promise<string | null | undefined> {
+  const known = memory.messages.get(sha);
+  if (known !== undefined) return known;
   try {
-    return await readDeploymentCommitMessage(
+    const message = await readDeploymentCommitMessage(
       fetchInstance,
       repository,
       sha,
       headers
     );
+    memory.messages.set(sha, message);
+    return message;
   } catch {
     // Commit enrichment is optional; retain the deployment with a fallback summary.
-    return null;
+    return undefined;
   }
 }
 
@@ -257,8 +350,11 @@ async function loadForEnvironment(
   maxEntries: number,
   maxDeploymentsPerEnvironment: number,
   fetchInstance: typeof globalThis.fetch,
-  headers: HeadersInit
+  headers: HeadersInit,
+  memory: ChangelogMemory
 ): Promise<readonly ChangeLogEnvironment[]> {
+  let key = "";
+  let complete = true;
   const selected = new Map<string, SelectedDeployment>();
   const pageSize = Math.min(100, maxDeploymentsPerEnvironment);
   for (let page = 1; ; page += 1) {
@@ -267,7 +363,22 @@ async function loadForEnvironment(
       `${githubApiBase}/repos/${repository}/deployments?environment=${encodeURIComponent(environment)}&per_page=${pageSize}&page=${page}`,
       headers
     );
-    if (!Array.isArray(deployments)) break;
+    // Not an empty history: read as one, it would replace a good list.
+    if (!Array.isArray(deployments)) {
+      throw new Error("changelog_deployments_invalid");
+    }
+    if (page === 1) {
+      // Same newest page, none of it with a new status: same entries.
+      key = JSON.stringify([
+        maxEntries,
+        deployments.map((deployment) => [
+          deployment?.id,
+          deployment?.updated_at
+        ])
+      ]);
+      const last = memory.environments.get(environment);
+      if (last?.key === key) return last.entries;
+    }
 
     const candidates = [...deployments]
       .sort(compareDeployments)
@@ -282,9 +393,10 @@ async function loadForEnvironment(
       const batch = candidates.slice(offset, offset + githubReadConcurrency);
       const statuses = await Promise.all(
         batch.map((deployment) =>
-          readStatusOrNull(fetchInstance, deployment.statuses_url, headers)
+          readSuccess(fetchInstance, deployment, headers, memory)
         )
       );
+      if (statuses.includes(undefined)) complete = false;
       batch.forEach((deployment, index) => {
         const status = statuses[index];
         if (!status || selected.size >= maxEntries) return;
@@ -297,7 +409,7 @@ async function loadForEnvironment(
   }
 
   const chosen = [...selected.values()];
-  const messages: (string | null)[] = [];
+  const messages: (string | null | undefined)[] = [];
   for (
     let offset = 0;
     offset < chosen.length;
@@ -307,18 +419,21 @@ async function loadForEnvironment(
     messages.push(
       ...(await Promise.all(
         batch.map(({ deployment }) =>
-          readCommitMessageOrNull(
+          readCommitMessage(
             fetchInstance,
             repository,
             deployment.sha,
-            headers
+            headers,
+            memory
           )
         )
       ))
     );
   }
 
-  return chosen
+  if (messages.includes(undefined)) complete = false;
+
+  const entries = chosen
     .map(({ deployment, status }, index) =>
       toEntry(
         repository,
@@ -329,6 +444,9 @@ async function loadForEnvironment(
       )
     )
     .sort(compareEntries);
+  // A load with an unread part is not kept, so the next one reads that part.
+  if (complete) memory.environments.set(environment, { key, entries });
+  return entries;
 }
 
 function toEntry(
@@ -386,17 +504,19 @@ function compareEntries(
 export async function loadDeploymentChangelog(
   options: ChangelogLoadOptions = {}
 ): Promise<ChangelogResult> {
-  const startedAt = Date.now();
+  const { memory = createChangelogMemory(), now = Date.now } = options;
+  const startedAt = now();
   try {
     const {
       repository,
       environments,
       maxEntries,
       maxDeploymentsPerEnvironment,
-      fetch: fetchInstance,
+      fetch: unheldFetch,
       githubToken
     } = parseChangelogOptions(options);
 
+    const fetchInstance = holdWhileRateLimited(unheldFetch, memory, now);
     const headers = createHeaders(githubToken);
     const entries = new Map<string, ChangeLogEnvironment>();
 
@@ -407,7 +527,8 @@ export async function loadDeploymentChangelog(
         Math.max(1, maxEntries - entries.size),
         maxDeploymentsPerEnvironment,
         fetchInstance,
-        headers
+        headers,
+        memory
       );
       for (const entry of byEnvironment) {
         if (entries.has(entry.commit)) continue;
@@ -449,7 +570,10 @@ export async function loadDeploymentChangelog(
     return {
       kind: "unavailable",
       generatedAt: new Date(startedAt),
-      reason: "Deployment changelog metadata is unavailable right now."
+      reason: "Deployment changelog metadata is unavailable right now.",
+      ...(error instanceof GithubRateLimitError
+        ? { retryAt: new Date(error.retryAt) }
+        : {})
     };
   }
 }
@@ -471,38 +595,66 @@ type ChangelogCacheOptions = Readonly<{
 
 /**
  * Wraps a changelog loader so repeated page views reuse one result for the TTL
- * and concurrent views share a single in-flight load. An unavailable result is
- * kept only briefly, so a GitHub outage recovers quickly without every view
- * retrying it.
+ * and concurrent views share a single in-flight load. A failed refresh serves
+ * the last available result, and is retried soon, so a GitHub outage recovers
+ * quickly without every view retrying it. A rate-limit refusal is not retried
+ * before the time it gives.
  */
 export function createChangelogCache(
   load: () => Promise<ChangelogResult>,
   { ttlMs, unavailableTtlMs, now = Date.now }: ChangelogCacheOptions
 ): () => Promise<ChangelogResult> {
   let pending: Promise<ChangelogResult> | null = null;
+  let lastAvailable: ChangelogResult | null = null;
   let expiresAt = 0;
   return () => {
     if (pending && now() < expiresAt) return pending;
-    const current = load().then(
+    // A load in flight never expires, so no other can start or settle first.
+    expiresAt = Number.POSITIVE_INFINITY;
+    pending = load().then(
       (result) => {
-        if (pending === current) {
-          expiresAt =
-            now() + (result.kind === "available" ? ttlMs : unavailableTtlMs);
+        if (result.kind === "available") {
+          lastAvailable = result;
+          expiresAt = now() + ttlMs;
+          return result;
         }
-        return result;
+        expiresAt = Math.max(
+          now() + unavailableTtlMs,
+          result.retryAt?.valueOf() ?? 0
+        );
+        return lastAvailable ?? result;
       },
       (error: unknown) => {
-        if (pending === current) pending = null;
-        throw error;
+        if (!lastAvailable) {
+          pending = null;
+          throw error;
+        }
+        expiresAt = now() + unavailableTtlMs;
+        return lastAvailable;
       }
     );
-    pending = current;
-    expiresAt = Number.POSITIVE_INFINITY;
-    return current;
+    return pending;
   };
 }
 
-export const loadCachedDeploymentChangelog = createChangelogCache(
-  () => loadDeploymentChangelog({ logger: webLogger }),
+/** A changelog whose refreshes read from GitHub only what may have changed. */
+export function createCachedDeploymentChangelog(
+  options: Omit<ChangelogLoadOptions, "memory" | "now">,
+  cache: ChangelogCacheOptions
+): () => Promise<ChangelogResult> {
+  const memory = createChangelogMemory();
+  return createChangelogCache(
+    () =>
+      loadDeploymentChangelog({
+        ...options,
+        memory,
+        ...(cache.now ? { now: cache.now } : {})
+      }),
+    cache
+  );
+}
+
+export const loadCachedDeploymentChangelog = createCachedDeploymentChangelog(
+  { logger: webLogger },
   { ttlMs: 5 * 60_000, unavailableTtlMs: 30_000 }
 );

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createCachedDeploymentChangelog,
   createChangelogCache,
   loadDeploymentChangelog,
   type ChangelogResult
@@ -366,6 +367,54 @@ describe("createChangelogCache", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the last available changelog when a refresh is unavailable or rejects", async () => {
+    let now = 0;
+    const load = vi
+      .fn<() => Promise<ChangelogResult>>()
+      .mockResolvedValueOnce(available)
+      .mockResolvedValueOnce(unavailable)
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue({ ...available, repository: "acme/newer" });
+    const cached = createChangelogCache(load, {
+      ttlMs: 1_000,
+      unavailableTtlMs: 100,
+      now: () => now
+    });
+
+    await cached();
+    now = 1_000;
+    expect(await cached()).toBe(available);
+    // Still retried on the short TTL, not held for the long one.
+    now = 1_099;
+    expect(await cached()).toBe(available);
+    expect(load).toHaveBeenCalledTimes(2);
+    now = 1_100;
+    expect(await cached()).toBe(available);
+    expect(load).toHaveBeenCalledTimes(3);
+    now = 1_200;
+    expect(await cached()).toMatchObject({ repository: "acme/newer" });
+  });
+
+  it("does not reload an unavailable changelog before its retry time", async () => {
+    let now = 0;
+    const load = vi
+      .fn<() => Promise<ChangelogResult>>()
+      .mockResolvedValueOnce({ ...unavailable, retryAt: new Date(5_000) })
+      .mockResolvedValue(available);
+    const cached = createChangelogCache(load, {
+      ttlMs: 1_000,
+      unavailableTtlMs: 100,
+      now: () => now
+    });
+
+    await cached();
+    now = 4_999;
+    expect(await cached()).toMatchObject({ kind: "unavailable" });
+    expect(load).toHaveBeenCalledTimes(1);
+    now = 5_000;
+    expect(await cached()).toBe(available);
+  });
+
   it("retries after a load that rejects", async () => {
     const load = vi
       .fn<() => Promise<ChangelogResult>>()
@@ -440,4 +489,298 @@ describe("changelog failures (#861)", () => {
     await loadDeploymentChangelog({ environment: {}, logger });
     expect(logger.warn).not.toHaveBeenCalled();
   });
+});
+
+describe("refreshing within GitHub's anonymous allowance (#1065)", () => {
+  const TTL_MS = 5 * 60_000;
+  const RETRY_MS = 30_000;
+
+  type FakeDeployment = {
+    id: number;
+    state: string;
+    updatedAt: string;
+  };
+
+  /** A local stand-in for GitHub: one repository, and an allowance to spend. */
+  function fakeGithub() {
+    const state = {
+      now: Date.parse("2026-12-27T01:00:00Z"),
+      deployments: {} as Record<string, FakeDeployment[]>,
+      /** What a request matching the pattern gets instead of its data. */
+      refuse: null as null | { match: RegExp; response: () => Response },
+      requests: [] as string[]
+    };
+    const fetch = vi.fn(async (value: RequestInfo | URL) => {
+      const url = new URL(String(value));
+      const path = url.pathname.replace("/repos/acme/repo", "");
+      state.requests.push(path);
+      if (state.refuse?.match.test(path)) return state.refuse.response();
+      if (path === "/deployments") {
+        const environment = url.searchParams.get("environment")!;
+        const size = Number(url.searchParams.get("per_page"));
+        const page = Number(url.searchParams.get("page"));
+        return jsonResponse(
+          [...(state.deployments[environment] ?? [])]
+            .sort((a, b) => b.id - a.id)
+            .slice((page - 1) * size, page * size)
+            .map(({ id, updatedAt }) => ({
+              id,
+              environment,
+              sha: `sha${id}`,
+              created_at: new Date(Date.UTC(2026, 11, 26, 0, id)).toISOString(),
+              updated_at: updatedAt,
+              statuses_url: `https://api.github.com/repos/acme/repo/deployments/${id}/statuses`
+            }))
+        );
+      }
+      const id = Number(/\/deployments\/(\d+)\/statuses$/.exec(path)?.[1]);
+      if (id) {
+        const found = Object.values(state.deployments)
+          .flat()
+          .find((deployment) => deployment.id === id)!;
+        return jsonResponse([
+          { state: found.state, created_at: found.updatedAt }
+        ]);
+      }
+      return jsonResponse({
+        commit: { message: `Ship ${path.split("/").at(-1)}` }
+      });
+    });
+    const logger = { warn: vi.fn() };
+    function changelog(options: { environments?: string[]; page?: number }) {
+      const cached = createCachedDeploymentChangelog(
+        {
+          environment: {},
+          repository: "acme/repo",
+          environments: options.environments ?? ["production"],
+          maxEntries: 20,
+          maxDeploymentsPerEnvironment: options.page ?? 40,
+          fetch,
+          logger
+        },
+        {
+          ttlMs: TTL_MS,
+          unavailableTtlMs: RETRY_MS,
+          now: () => state.now
+        }
+      );
+      return async () => {
+        state.requests.length = 0;
+        const result = await cached();
+        return result.kind === "available"
+          ? result.entries.map((entry) => entry.summary)
+          : result.kind;
+      };
+    }
+    return { state, logger, changelog };
+  }
+
+  function deployment(id: number, state = "success"): FakeDeployment {
+    return { id, state, updatedAt: `2026-12-26T01:${10 + id}:00Z` };
+  }
+
+  /** GitHub's answer once the hour's allowance is spent. */
+  function spent(resetAt: number, status = 403) {
+    return () =>
+      new Response("{}", {
+        status,
+        headers: {
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(resetAt / 1000)
+        }
+      });
+  }
+
+  it("spends one request per environment when nothing is new", async () => {
+    const { state, changelog } = fakeGithub();
+    state.deployments = {
+      production: [deployment(1), deployment(2, "failure"), deployment(3)],
+      staging: [deployment(4), deployment(5, "in_progress")]
+    };
+    const view = changelog({ environments: ["production", "staging"] });
+    const first = await view();
+    expect(first).toEqual(["Ship sha4", "Ship sha3", "Ship sha1"]);
+
+    state.now += TTL_MS;
+    expect(await view()).toEqual(first);
+    expect(state.requests).toEqual(["/deployments", "/deployments"]);
+  });
+
+  it("does not page through an unchanged history again", async () => {
+    const { state, changelog } = fakeGithub();
+    state.deployments.production = [1, 2, 3, 4, 5].map((id) => deployment(id));
+    const view = changelog({ page: 2 });
+    const first = await view();
+    expect(first).toHaveLength(5);
+
+    state.now += TTL_MS;
+    expect(await view()).toEqual(first);
+    expect(state.requests).toEqual(["/deployments"]);
+  });
+
+  it("shows a new deployment after the cache time, reading only that one", async () => {
+    const { state, changelog } = fakeGithub();
+    state.deployments.production = [deployment(1), deployment(2)];
+    const view = changelog({});
+    await view();
+
+    state.deployments.production.push(deployment(3));
+    state.now += TTL_MS;
+    expect(await view()).toEqual(["Ship sha3", "Ship sha2", "Ship sha1"]);
+    expect(state.requests).toEqual([
+      "/deployments",
+      "/deployments/3/statuses",
+      "/commits/sha3"
+    ]);
+  });
+
+  it("shows a deployment that was still running at the last refresh", async () => {
+    const { state, changelog } = fakeGithub();
+    const running = deployment(2, "in_progress");
+    state.deployments.production = [deployment(1), running];
+    const view = changelog({});
+    expect(await view()).toEqual(["Ship sha1"]);
+
+    running.state = "success";
+    running.updatedAt = "2026-12-26T02:00:00Z";
+    state.now += TTL_MS;
+    expect(await view()).toEqual(["Ship sha2", "Ship sha1"]);
+  });
+
+  it.each([/^\/commits/, /statuses$/])(
+    "reads what failed again on the next refresh (%s)",
+    async (match) => {
+      const { state, changelog } = fakeGithub();
+      state.deployments.production = [deployment(1)];
+      state.refuse = { match, response: () => jsonResponse({}, 503) };
+      const view = changelog({});
+      await view();
+
+      state.refuse = null;
+      state.now += TTL_MS;
+      expect(await view()).toEqual(["Ship sha1"]);
+    }
+  );
+
+  it.each([
+    ["an error", () => jsonResponse({}, 503)],
+    ["a page that is not a list", () => jsonResponse({})]
+  ])(
+    "still shows the previous list when a refresh gets %s",
+    async (_name, response) => {
+      const { state, changelog } = fakeGithub();
+      state.deployments.production = [deployment(1), deployment(2)];
+      const view = changelog({});
+      const first = await view();
+
+      state.refuse = { match: /./, response };
+      state.now += TTL_MS;
+      expect(await view()).toEqual(first);
+
+      state.refuse = null;
+      state.deployments.production.push(deployment(3));
+      state.now += RETRY_MS;
+      expect(await view()).toHaveLength(3);
+    }
+  );
+
+  it.each([403, 429])(
+    "sends nothing after a %i rate-limit refusal until the reset",
+    async (status) => {
+      const { state, logger, changelog } = fakeGithub();
+      state.deployments.production = [deployment(1)];
+      const view = changelog({});
+      const first = await view();
+
+      state.now += TTL_MS;
+      const resetAt = state.now + 50 * 60_000;
+      state.refuse = { match: /./, response: spent(resetAt, status) };
+      expect(await view()).toEqual(first);
+      expect(state.requests).toHaveLength(1);
+
+      state.refuse = null;
+      state.deployments.production.push(deployment(2));
+      for (; state.now < resetAt; state.now += RETRY_MS) {
+        expect(await view()).toEqual(first);
+        expect(state.requests).toEqual([]);
+      }
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
+        event: "deployment_changelog_failed",
+        errorName: "GithubRateLimitError",
+        errorCode: "github_rate_limited"
+      });
+      state.now = resetAt;
+      expect(await view()).toEqual(["Ship sha2", "Ship sha1"]);
+    }
+  );
+
+  it("does not replace the list when the refusal lands on a status read", async () => {
+    // Break caught: a refused status read counted as "no success", so an
+    // out-of-allowance refresh published a list with the deployment missing
+    // and retried it at the next cache expiry, reset or not.
+    const { state, changelog } = fakeGithub();
+    state.deployments.production = [deployment(1)];
+    const view = changelog({});
+    await view();
+
+    state.deployments.production.push(deployment(2));
+    state.now += TTL_MS;
+    const resetAt = state.now + 20 * 60_000;
+    state.refuse = { match: /statuses$/, response: spent(resetAt) };
+    expect(await view()).toEqual(["Ship sha1"]);
+    state.refuse = null;
+    state.now = resetAt - 1;
+    await view();
+    expect(state.requests).toEqual([]);
+    state.now = resetAt;
+    expect(await view()).toEqual(["Ship sha2", "Ship sha1"]);
+  });
+
+  it("lists entries whose commit read was refused, and waits for the reset", async () => {
+    const { state, changelog } = fakeGithub();
+    state.deployments.production = Array.from({ length: 20 }, (_, index) =>
+      deployment(index + 1)
+    );
+    const resetAt = state.now + 20 * 60_000;
+    state.refuse = { match: /^\/commits/, response: spent(resetAt) };
+    const view = changelog({});
+    expect(await view()).toEqual(Array(20).fill("Deploy production"));
+    // One batch was already in flight; none follows the refusal.
+    expect(
+      state.requests.filter((path) => path.startsWith("/commits"))
+    ).toHaveLength(8);
+
+    state.refuse = null;
+    for (state.now += TTL_MS; state.now < resetAt; state.now += TTL_MS) {
+      expect(await view()).toHaveLength(20);
+      expect(state.requests).toEqual([]);
+    }
+    state.now = resetAt;
+    expect(await view()).toContain("Ship sha20");
+  });
+
+  it.each([
+    ["retry-after", { "retry-after": "120" }, 429, 120_000],
+    ["no reset time", {}, 429, 60_000],
+    ["an ordinary refusal", {}, 403, RETRY_MS]
+  ])(
+    "waits the right time for %s",
+    async (_name, headers: Record<string, string>, status, waitMs) => {
+      const { state, changelog } = fakeGithub();
+      state.deployments.production = [deployment(1)];
+      state.refuse = {
+        match: /./,
+        response: () => new Response("{}", { status, headers })
+      };
+      const view = changelog({});
+      expect(await view()).toBe("unavailable");
+
+      state.refuse = null;
+      state.now += waitMs - 1;
+      expect(await view()).toBe("unavailable");
+      expect(state.requests).toEqual([]);
+      state.now += 1;
+      expect(await view()).toEqual(["Ship sha1"]);
+    }
+  );
 });
