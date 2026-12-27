@@ -270,6 +270,10 @@ for it, and for what a dossier read does to the process.
 
 ## Log levels
 
+This section is about the web and worker. What the PostgreSQL service logs, and
+the settings applied to it by hand, are in
+[database query statistics](../operations/database-query-statistics.md).
+
 Both services write JSON lines through pino, so Railway's level filter works
 on them (#869). The rule, kept with `StructuredLogger` in
 `packages/application/src/log-levels.ts`:

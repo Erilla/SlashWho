@@ -666,6 +666,13 @@
       "when": 1793869200000,
       "tag": "0095_discovery_cycle_blizzard_parts",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1798328631000,
+      "tag": "0096_query_statistics",
+      "breakpoints": true
     }
   ]
 }
