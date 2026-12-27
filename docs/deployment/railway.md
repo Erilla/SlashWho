@@ -60,6 +60,9 @@ OPERATOR_ORIGIN=https://<exact public web hostname>
 ANONYMOUS_SEARCHES_PER_HOUR=10
 BOT_SEARCHES_PER_HOUR=60
 PUBLIC_READS_PER_MINUTE=300
+# Optional, off by default: the server renders the top of a finished dossier.
+# See docs/operations/server-rendered-dossier.md.
+# SERVER_RENDERED_DOSSIER_ENABLED=true
 # "Search this tier" presses a caller may make an hour, on top of the
 # once-a-day limit on each character's tier. One press searches the tier for
 # every included dossier character, each as its own run.
