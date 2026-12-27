@@ -132,6 +132,7 @@ afterEach(async () => {
   resetServerRead();
   delete (window as unknown as Record<string, unknown>)[earlyReadSlot];
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -214,6 +215,7 @@ it("reads the dossier itself when the rest is cut off", async () => {
 
 it("reads the dossier itself when the page stops arriving, and not before", async () => {
   vi.useFakeTimers();
+  vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
   render(
     <ServerReadDossier
       identity={identity}

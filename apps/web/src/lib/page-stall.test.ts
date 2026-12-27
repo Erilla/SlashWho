@@ -5,9 +5,13 @@ import { onPageStall } from "./page-stall";
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
   document.body.innerHTML = "<main></main><script type='text/plain'></script>";
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 it("calls back once when nothing more arrives", () => {
   const stalled = vi.fn();
@@ -36,6 +40,14 @@ it("waits while the last script's text or the page's elements keep coming", () =
 it("stops watching when told to", () => {
   const stalled = vi.fn();
   onPageStall(100, stalled)();
+  vi.advanceTimersByTime(1_000);
+  expect(stalled).not.toHaveBeenCalled();
+});
+
+it("says nothing of a page that has finished", () => {
+  const stalled = vi.fn();
+  onPageStall(100, stalled);
+  vi.spyOn(document, "readyState", "get").mockReturnValue("interactive");
   vi.advanceTimersByTime(1_000);
   expect(stalled).not.toHaveBeenCalled();
 });

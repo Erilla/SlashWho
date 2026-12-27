@@ -24,6 +24,11 @@ export function onPageStall(ms: number, stalled: () => void): () => void {
   let last = arrived();
   let still = 0;
   const timer = setInterval(() => {
+    // All of it is here, so standing still means nothing.
+    if (document.readyState !== "loading") {
+      clearInterval(timer);
+      return;
+    }
     const now = arrived();
     still = now === last ? still + 1 : 0;
     last = now;
