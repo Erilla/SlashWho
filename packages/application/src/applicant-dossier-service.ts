@@ -2026,7 +2026,7 @@ export function createApplicantDossierService(options: {
   }
   // A reader's refresh and an operator's rebuild are the same request, except
   // that a rebuild first forgets the character's terminal marks.
-  function requestCollection(
+  async function requestCollection(
     key: CharacterKey,
     scope: MeasurementScope | undefined,
     request: Pick<
@@ -2034,6 +2034,17 @@ export function createApplicantDossierService(options: {
       "rebuild" | "credentials" | "beforeReserve"
     > & { origin: "refresh" | "rebuild" }
   ): Promise<RefreshCharacterResult> {
+    if (
+      await scopedRepositories(scope).suppressions.isActive(key, new Date())
+    ) {
+      return {
+        mode: "light",
+        lastCollectedAt: null,
+        clearedTiers: 0,
+        queued: false,
+        removed: true
+      };
+    }
     return refreshCharacter({
       key,
       // Both are addressed to one character, not to a dossier.
@@ -2700,15 +2711,19 @@ export function createApplicantDossierService(options: {
     async searchTier(key, raidId, scope, overrides, charge) {
       // The same characters the dossier researches, before its display cap:
       // a character the list has no room for still has gaps to fill.
+      const repositories = scopedRepositories(scope);
       const resolved = await resolveSubjects(
         key,
-        scopedRepositories(scope),
+        repositories,
         options.config,
         options.logger
       );
+      // A removed character resolves to no group, and has nothing to search.
       const subjects = resolved
         ? [...resolved.selected, ...resolved.skipped]
-        : [rootOnlySubject(key)];
+        : (await repositories.suppressions.isActive(key, new Date()))
+          ? []
+          : [rootOnlySubject(key)];
       return searchDossierTier({
         root: key,
         subjects: tierSearchSubjects(subjects),
@@ -2737,6 +2752,8 @@ export function createApplicantDossierService(options: {
 
     async readInitial(key, signal, overrides, scope) {
       const repositories = scopedRepositories(scope);
+      if (await repositories.suppressions.isActive(key, new Date()))
+        return { kind: "not_ready" };
       // Only whether there is any: assembly loads it, once (#820).
       const hasStoredEvidence = await repositories.evidence.hasCompleted(key);
       if (!hasStoredEvidence) {
@@ -2810,6 +2827,10 @@ export function createApplicantDossierService(options: {
         options.logger
       );
       if (!resolved) {
+        // No group to show, which is also the answer for a removed character:
+        // its own stored evidence is hidden like the rest of its dossier.
+        if (await repositories.suppressions.isActive(key, new Date()))
+          return { kind: "not_ready" };
         // Evidence is keyed by character, not by dossier. Reuse that already
         // public material here, while the ordinary assembly path below still
         // reserves stale collection work and loads the evidence, once (#820).

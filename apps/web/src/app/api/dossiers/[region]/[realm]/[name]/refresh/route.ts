@@ -4,6 +4,7 @@ import { getContainer } from "../../../../../../../server/container";
 import { loadWebConfig } from "../../../../../../../server/config";
 import { resolveCredentialOverrides } from "../../../../../../../server/credential-headers";
 import {
+  apiError,
   jsonNoStore,
   resolveCharacterRoute,
   withHttpRequest
@@ -42,6 +43,7 @@ export async function POST(
       scope,
       overrides
     );
+    if (result.removed) return apiError("character_not_found");
     return jsonNoStore(dossierRefreshResponseSchema, {
       mode: result.mode,
       lastCollectedAt: result.lastCollectedAt?.toISOString() ?? null

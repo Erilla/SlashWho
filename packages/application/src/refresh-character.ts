@@ -27,6 +27,8 @@ export type RefreshCharacterResult = Readonly<{
   queued?: boolean;
   /** Set when a `beforeReserve` gate refused the run. */
   rateLimited?: { retryAfterSeconds: number };
+  /** Set when the character has been removed, so nothing was collected. */
+  removed?: true;
 }>;
 
 async function lightCollectionIsSettled(options: {

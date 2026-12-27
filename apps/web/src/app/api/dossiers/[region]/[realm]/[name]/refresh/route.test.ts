@@ -4,11 +4,17 @@ const refreshCalls: { key: unknown; scope: unknown; overrides: unknown }[] = [];
 const rebuildCalls: unknown[] = [];
 let signedInAccount: string | null = null;
 let passwordChangeRequired = false;
+let removed = false;
 
 const dossiers = {
   async refreshCharacter(key: unknown, scope: unknown, overrides?: unknown) {
     refreshCalls.push({ key, scope, overrides });
-    return { mode: "full" as const, lastCollectedAt: null, clearedTiers: 0 };
+    return {
+      mode: "full" as const,
+      lastCollectedAt: null,
+      clearedTiers: 0,
+      ...(removed ? { removed } : {})
+    };
   },
   async rebuildCharacter(key: unknown) {
     rebuildCalls.push({ key });
@@ -82,6 +88,18 @@ describe("dossier refresh route", () => {
     rebuildCalls.length = 0;
     signedInAccount = null;
     passwordChangeRequired = false;
+    removed = false;
+  });
+
+  it("answers a removed character as one that is not there", async () => {
+    removed = true;
+
+    const response = await POST(request(), characterContext);
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({
+      error: { code: "character_not_found" }
+    });
   });
 
   // Hard requirement. The endpoint is unauthenticated, which is tolerable at
