@@ -2,8 +2,7 @@
 
 ## Branch strategy
 
-- `main` is the trunk and deploys to the persistent Railway staging environment, named `test`.
-- `prod` represents the version deployed to Railway production, in the environment named `prod`.
+- `main` is the trunk and deploys to production: the Railway environment named `test`, which serves <https://slashwho.com>. There is no staging environment.
 - Feature branches use `feat/<short-description>`.
 - Bug fixes use `fix/<short-description>`.
 - Maintenance and documentation use `chore/<short-description>` or `docs/<short-description>`.
@@ -19,7 +18,7 @@ Branches should be short-lived and contain one coherent change. There is no `dev
 5. Open a pull request targeting `main` and set auto-merge.
 6. Resolve review conversations and ensure all required checks pass.
 7. Squash-merge the pull request using a conventional title.
-8. Validate the resulting `main` deployment in staging and remove the worktree.
+8. Validate the resulting `main` deployment on the live site and remove the worktree.
 
 Use conventional commit prefixes such as `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, and `chore:`. Add a scope when it makes the affected area clearer, for example `feat(api): add character lookup`.
 
@@ -37,16 +36,11 @@ The rule for `when` is not cosmetic. The migrator applies an entry only if its `
 
 `packages/database/src/migration-journal.test.ts` fails the build if `when` does not strictly increase, if a journal entry and a `.sql` file do not match one to one, or if a snapshot reappears.
 
-## Production promotion
+## Production
 
-Production is promoted only by fast-forwarding `prod` to a commit already validated on `main`:
+Merging to `main` is a production release: Railway deploys it to `test`, and `test` is production, despite its name. There is no later step that catches a mistake, so a change must be fully tested before it merges, and `main` must stay releasable.
 
-```bash
-git fetch origin
-git push origin origin/main:prod
-```
-
-Never commit directly to `prod`, merge unrelated work into it, or force-push it. Keep `main` releasable so urgent fixes do not require bypassing staged work.
+The `prod` branch belongs to an earlier plan for a separate production environment. Nothing deploys from it; leave it alone.
 
 ## Repository automation
 

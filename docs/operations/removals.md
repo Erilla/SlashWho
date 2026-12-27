@@ -45,11 +45,11 @@ railway variables list --service Postgres --environment test --kv | grep -E '^(R
 
 Run `unset DATABASE_URL` when the operation is finished, and never paste the value into a file, an issue, or the operations log.
 
-## Intake and staging verification
+## Intake and suppression
 
 1. Accept requests through maintainer intake. Ask for private ownership evidence through a private maintainer channel if it is needed; never request it in GitHub comments.
 2. Normalize the submitted Raider.IO URL and record the GitHub issue number as the reason, for example `github-issue-123`.
-3. Export the `test` environment's `DATABASE_URL` as above, then apply and verify the suppression in staging first:
+3. Export the `test` environment's `DATABASE_URL` as above. `test` is production, and the only environment, so this takes effect on the live site. Check the exact URL and issue reason, then apply and verify the suppression:
 
 ```bash
 corepack pnpm ops:removals -- add "https://raider.io/characters/eu/silvermoon/Ryii" --reason "github-issue-123"
@@ -58,16 +58,6 @@ corepack pnpm ops:removals -- verify "https://raider.io/characters/eu/silvermoon
 ```
 
 The command prints only the canonical character identity and whether suppression is active. `verify` exits with status 2 when it is inactive. A warning on standard error means that no stored character has exactly that region, realm and name: check the spelling, unless the character has never been searched. After `expire`, a warning can also say that another spelling is still suppressed. Confirm the character no longer appears in a new dossier read.
-
-## Production suppression
-
-Re-export `DATABASE_URL` from the production PostgreSQL service, then run the same commands using the exact reviewed URL and issue reason:
-
-```bash
-export DATABASE_URL="$(railway variables list --service Postgres --environment prod --kv | sed -n 's/^DATABASE_PUBLIC_URL=//p')"
-corepack pnpm ops:removals -- add "https://raider.io/characters/eu/silvermoon/Ryii" --reason "github-issue-123"
-corepack pnpm ops:removals -- verify "https://raider.io/characters/eu/silvermoon/Ryii"
-```
 
 For a time-bounded suppression, provide an ISO-8601 UTC expiry:
 
@@ -79,7 +69,7 @@ Close the request only after recording the canonical identity, issue reason, env
 
 ## Expiry and rollback
 
-An intentional early expiry uses the repository operation below; it does not touch snapshots. Export `DATABASE_URL` for one environment at a time so an expiry cannot be applied to the wrong environment:
+An intentional early expiry uses the repository operation below; it does not touch snapshots. Export `DATABASE_URL` as above first:
 
 ```bash
 corepack pnpm ops:removals -- expire "https://raider.io/characters/eu/silvermoon/Ryii"
@@ -87,4 +77,4 @@ corepack pnpm ops:removals -- audit "https://raider.io/characters/eu/silvermoon/
 unset DATABASE_URL
 ```
 
-Audit both environments after expiry. The character becomes eligible for a future refresh; retained snapshots remain unchanged. Never use ad-hoc production SQL or delete rows to process a removal request.
+The character becomes eligible for a future refresh; retained snapshots remain unchanged. Never use ad-hoc production SQL or delete rows to process a removal request.

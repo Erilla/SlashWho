@@ -212,7 +212,7 @@ Fix anything that stands between the pull request and its merge:
   `origin/main` in once more and re-run the gate.
 
 Auto-merge takes over once the checks are green and the conversations are
-resolved. Then validate the resulting `main` deployment in staging.
+resolved. The merge deploys to production, so then validate it on the live site.
 
 ## 8. Clean up
 
