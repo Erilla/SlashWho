@@ -520,8 +520,8 @@ describe("refreshing within GitHub's anonymous allowance (#1065)", () => {
         const size = Number(url.searchParams.get("per_page"));
         const page = Number(url.searchParams.get("page"));
         return jsonResponse(
-          (state.deployments[environment] ?? [])
-            .toSorted((a, b) => b.id - a.id)
+          [...(state.deployments[environment] ?? [])]
+            .sort((a, b) => b.id - a.id)
             .slice((page - 1) * size, page * size)
             .map(({ id, updatedAt }) => ({
               id,
@@ -707,7 +707,7 @@ describe("refreshing within GitHub's anonymous allowance (#1065)", () => {
       expect(logger.warn).toHaveBeenCalledExactlyOnceWith({
         event: "deployment_changelog_failed",
         errorName: "GithubRateLimitError",
-        errorCode: null
+        errorCode: "github_rate_limited"
       });
       state.now = resetAt;
       expect(await view()).toEqual(["Ship sha2", "Ship sha1"]);
