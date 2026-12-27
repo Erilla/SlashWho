@@ -97,7 +97,7 @@ This is not a public API, searchable directory, or historical character archive.
 
 Railway setup, variables, health checks, backups, and validation are documented in [`docs/deployment/railway.md`](docs/deployment/railway.md). `main` deploys to the `test` environment, which is production.
 
-Account migration removes legacy operator identities and sessions. Follow [the account rollout and first-admin bootstrap](docs/operations/accounts.md) before promoting this release.
+Accounts, mail, saved keys and the first admin are covered in [the account guide](docs/operations/accounts.md). Finding slow database queries is covered in [database query statistics](docs/operations/database-query-statistics.md).
 
 ## Repository guidance
 

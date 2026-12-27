@@ -439,9 +439,12 @@ SELECT runs.id, runs.mode, runs.status, runs.attempt,
 
 ## Backups
 
-**Production currently has no backups, and this is a known, accepted gap.**
+Railway's own volume backups are set by hand in the PostgreSQL service's **Backups** tab. They have been available since the project moved to a paid plan in December 2026; no file in this repository turns them on or shows whether they are on, so look at the tab.
 
-Railway's scheduled volume backups and point-in-time recovery are paid-plan features. This project runs on the Hobby plan, so the [backup guide](https://docs.railway.com/volumes/backups)'s daily/weekly/monthly schedules cannot be enabled — the API rejects `volumeInstanceBackupScheduleUpdate` with `Not Authorized`, and both the schedule list and the backup list are empty for every environment. An earlier revision of this document instructed enabling them anyway; that instruction was impossible to follow.
+- **Daily** is the schedule to use. A daily backup is kept for 6 days.
+- **Cost:** backups are billed at the disk rate, $0.15 a GB a month, and only for data that is no longer in the live volume. The volume held about 0.6 GB on 2026-12-27, so six daily copies cost at most about $0.60 a month.
+- **Take a manual backup** before anything that deletes stored data. Manual backups do not expire: delete them when they are no longer needed.
+- A restore replaces the whole volume, so everything written since that backup is lost.
 
 ### What a lost volume would actually cost
 
@@ -470,9 +473,9 @@ unset DATABASE_URL
 
 Restore with `pg_restore --clean --if-exists --no-owner --no-privileges -d "$DATABASE_URL" <file>`. Store dumps outside this repository: they contain the suppression list, the full character corpus, and account email addresses with encrypted saved keys, and this repository is public. A dump that has never been restored is not a verified backup — restore one into a scratch database before relying on it.
 
-### When to revisit
+### What this does not cover
 
-Add automation once the accumulated history is worth more than the effort of protecting it. The option that does not require a plan upgrade is a small scheduled Railway service running the dump above inside the private network and uploading to object storage — no TCP proxy, no public exposure. Upgrading the Railway plan is the alternative, and buys point-in-time recovery as well as scheduled snapshots.
+Railway's backups live in the same project as the database, so they do not help if the project itself is lost. The manual checkpoint above does. Automating it, for example with a small scheduled service that uploads the dump to object storage, is worth doing once the accumulated history is worth more than that effort.
 
 ## Local artifact validation
 

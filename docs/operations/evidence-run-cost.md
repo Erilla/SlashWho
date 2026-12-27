@@ -486,10 +486,10 @@ ranks somebody for the fights asked about and the character's current name is
 not among the report's players, one `ReportRankedCharacters` request asks that
 report which of its IDs is the character's.
 
-- **Cost: about 1 point a request, inferred and not measured.** That is the
-  floor for any request, and `rankedCharacters` alone should add about 0.01 to
-  0.02 for each ranked character. Only such a report sends it. A character who
-  was never renamed is among the players, so their runs make the same requests.
+- **Cost: 1 point a request**, measured on 2026-12-26 on three reports of 19 to
+  22 ranked characters (#784). Only such a report sends it. A character
+  who was never renamed is among the players, so their runs make the same
+  requests.
 - **Counted** in `fight_parses_requests` and against
   `EVIDENCE_PARSE_REQUEST_CAP`. A run with more of those than reports read has
   met a former name.
