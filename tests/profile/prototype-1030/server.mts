@@ -14,6 +14,9 @@ const together = Number(process.env.TOGETHER ?? 8);
 const names = (process.env.DOSSIERS ?? "small,large,huge").split(
   ","
 ) as (keyof typeof dossiers)[];
+const measured = servers.filter(({ mode }) =>
+  (process.env.MODES ?? mode).split(",").includes(mode)
+);
 const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
 
 function get(
@@ -80,11 +83,11 @@ function neighbour(port: number) {
 
 for (const name of names) {
   const path = dossiers[name];
-  for (const { mode, port } of servers)
+  for (const { mode, port } of measured)
     for (let index = 0; index < 8; index += 1) await view(mode, port, path);
   const figures: Record<string, Record<string, number[]>> = {};
   for (let index = 0; index < views; index += 1)
-    for (const { mode, port, probePort } of servers) {
+    for (const { mode, port, probePort } of measured) {
       const figure = (figures[mode] ??= { ms: [], cpu: [], loop: [] });
       await probe(probePort, "/reset");
       figure.ms!.push(await view(mode, port, path));
@@ -92,7 +95,7 @@ for (const name of names) {
       figure.cpu!.push(used.cpuMs!);
       figure.loop!.push(used.loopMaxMs!);
     }
-  for (const { mode, port, probePort } of servers) {
+  for (const { mode, port, probePort } of measured) {
     const { ms, cpu, loop } = figures[mode]!;
     await probe(probePort, "/gc");
     const { rssMb, peakHeapMb: idleHeap } = await probe(

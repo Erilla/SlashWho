@@ -7,12 +7,13 @@ import { chromium, devices, type Page } from "playwright";
 
 import { dossiers, opening, servers, visitor } from "./servers";
 
-const { port } = servers.find((server) => server.mode === "top")!;
+const checked = process.env.MODE ?? "hold";
+const { port } = servers.find((server) => server.mode === checked)!;
 const site = `http://127.0.0.1:${port}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Full dossier reads the web process has recorded, with their statuses. */
 const recorded = () =>
-  readFileSync("e2e-logs/prototype-top.log", "utf8")
+  readFileSync(`e2e-logs/prototype-${checked}.log`, "utf8")
     .split("\n")
     .filter((line) => line.includes('"endpoint":"dossier"'))
     .map((line) => (JSON.parse(line) as { status: number }).status);

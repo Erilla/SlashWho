@@ -110,6 +110,8 @@ type DossierPageClientProps = Readonly<{
   canAddCharacters?: boolean;
   /** PROTOTYPE (#1030): leave the long sections out of the first render. */
   topFirst?: boolean;
+  /** PROTOTYPE (#1030): the whole dossier, when `initialDossier` is its top. */
+  rest?: Promise<string> | undefined;
   /**
    * PROTOTYPE (#1030): put the long sections in a boundary of their own, so
    * the top is shown, and answers, before they have arrived.
@@ -294,17 +296,32 @@ function DossierPageState({
   frozenEvidencePath,
   canAddCharacters = true,
   topFirst = false,
+  rest,
   splitSections = false,
   noteSavedKeys = false
 }: DossierPageClientProps) {
+  const [dossier, setDossier] = useState(initialDossier);
   const LongSections = splitSections ? Suspense : Fragment;
   const [topOnly, setTopOnly] = useState(topFirst);
   // A transition, so that the controls already on show answer meanwhile.
-  useEffect(() => startTransition(() => setTopOnly(false)), []);
+  useEffect(() => {
+    if (!rest) {
+      startTransition(() => setTopOnly(false));
+      return;
+    }
+    void rest.then((body) => {
+      const whole = dossierCheck.safeParse(JSON.parse(body));
+      if (!whole.success) return;
+      startTransition(() => {
+        // A newer read, such as after a refresh, is whole already.
+        setDossier((shown) => (shown === initialDossier ? whole.data : shown));
+        setTopOnly(false);
+      });
+    });
+  }, [initialDossier, rest]);
   useEffect(() => {
     if (noteSavedKeys) syncSavedKeysCookie();
   }, [noteSavedKeys]);
-  const [dossier, setDossier] = useState(initialDossier);
   const pageUntouched = usePageUntouched();
   const characters = dossier?.characters;
   const visibility = useCharacterVisibility(identity, characters ?? []);

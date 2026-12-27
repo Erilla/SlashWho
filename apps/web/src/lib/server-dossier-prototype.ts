@@ -7,8 +7,12 @@ import type { CharacterKey } from "@slashwho/domain/character-key";
  * renders. `off`, the default, is today's page. `full` renders all of it
  * as one piece; `split` renders all of it with the long sections streamed
  * behind the top; `top` renders the characters and Cutting Edge, and the browser the rest.
+ * `late` is `top` with the rest's data sent after the top's HTML instead of
+ * ahead of it. `hold` is `late` without a loading view: nothing is sent until
+ * the read has answered, so nothing has to be swapped in.
  */
-export type ServerDossierMode = "off" | "full" | "split" | "top";
+export type ServerDossierMode =
+  "off" | "full" | "split" | "top" | "late" | "hold";
 
 /** The dossier API's own answer, as the page's server render received it. */
 export type ServerDossierRead = Readonly<{

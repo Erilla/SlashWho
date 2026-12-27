@@ -63,16 +63,22 @@ function handToPage(path: string, read: ServerDossierRead): void {
 export function ServerReadDossier({
   identity,
   read,
+  rest,
   mode
 }: Readonly<{
   identity: CharacterKey;
   read: ServerDossierRead;
+  /** The whole dossier, when `read` holds only its top. */
+  rest?: Promise<string> | undefined;
   mode: ServerDossierMode;
 }>) {
   const [first] = useState<FirstView>(() => {
     const dossier = finishedDossier(read, identity);
     if (!dossier) handToPage(dossierApiPath(identity), read);
-    return { dossier, topOnly: dossier !== null && mode === "top" };
+    return {
+      dossier,
+      topOnly: dossier !== null && (mode === "top" || rest !== undefined)
+    };
   });
   return (
     <DossierPageClient
@@ -82,6 +88,7 @@ export function ServerReadDossier({
       noteSavedKeys
       splitSections={first.dossier !== null && mode === "split"}
       topFirst={first.topOnly}
+      rest={first.topOnly ? rest : undefined}
     />
   );
 }

@@ -3,7 +3,9 @@ export const servers = [
   { mode: "off", port: 4101, probePort: 4201 },
   { mode: "full", port: 4102, probePort: 4202 },
   { mode: "split", port: 4103, probePort: 4203 },
-  { mode: "top", port: 4104, probePort: 4204 }
+  { mode: "top", port: 4104, probePort: 4204 },
+  { mode: "late", port: 4105, probePort: 4205 },
+  { mode: "hold", port: 4106, probePort: 4206 }
 ] as const;
 
 export const dossiers = {

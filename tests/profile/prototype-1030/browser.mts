@@ -2,7 +2,7 @@
  * PROTOTYPE (#1030): loads each dossier in each version in turn, in a fresh
  * browser context each time, and prints medians and ranges. Needs stack.mts.
  *
- *   PROFILE=phone|desktop RUNS=7 DOSSIERS=small,large MODES=off,full,split,top \
+ *   PROFILE=phone|desktop RUNS=7 DOSSIERS=small,large MODES=off,full,split,top,late,hold \
  *     corepack pnpm exec tsx tests/profile/prototype-1030/browser.mts
  */
 import { writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ import { dossiers, servers, visitor } from "./servers";
 
 const phone = process.env.PROFILE !== "desktop";
 const runs = Number(process.env.RUNS ?? 7);
-const modes = (process.env.MODES ?? "off,full,split,top").split(",");
+const modes = (process.env.MODES ?? "off,full,split,top,late,hold").split(",");
 const names = (process.env.DOSSIERS ?? "small,large").split(
   ","
 ) as (keyof typeof dossiers)[];

@@ -1,3 +1,4 @@
+import type { ApplicantDossier } from "@slashwho/contracts";
 import type { CharacterKey } from "@slashwho/domain";
 import { cookies, headers } from "next/headers";
 
@@ -5,20 +6,27 @@ import { GET } from "../app/api/dossiers/[region]/[realm]/[name]/route";
 import { dossierApiPath } from "../lib/dossier-api";
 import { dossierReadHeaders } from "../lib/dossier-read-trigger";
 import {
+  isFinishedDossier,
   savedKeysCookie,
   type ServerDossierMode,
   type ServerDossierRead
 } from "../lib/server-dossier-prototype";
 
+const modes: readonly ServerDossierMode[] = [
+  "full",
+  "split",
+  "top",
+  "late",
+  "hold"
+];
+
 /**
  * PROTOTYPE (#1030). PROTOTYPE_SERVER_DOSSIER is read on each request, so one
- * build serves every version. Anything but `full`, `split` or `top` is off.
+ * build serves every version. Any other value is off.
  */
 export function serverDossierMode(): ServerDossierMode {
   const value = process.env.PROTOTYPE_SERVER_DOSSIER;
-  return value === "full" || value === "split" || value === "top"
-    ? value
-    : "off";
+  return modes.find((mode) => mode === value) ?? "off";
 }
 
 /**
@@ -63,5 +71,27 @@ export async function readDossierForPage(
     status: response.status,
     body: await response.text(),
     retryAfter: response.headers.get("retry-after")
+  };
+}
+
+/**
+ * A finished dossier's read cut to what the top shows, with the whole of it
+ * promised for after that HTML has gone. Null for any other read. The body is
+ * the API route's own validated answer, so it is not validated again.
+ */
+export function topOfRead(
+  read: ServerDossierRead,
+  identity: CharacterKey
+): Readonly<{ top: ServerDossierRead; rest: Promise<string> }> | null {
+  if (read.status !== 200) return null;
+  const dossier = JSON.parse(read.body) as ApplicantDossier;
+  if (!isFinishedDossier(dossier, identity, Date.now())) return null;
+  const top = { ...dossier, raids: [] };
+  delete top.guildHistory;
+  delete top.killedWith;
+  return {
+    top: { ...read, body: JSON.stringify(top) },
+    // Long enough for the top to be rendered and flushed first.
+    rest: new Promise((resolve) => setTimeout(() => resolve(read.body), 30))
   };
 }

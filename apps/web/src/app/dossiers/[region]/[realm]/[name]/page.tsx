@@ -11,7 +11,8 @@ import { dossierTitle } from "../../../../../lib/dossier-title";
 import {
   readDossierForPage,
   serverDossierMode,
-  serverReadApplies
+  serverReadApplies,
+  topOfRead
 } from "../../../../../server/server-dossier-prototype";
 import type { ServerDossierMode } from "../../../../../lib/server-dossier-prototype";
 import { DossierPageClient } from "./dossier-page-client";
@@ -48,10 +49,14 @@ async function ServerDossier({
   identity,
   mode
 }: Readonly<{ identity: CharacterKey; mode: ServerDossierMode }>) {
+  const read = await readDossierForPage(identity);
+  const parts =
+    mode === "late" || mode === "hold" ? topOfRead(read, identity) : null;
   return (
     <ServerReadDossier
       identity={identity}
-      read={await readDossierForPage(identity)}
+      read={parts?.top ?? read}
+      rest={parts?.rest}
       mode={mode}
     />
   );
@@ -74,6 +79,13 @@ export default async function DossierPage({
 
   const mode = serverDossierMode();
   if (mode !== "off" && !jobId && (await serverReadApplies())) {
+    if (mode === "hold")
+      return (
+        <>
+          <ServerDossier identity={identity} mode={mode} />
+          <PageViewBeacon page="dossier" />
+        </>
+      );
     return (
       <>
         {/* The fallback is today's loading view. React never hydrates the
