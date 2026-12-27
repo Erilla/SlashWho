@@ -317,6 +317,21 @@ describe("a ranked report that keeps failing (#1063)", () => {
     });
   });
 
+  it("still reads the reports when a small cap leaves few to look for others", async () => {
+    // Break caught: looking through every ranking for another report spent
+    // the whole cap, so each run ended with nothing learnt and no wait.
+    const walk = search({ 2080: ["a", "b"], 2085: ["c"], 2092: ["d"] });
+    walk.outage("graphql_error");
+    await walk.run();
+    for (let run = 1; run <= 6; run += 1) {
+      const { limitation } = await walk.run(4);
+      expect(limitation).toMatchObject({
+        code: "unavailable",
+        retryAfterMs: run * 900_000
+      });
+    }
+  });
+
   it("is skipped when it is the tier's only report", async () => {
     const walk = search({ 2080: ["broken"] });
     walk.fail({ broken: "graphql_error" });

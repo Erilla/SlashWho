@@ -270,6 +270,9 @@ export async function getRankedKillReports(
     for (const encounterId of progress.encounterIds) {
       for (const metric of ["hps", "dps"] as const) {
         if (codes.size > failing.unanswered) break;
+        // Two requests are kept to read the one chosen and the failing one,
+        // or a small cap would end every run here with nothing learnt.
+        if (codes.size > 0 && options.requestCap - spent <= 2) break;
         // `refs` is this ranking, just asked for.
         if (
           encounterId === progress.encounterIds[progress.encounterIndex] &&
