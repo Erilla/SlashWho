@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { loadWebConfig } from "./config";
+import { loadWebConfig, serverRenderedDossierEnabled } from "./config";
 
 const validEnv = {
   DATABASE_URL: "postgresql://slashwho:secret@db.internal/slashwho",
@@ -180,6 +180,20 @@ it("sends Server-Timing only when SERVER_TIMING_ENABLED is exactly true", () => 
   expect(
     loadWebConfig({ ...validEnv, SERVER_TIMING_ENABLED: "true" })
       .serverTimingEnabled
+  ).toBe(true);
+});
+
+it("renders dossiers on the server only when the switch is exactly true", () => {
+  // Break caught (#1068): every merge goes live, so anything short of the
+  // documented value must leave the page as it was.
+  expect(serverRenderedDossierEnabled({})).toBe(false);
+  for (const value of ["", "1", "TRUE", "false"])
+    expect(
+      serverRenderedDossierEnabled({ SERVER_RENDERED_DOSSIER_ENABLED: value }),
+      value
+    ).toBe(false);
+  expect(
+    serverRenderedDossierEnabled({ SERVER_RENDERED_DOSSIER_ENABLED: "true" })
   ).toBe(true);
 });
 

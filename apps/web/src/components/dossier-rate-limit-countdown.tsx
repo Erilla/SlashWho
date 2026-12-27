@@ -13,14 +13,19 @@ function formatRemaining(milliseconds: number): string {
 }
 
 export function DossierRateLimitCountdown({
+  renderedAt,
   retryAt,
   source
 }: Readonly<{
+  /** The clock the server rendered this by, for the first render only. */
+  renderedAt?: number | undefined;
   retryAt: string;
   source: "raiderio" | "warcraft_logs" | "blizzard";
 }>) {
   const target = Date.parse(retryAt);
-  const [remaining, setRemaining] = useState(() => target - Date.now());
+  const [remaining, setRemaining] = useState(
+    () => target - (renderedAt ?? Date.now())
+  );
   const running = Number.isFinite(target) && remaining > 0;
   // A limit that had already reset when the page loaded says nothing at all;
   // one seen running is announced when it finishes.

@@ -39,6 +39,7 @@ describe("parseDossierLoad (#795)", () => {
         lcpMs: 1234.56,
         cls: 0.12345,
         earlyRead: true,
+        serverRead: true,
         fullReads: 2,
         dossier_unexpected: 1,
         dossier_evidence_runs_network: 3
@@ -48,6 +49,7 @@ describe("parseDossierLoad (#795)", () => {
       lcpMs: 1235,
       cls: 0.123,
       earlyRead: true,
+      serverRead: true,
       fullReads: 2,
       dossier_unexpected: 1,
       dossier_evidence_runs_network: 3,

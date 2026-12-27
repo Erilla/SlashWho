@@ -1,12 +1,17 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
+import { Suspense } from "react";
 
 import { PageViewBeacon } from "../../../../../components/page-view-beacon";
 import { EarlyDossierReadScript } from "../../../../../components/early-dossier-read-script";
+import { SavedKeysNote } from "../../../../../components/saved-keys-note";
 import { parseCharacterRoute } from "../../../../../lib/character-route";
 import { dossierApiPath } from "../../../../../lib/dossier-api";
 import { dossierTitle } from "../../../../../lib/dossier-title";
+import { serverRenderedDossierEnabled } from "../../../../../server/config";
 import { DossierPageClient } from "./dossier-page-client";
+import { ServerDossier, serverReadsThisVisit } from "./server-dossier";
+import { ServerReadBoundary } from "./server-read-dossier";
 
 type DossierPageProps = Readonly<{
   params: Promise<{ region: string; realm: string; name: string }>;
@@ -49,6 +54,31 @@ export default async function DossierPage({
     permanentRedirect(jobId ? `${canonicalPath}?job=${jobId}` : canonicalPath);
   }
 
+  const serverRendered = serverRenderedDossierEnabled();
+  if (serverRendered && !jobId && (await serverReadsThisVisit()))
+    return (
+      <>
+        <ServerReadBoundary identity={identity}>
+          {/* The fallback is the usual loading view, sent at once. React never
+              hydrates the fallback of a boundary that is still streaming, so
+              it sends no read of its own. */}
+          <Suspense
+            fallback={
+              <DossierPageClient
+                identity={identity}
+                initialDossier={null}
+                jobId={null}
+              />
+            }
+          >
+            <ServerDossier identity={identity} />
+          </Suspense>
+        </ServerReadBoundary>
+        <SavedKeysNote />
+        <PageViewBeacon page="dossier" />
+      </>
+    );
+
   // The read starts from the HTML rather than waiting for the client (#667).
   // It goes out from the browser, not from here, so it carries the visitor's
   // own session and passes the read route's credentials and rate limit.
@@ -60,6 +90,7 @@ export default async function DossierPage({
         initialDossier={null}
         jobId={jobId}
       />
+      {serverRendered ? <SavedKeysNote /> : null}
       <PageViewBeacon page="dossier" />
     </>
   );

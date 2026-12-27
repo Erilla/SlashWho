@@ -28,7 +28,8 @@ export function DossierRefreshControl({
   lastCollectedAt,
   onRefresh,
   busy = false,
-  now = () => new Date()
+  now = () => new Date(),
+  renderedAt
 }: Readonly<{
   lastCollectedAt: string | null;
   onRefresh: () => Promise<RefreshOutcome>;
@@ -39,9 +40,13 @@ export function DossierRefreshControl({
    */
   busy?: boolean;
   now?: () => Date;
+  /** The clock the server rendered this by, for the first render only. */
+  renderedAt?: number | undefined;
 }>) {
   const [pending, setPending] = useState(false);
   const [outcome, setOutcome] = useState<RefreshOutcome["mode"] | null>(null);
+  const [firstClock, setFirstClock] = useState(renderedAt);
+  useEffect(() => setFirstClock(undefined), []);
   // Re-render so the age keeps pace without the reader reloading.
   const [, setTick] = useState(0);
 
@@ -52,7 +57,7 @@ export function DossierRefreshControl({
 
   const collected = lastCollectedAt ? Date.parse(lastCollectedAt) : Number.NaN;
   const age = Number.isFinite(collected)
-    ? formatAge(now().getTime() - collected)
+    ? formatAge((firstClock ?? now().getTime()) - collected)
     : null;
 
   return (

@@ -28,7 +28,8 @@ measured, such as a `cls` of 0 on a page that never moved.
 | `firstParseMs`         | the same                            | Parsing the first full dossier's JSON, without its download                                                             |
 | `firstValidateMs`      | the same                            | Checking that dossier against its schema                                                                                |
 | `parseValidateMs`      | the same                            | Both, added up over every full read of the view                                                                         |
-| `earlyRead`            | boolean                             | Whether the first read was the one the HTML started (#667)                                                              |
+| `earlyRead`            | boolean                             | Whether the first read started before the page's JavaScript: from the HTML (#667), or on the server (see `serverRead`)  |
+| `serverRead`           | `true`, or absent                   | The server made the first read, and rendered the top if the dossier was finished (#1068)                                |
 | `followedResearch`     | boolean                             | Whether the page followed a discovery job before it could list the linked characters                                    |
 | `fullReads`            | count, 0 to 100,000                 | Full dossier reads started                                                                                              |
 | `progressReads`        | the same                            | Evidence progress reads started (#690)                                                                                  |
@@ -53,6 +54,22 @@ outcomes are:
   or pages left open since before it.
 - `network`: no answer, or one cut off. A request the page itself cancelled is
   not counted.
+
+## Views the server rendered
+
+With [the server-rendered top](server-rendered-dossier.md) on, `serverRead` is
+`true` for the views it served. Their figures compare with the others':
+
+- `dossierShownMs` and `charactersShownMs` are when the top came on show, which
+  is before the page's JavaScript runs. The raids follow, and are not timed.
+- `sizeBucket`, `firstParseMs` and `firstValidateMs` are of the whole dossier,
+  as always.
+- `lcpMs` cannot show the gain: the largest text is the character's name, which
+  the loading page already has.
+- A `dossier_network` failure is a page cut off behind its top. `fullReads` then
+  counts the read that was lost and the one the browser made instead.
+- A view left before the JavaScript ran sends no report, as before. The visitor
+  may by then have read the top.
 
 ## What it cannot tell you
 
@@ -86,8 +103,8 @@ logged or not.
 
 ## Reading it
 
-The middle and the slow end of each figure, by how the view began and how large
-its dossier was:
+The middle and the slow end of each figure, by how the view began, whether the
+server or the browser made its first read, and how large its dossier was:
 
 ```bash
 railway logs -e prod -s web --json -n 5000 --since 24h | node -e '
@@ -100,6 +117,7 @@ for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
     if (/_(refused|unexpected|network)$|^(unreachable|pollUnavailable)$/.test(name))
       failures[name] = (failures[name] ?? 0) + Number(value);
   const key = [r.viewStart, r.followedResearch ? "research" : "ready",
+    r.serverRead ? "server" : "browser",
     r.sizeBucket ?? "no dossier"].join(" / ");
   groups.set(key, [...(groups.get(key) ?? []), r]);
 }

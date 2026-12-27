@@ -750,6 +750,7 @@ it("lets a dossier load event hold these fields and no others (#795)", () => {
     "parseValidateMs",
     "earlyRead",
     "followedResearch",
+    "serverRead",
     "fullReads",
     "progressReads",
     "unreachable",

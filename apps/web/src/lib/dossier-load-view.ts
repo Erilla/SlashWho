@@ -11,6 +11,7 @@ import {
   DOSSIER_LOAD_MAX_MS,
   dossierLoadPath
 } from "./dossier-load-limits";
+import { topShownSlot } from "./server-read";
 
 /**
  * What this page view will report about its own load (#795). Held in memory
@@ -156,7 +157,11 @@ export function reportDossierShown(
 ): void {
   const view = current;
   if (!view || view.charactersShown) return;
-  const waited = performance.now() - view.startedAt;
+  // A top the server rendered was on show before this code ran (#1068).
+  const shownAt = isLoadedDossierView()
+    ? (window as { [topShownSlot]?: number })[topShownSlot]
+    : undefined;
+  const waited = (shownAt ?? performance.now()) - view.startedAt;
   if (!view.hidden && view.report.dossierShownMs === undefined)
     time(view, "dossierShownMs", waited);
   if (rootOnly) return;
@@ -174,6 +179,11 @@ export function reportResearchFollowed(): void {
 
 export function reportEarlyRead(used: boolean): void {
   if (current) current.report.earlyRead ??= used;
+}
+
+/** The server made this view's first read (#1068). */
+export function reportServerRead(): void {
+  if (current) current.report.serverRead = true;
 }
 
 export function reportDossierTrouble(

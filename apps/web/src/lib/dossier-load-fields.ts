@@ -26,7 +26,11 @@ export const dossierLoadTimings = [
   "parseValidateMs"
 ] as const;
 
-export const dossierLoadFlags = ["earlyRead", "followedResearch"] as const;
+export const dossierLoadFlags = [
+  "earlyRead",
+  "followedResearch",
+  "serverRead"
+] as const;
 
 /** Whole numbers, from 0 to `DOSSIER_LOAD_MAX_COUNT`. */
 export const dossierLoadCounts = [
