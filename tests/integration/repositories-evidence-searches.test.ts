@@ -810,6 +810,87 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       ).resolves.toMatchObject({ kind: "recent" });
     });
 
+    it("ends a search that skipped a report as partial, keeping every stored kill (#1063)", async () => {
+      await publishEvidence(rootKey, new Date("2026-09-22T12:00:00.000Z"));
+      const before = await repositories.evidence.getCompleted(rootKey);
+      expect(before?.kills.length).toBeGreaterThan(0);
+      const cursor = {
+        journalRaidId: tier,
+        characterId: 40989140,
+        zoneIds: [23],
+        partitionIds: [1],
+        acceptedFightKeys: [],
+        failingReport: { code: "broken", attempts: 2, unanswered: 0 },
+        answeredReportCode: "good",
+        zonesLoaded: true,
+        zoneIndex: 0,
+        encounterIds: [2299],
+        encountersLoaded: true,
+        encounterIndex: 0,
+        metricIndex: 0,
+        reportIndex: 3
+      };
+      const dueAt = new Date("2026-09-23T12:30:00.000Z");
+      const first = await repositories.evidence.reserveTierSearch({
+        key: rootKey,
+        raidId: tier,
+        at: searchedAt,
+        searchedSince: dayBefore
+      });
+      if (first.kind !== "reserved")
+        throw new Error("tier_search_not_reserved");
+      const ended = {
+        state: "partial" as const,
+        limitationCode: "unavailable" as const,
+        parseLimitationCode: null,
+        kills: [],
+        wipes: [],
+        tierBests: []
+      };
+      await repositories.evidence.claim(first.run.id, 1);
+      await repositories.evidence.publish(first.run.id, {
+        ...ended,
+        rankedBackfillCursor: cursor,
+        retryAfterAt: dueAt,
+        completedAt: new Date("2026-09-23T12:00:00.000Z")
+      });
+      // What the walk learnt of the report survives to the next run.
+      await expect(
+        repositories.evidence.storedEvidenceTiers(rootKey, tier)
+      ).resolves.toMatchObject({ rankedBackfillCursor: cursor });
+
+      const resumed = await repositories.evidence.reserve({
+        origin: "resume_sweep",
+        key: rootKey,
+        freshnessCutoff: new Date("2026-09-22T12:00:00.000Z"),
+        at: dueAt
+      });
+      if (resumed.kind !== "reserved") throw new Error("resume_not_reserved");
+      await repositories.evidence.claim(resumed.run.id, 1);
+      await repositories.evidence.publish(resumed.run.id, {
+        ...ended,
+        rankedBackfillCursor: null,
+        completedAt: dueAt
+      });
+
+      // The sweep never picks it up again, and the search is not complete.
+      await expect(
+        repositories.evidence.listResumable(
+          10,
+          new Date("2026-09-24T12:00:00.000Z")
+        )
+      ).resolves.toEqual([]);
+      const { rows } = await pool.query(
+        "SELECT status FROM character_evidence_runs WHERE id = $1",
+        [resumed.run.id]
+      );
+      expect(rows).toEqual([{ status: "partial" }]);
+      const after = await repositories.evidence.getCompleted(rootKey);
+      expect(after?.kills.map((kill) => kill.fightUrl)).toEqual(
+        before?.kills.map((kill) => kill.fightUrl)
+      );
+    });
+
     it("keeps a tier-search kill through an unrelated complete history run", async () => {
       await publishEvidence(rootKey, new Date("2026-09-22T12:00:00.000Z"));
       const searchedAt = new Date("2026-09-23T12:00:00.000Z");

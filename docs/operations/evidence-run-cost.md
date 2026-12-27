@@ -869,6 +869,34 @@ former name linked, the walk credited 154 kills in all 48 reports, up from
 none. Without it, the walk read 6 reports instead of 48, three a partition:
 about 88 points less a press.
 
+### Reports that keep failing (#1063)
+
+A walk that cannot read a ranked report saves its place on that report, and
+the resume sweep starts it again about every 15 minutes. Until #1063 it asked
+for the same report for ever: on 26 December 2026 two searches did so 28 times
+in five hours. Now:
+
+- **Three failed reads and the report is skipped.** The walk goes on to the
+  reports after it. A timeout ends a run's requests, so there the next run
+  goes on.
+- **An outage is not counted.** Before asking again for a report that failed,
+  the run reads another one: the last that answered, or else another the
+  character is ranked in. If that fails too, nothing is counted, and the
+  search waits 15 minutes longer each time, up to six hours. The next such run
+  tries a different report, so several broken ones cannot hold the walk.
+- **A tier with one report** has no other to compare with. It is counted when
+  every ranking the run asked for answered.
+- **HTTP 403 and 404** are the API refusing the request, not a private or
+  deleted report, so they are failures too. A report that a GraphQL answer
+  calls private or missing is still passed over at once.
+- **The search ends `partial`,** with `limitation_code` `unavailable`, no
+  `retry_after_at` and no cursor. The dossier shows the tier as "Searched,
+  incomplete". Kills already stored are kept. A new press starts a new walk
+  and asks for the report again.
+
+The counts are kept in `ranked_backfill_cursor`, as `failingReport`,
+`skippedReportCodes` and `answeredReportCode`.
+
 Before #733, a press searched every connected character's guilds whether or
 not they raided the tier. From 25 to 28 September 2026 that was 406 attendance
 pages, about 10,000 points, and not one report hydrated: 13 of the 14

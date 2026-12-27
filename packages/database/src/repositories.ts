@@ -1162,6 +1162,11 @@ export type StoredRankedBackfillCursor = Readonly<{
   partitionIds?: readonly number[];
   zoneEncounterIds?: readonly (readonly number[] | null)[];
   acceptedFightKeys?: readonly string[];
+  failingReport?:
+    | Readonly<{ code: string; attempts: number; unanswered: number }>
+    | undefined;
+  skippedReportCodes?: readonly string[];
+  answeredReportCode?: string;
   zonesLoaded: boolean;
   zoneIndex: number;
   encounterIds: readonly number[];

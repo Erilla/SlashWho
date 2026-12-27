@@ -1293,6 +1293,9 @@ describe("ranked Mythic backfill", () => {
         rankedCap?: number;
         raidedTier?: boolean;
         zoneRankings?: unknown;
+        cursor?: WarcraftLogsRankedBackfillCursor;
+        /** The ranked walk's report answers with an error. */
+        rankedReportFails?: boolean;
         /** The name attendance lists the unranked night under. */
         unrankedListedAs?: string;
         formerNames?: readonly { name: string; realm: string }[];
@@ -1364,6 +1367,8 @@ describe("ranked Mythic backfill", () => {
             if (variables.code === "unranked") options.unrankedReport?.(value);
             return Response.json(value);
           }
+          if (options.rankedReportFails)
+            return Response.json({ errors: [{ message: "Went wrong." }] });
           return Response.json(report("ranked", 10));
         },
         clientId: "id",
@@ -1375,7 +1380,8 @@ describe("ranked Mythic backfill", () => {
         parseRequestCap: 1,
         rankedBackfill: {
           journalRaidId: "946",
-          requestCap: options.rankedCap ?? 10
+          requestCap: options.rankedCap ?? 10,
+          ...(options.cursor ? { cursor: options.cursor } : {})
         },
         tierSearch: {
           from: "2017-11-28T00:00:00.000Z",
@@ -1532,6 +1538,33 @@ describe("ranked Mythic backfill", () => {
       // press's `complete` as this one's.
       expect(result).toMatchObject({
         tierSearch: { outcome: "deferred", requests: 0 }
+      });
+    });
+
+    it("walks attendance, and stays incomplete, when the walk skipped a report (#1063)", async () => {
+      const { result, asked } = await search({
+        rankedKills: 1,
+        rankedReportFails: true,
+        cursor: {
+          journalRaidId: "946",
+          characterId: 40989140,
+          zoneIds: [17],
+          partitionIds: [1],
+          zonesLoaded: true,
+          zoneIndex: 0,
+          encounterIds: [2092],
+          encountersLoaded: true,
+          encounterIndex: 0,
+          metricIndex: 0,
+          reportIndex: 0,
+          failingReport: { code: "ranked", attempts: 2, unanswered: 0 }
+        }
+      });
+      expect(asked).toContain("GuildAttendance");
+      expect(result).toMatchObject({
+        kind: "evidence",
+        limitation: { code: "unavailable", retryable: false },
+        rankedBackfillCursor: null
       });
     });
 

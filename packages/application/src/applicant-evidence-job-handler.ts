@@ -98,6 +98,33 @@ import {
 } from "./evidence-publication";
 import { killScanFloorFrom, terminalTiersFrom } from "./terminal-tiers";
 
+/** A cursor at the start of the walk that still knows which reports fail. */
+function restartedRankedCursor(
+  saved: StoredEvidenceTiers["rankedBackfillCursor"]
+): StoredEvidenceTiers["rankedBackfillCursor"] {
+  if (!saved?.failingReport && !saved?.skippedReportCodes?.length) {
+    return undefined;
+  }
+  return {
+    journalRaidId: saved.journalRaidId,
+    zoneIds: [],
+    zonesLoaded: false,
+    zoneIndex: 0,
+    encounterIds: [],
+    encountersLoaded: false,
+    encounterIndex: 0,
+    metricIndex: 0,
+    reportIndex: 0,
+    ...(saved.failingReport ? { failingReport: saved.failingReport } : {}),
+    ...(saved.skippedReportCodes
+      ? { skippedReportCodes: saved.skippedReportCodes }
+      : {}),
+    ...(saved.answeredReportCode
+      ? { answeredReportCode: saved.answeredReportCode }
+      : {})
+  };
+}
+
 /** Keep one publication under the connected key while scanning former names. */
 function mergeHistoricAliasResponse(
   current: WarcraftLogsReportResult,
@@ -1732,11 +1759,13 @@ export function createApplicantEvidenceJobHandler(
         );
         // If an accepted fight is missing from storage, replay discovery so
         // the cursor cannot skip evidence the next publish would lose.
+        // What it learnt of reports that fail is kept, or a walk that has to
+        // start again would never give up on one (#1063).
         const rankedCursor = [...acceptedRankedKeys].every((fightKey) =>
           carriedRankedKeys.has(fightKey)
         )
           ? savedRankedCursor
-          : undefined;
+          : restartedRankedCursor(savedRankedCursor);
         const killScanFloor = killScanFloorFrom(
           storedTerminal,
           storedEvidence.kills,

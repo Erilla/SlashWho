@@ -262,6 +262,14 @@ export async function collectFirstKillReports(
 export const CONTINUED_RANKED_WALK_LIMITATIONS: ReadonlySet<WarcraftLogsLimitationCode> =
   new Set(["request_cap", "rate_limited", "unavailable"]);
 
+/** Whether a later run goes on with a walk that ended in this limitation. */
+function continuesRankedWalk(limitation: WarcraftLogsLimitation): boolean {
+  return (
+    limitation.retryable !== false &&
+    CONTINUED_RANKED_WALK_LIMITATIONS.has(limitation.code)
+  );
+}
+
 /** A permanent history ceiling must not strand a resumable ranked walk. */
 function drivingHistoryLimitation(
   current: WarcraftLogsLimitation | undefined,
@@ -269,8 +277,7 @@ function drivingHistoryLimitation(
 ): WarcraftLogsLimitation {
   return !current ||
     (current.code === "history_limit" &&
-      (next.retryAfterMs !== undefined ||
-        CONTINUED_RANKED_WALK_LIMITATIONS.has(next.code)))
+      (next.retryAfterMs !== undefined || continuesRankedWalk(next)))
     ? next
     : current;
 }
@@ -305,7 +312,8 @@ const nothingWalked = (
  * - **stopped, and continued later:** the walk is `deferred` to the run that
  *   continues it, recorded as such so that run does not read an earlier
  *   press's outcome as this one's;
- * - **failed for good:** it says nothing either way, and attendance is walked
+ * - **failed for good, or finished without a report it could not read**
+ *   (#1063)**:** it says nothing either way, and attendance is walked
  *   as before. So is a call with no ranked walk.
  */
 async function searchTierIfRaided(
@@ -338,7 +346,7 @@ async function searchTierIfRaided(
         : "complete"
     );
   }
-  if (CONTINUED_RANKED_WALK_LIMITATIONS.has(limitation.code)) {
+  if (continuesRankedWalk(limitation)) {
     return nothingWalked("deferred");
   }
   return walk();
