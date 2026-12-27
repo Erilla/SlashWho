@@ -2,6 +2,7 @@
 
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,14 +10,17 @@ import {
   within
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CharacterKey } from "@slashwho/contracts";
 import type { ReactElement } from "react";
 
 import { compactDossierWipes, type ApplicantDossier } from "@slashwho/domain";
 import { DossierCharacterProvider } from "./dossier-character-name";
+import { DossierRaidList } from "./dossier-raid-list";
+import type { BossEvidenceState } from "../lib/boss-evidence-store";
 import {
   AssembledRaidList,
+  readRaids,
   type AssembledRaid
 } from "../test-support/assembled-raid-list";
 
@@ -2065,4 +2069,231 @@ it("marks every raid drawn after the first frame, and any raid added later", asy
   rerender(ui(raidsNamed("0", "1", "2", "3")));
   expect(undrawn()).toBe(1);
   await vi.waitFor(() => expect(undrawn()).toBe(0));
+});
+
+describe("report menus in use (#1058)", () => {
+  const url = (code: string) =>
+    `https://www.warcraftlogs.com/reports/${code}#fight=1`;
+  const raid: AssembledRaid = {
+    raidId: "menus",
+    raidName: "Menus",
+    imageUrl: null,
+    cuttingEdge: null,
+    bosses: ["First", "Second"].map((bossName, index) => ({
+      ...boss,
+      bossId: bossName,
+      bossName,
+      bossOrder: index,
+      firstKill: {
+        ...boss.firstKill,
+        reportUrl: url(`${bossName}-1`),
+        reportUrls: [url(`${bossName}-1`), url(`${bossName}-2`)]
+      }
+    }))
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const pass = () =>
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+  const menus = () => screen.queryAllByRole("list", { name: "Kill reports" });
+  const linksShown = () =>
+    menus().flatMap((menu) =>
+      within(menu)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"))
+    );
+  const triggerOf = (bossName: string) =>
+    within(
+      screen.getByRole("group", { name: `${bossName} evidence` })
+    ).getByRole("button", { name: /^Choose from/ });
+
+  function show() {
+    renderWithDossierCharacters(<AssembledRaidList raids={[raid]} />);
+    for (const summary of screen.getAllByText("View kill evidence"))
+      fireEvent.click(summary);
+    return { first: triggerOf("First"), second: triggerOf("Second") };
+  }
+
+  it("stays open under a click or focus when the pointer leaves", () => {
+    const { first } = show();
+    // A click alone, as in Safari, which does not focus a clicked button.
+    fireEvent.pointerEnter(first);
+    fireEvent.click(first);
+    fireEvent.pointerLeave(first);
+    pass();
+    expect(menus()).toHaveLength(1);
+
+    const link = within(menus()[0]!).getAllByRole("link")[0]!;
+    act(() => {
+      link.focus();
+    });
+    fireEvent.pointerEnter(menus()[0]!);
+    fireEvent.pointerLeave(menus()[0]!);
+    pass();
+    expect(menus()).toHaveLength(1);
+
+    act(() => {
+      link.blur();
+    });
+    pass();
+    expect(menus()).toHaveLength(0);
+  });
+
+  it("closes when a pointer that only hovered moves away", () => {
+    const { first } = show();
+    fireEvent.pointerEnter(first);
+    fireEvent.pointerLeave(first);
+    fireEvent.pointerEnter(menus()[0]!);
+    pass();
+    expect(menus()).toHaveLength(1);
+    fireEvent.pointerLeave(menus()[0]!);
+    pass();
+    expect(menus()).toHaveLength(0);
+  });
+
+  it("closes on Escape from the menu too, and hands focus back", () => {
+    const { first } = show();
+    act(() => {
+      first.focus();
+    });
+    const link = within(menus()[0]!).getAllByRole("link")[0]!;
+    act(() => {
+      link.focus();
+    });
+    fireEvent.keyDown(link, { key: "Escape" });
+    expect(menus()).toHaveLength(0);
+    expect(first).toHaveFocus();
+    pass();
+    expect(menus()).toHaveLength(0);
+  });
+
+  it("leaves a menu that holds focus alone while the pointer crosses another", () => {
+    const { first, second } = show();
+    act(() => {
+      first.focus();
+    });
+    fireEvent.pointerEnter(second);
+    expect(linksShown()).toEqual([url("First-1"), url("First-2")]);
+
+    fireEvent.click(second);
+    expect(linksShown()).toEqual([url("Second-1"), url("Second-2")]);
+
+    // Closed by Escape, a focused trigger holds nothing open.
+    fireEvent.keyDown(second, { key: "Escape" });
+    fireEvent.pointerEnter(first);
+    expect(linksShown()).toEqual([url("First-1"), url("First-2")]);
+  });
+
+  it("closes a hovered menu at once when another opens", () => {
+    const { first, second } = show();
+    fireEvent.pointerEnter(first);
+    fireEvent.pointerLeave(first);
+    fireEvent.pointerEnter(second);
+    expect(linksShown()).toEqual([url("Second-1"), url("Second-2")]);
+    act(() => {
+      first.focus();
+    });
+    expect(linksShown()).toEqual([url("First-1"), url("First-2")]);
+  });
+
+  describe("while a newer dossier's evidence is read", () => {
+    function showWithStore() {
+      const read = readRaids([raid]);
+      const ready = read.evidence.get({ raidId: "menus", bossId: "First" });
+      let state = ready;
+      let changed = () => {};
+      renderWithDossierCharacters(
+        <DossierRaidList
+          evidence={{
+            ...read.evidence,
+            get: () => state,
+            subscribe: (listener) => {
+              changed = listener;
+              return () => undefined;
+            }
+          }}
+          raids={read.raids.map((item) => ({
+            ...item,
+            bosses: item.bosses.slice(0, 1)
+          }))}
+        />
+      );
+      fireEvent.click(screen.getByText("View kill evidence"));
+      return {
+        trigger: triggerOf("First"),
+        ready,
+        become: (next: BossEvidenceState) =>
+          act(() => {
+            state = next;
+            changed();
+          })
+      };
+    }
+
+    it("keeps an open menu, its focus and its links until the new ones arrive", () => {
+      const { trigger, ready, become } = showWithStore();
+      fireEvent.click(trigger);
+      become({ state: "updating" });
+      become({ state: "loading" });
+      expect(linksShown()).toEqual([url("First-1"), url("First-2")]);
+      expect(trigger).toHaveFocus();
+
+      const kill = ready.evidence!.kills[0]!;
+      become({
+        state: "ready",
+        evidence: {
+          wipes: [],
+          kills: [
+            {
+              ...kill,
+              reports: [
+                ...kill.reports,
+                { ...kill.reports[0]!, reportUrl: url("First-3") }
+              ]
+            }
+          ]
+        }
+      });
+      expect(linksShown()).toContain(url("First-3"));
+      expect(trigger).toHaveFocus();
+      expect(trigger).toBeInTheDocument();
+    });
+
+    it("holds nothing back once the menu closes, or if it was never open", () => {
+      const { trigger, ready, become } = showWithStore();
+      become({ state: "loading" });
+      expect(screen.getByText("Loading reports…")).toBeVisible();
+      expect(trigger).not.toBeInTheDocument();
+
+      become(ready);
+      const next = triggerOf("First");
+      fireEvent.click(next);
+      become({ state: "loading" });
+      expect(menus()).toHaveLength(1);
+      fireEvent.keyDown(next, { key: "Escape" });
+      expect(menus()).toHaveLength(0);
+      expect(screen.getByText("Loading reports…")).toBeVisible();
+    });
+
+    it("says so rather than keep the old links when the read fails", () => {
+      const { trigger, become } = showWithStore();
+      fireEvent.click(trigger);
+      become({ state: "loading" });
+      become({ state: "failed", retryAt: null, rateLimited: false });
+      expect(menus()).toHaveLength(0);
+      expect(screen.getByText(/There may be other reports/)).toBeVisible();
+
+      become({ state: "loading" });
+      expect(menus()).toHaveLength(0);
+      expect(screen.getByText("Loading reports…")).toBeVisible();
+    });
+  });
 });

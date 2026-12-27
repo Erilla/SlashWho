@@ -249,7 +249,32 @@ test("shows submitted-character evidence while privacy-safe discovery is held", 
 
   const evidence = page.getByRole("group", { name: "Queen Ansurek evidence" });
   await expect(evidence).toBeVisible();
+
+  // Break caught (#1058): the read that ends the research put a new dossier on
+  // show and took an open report menu away until its evidence was read again.
+  await evidence.getByText("View kill evidence").click();
+  const reportMenu = evidence.getByRole("button", {
+    name: "Choose from 2 kill reports"
+  });
+  await reportMenu.click();
+  const reportLinks = page
+    .getByRole("list", { name: "Kill reports" })
+    .getByRole("link");
+  await expect(reportLinks).toHaveCount(2);
+  const openedMenu = await reportMenu.elementHandle();
+  let answerEvidence = () => {};
+  const evidenceHeld = new Promise<void>((resolve) => {
+    answerEvidence = resolve;
+  });
+  const bossEvidence = /\/api\/dossiers\/.+\/bosses\//;
+  await page.route(bossEvidence, async (route) => {
+    await evidenceHeld;
+    // A later read may have overtaken this one and cancelled it.
+    await route.continue().catch(() => undefined);
+  });
+  const evidenceReadAgain = page.waitForRequest(bossEvidence);
   await fetch(`${process.env.E2E_RAIDER_IO_BASE_URL}/__control/release`);
+  await evidenceReadAgain;
 
   await expect(
     page.getByText(
@@ -262,16 +287,14 @@ test("shows submitted-character evidence while privacy-safe discovery is held", 
   await expect
     .poll(async () => (await readCompletionsSeen(queued))[0])
     .toEqual({ started_from: "search", seen: true });
-  await evidence.getByText("View kill evidence").click();
-  const reportMenu = evidence.getByRole("button", {
-    name: "Choose from 2 kill reports"
-  });
+  expect(await reportLinks.count()).toBe(2);
+  const evidenceAnswered = page.waitForResponse(bossEvidence);
+  answerEvidence();
+  await evidenceAnswered;
   await expect(reportMenu).toHaveAccessibleDescription("2 reports found");
-  await reportMenu.click();
-  const reportLinks = page
-    .getByRole("list", { name: "Kill reports" })
-    .getByRole("link");
-  await expect(reportLinks).toHaveCount(2);
+  expect(
+    await openedMenu?.evaluate((element) => element === document.activeElement)
+  ).toBe(true);
   expect(
     await reportLinks.evaluateAll((links) =>
       links.map((link) => link.getAttribute("href"))
