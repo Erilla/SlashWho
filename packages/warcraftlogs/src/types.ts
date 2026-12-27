@@ -310,6 +310,18 @@ export type WarcraftLogsRankedBackfillCursor = Readonly<{
   zoneEncounterIds?: readonly (readonly number[] | null)[];
   /** Public fights already accepted by a capped scan, for resumed deduplication. */
   acceptedFightKeys?: readonly string[];
+  /**
+   * The report the walk stopped on because it could not be read. `attempts`
+   * counts its failed reads, `unanswered` the runs since the last of them in
+   * which no other report could be read either (#1063).
+   */
+  failingReport?:
+    | Readonly<{ code: string; attempts: number; unanswered: number }>
+    | undefined;
+  /** Reports given up on, so that the walk could reach those after them. */
+  skippedReportCodes?: readonly string[];
+  /** The last report that could be read: what an outage is told by. */
+  answeredReportCode?: string;
   zonesLoaded: boolean;
   zoneIndex: number;
   encounterIds: readonly number[];

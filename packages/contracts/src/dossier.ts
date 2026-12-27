@@ -336,7 +336,7 @@ export const dossierBossEvidenceSchema = z
 /**
  * Where one dossier character's search of a tier stands. `completed`,
  * `partial` and `failed` are how a search in the rate limit's window ended;
- * `partial` stopped at its request cap. `not_searched` means no search of the
+ * `partial` did not search the whole tier. `not_searched` means no search of the
  * tier is in flight or in that window for the character. `no_evidence` means
  * the character has nothing collected for a search to add to, so no search
  * can run for it until an ordinary collection has. `waiting` is a search put

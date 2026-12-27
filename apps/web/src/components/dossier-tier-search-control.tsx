@@ -55,6 +55,8 @@ type Standing =
   /** Put off until the hourly Warcraft Logs allowance resets. */
   | "waiting"
   | "searched"
+  /** Ended without searching the whole tier. */
+  | "incomplete"
   | "failed"
   | "skipped"
   | "not_searched"
@@ -88,8 +90,8 @@ function fromDossier(
       return { standing: "searched", status: "searched" };
     case "partial":
       return {
-        standing: "searched",
-        status: "searched, stopped at its request cap"
+        standing: "incomplete",
+        status: "searched, but incomplete"
       };
     case "failed":
       return { standing: "failed", status: "search failed" };
@@ -204,7 +206,8 @@ export function tierSearchView(
   const count = (standing: Standing) =>
     rows.filter((row) => row.standing === standing).length;
   const total = rows.length;
-  const searched = count("searched");
+  const incomplete = count("incomplete");
+  const searched = count("searched") + incomplete;
   // A character no press can reach is not remaining (#494 review): the tier
   // settles once every character that can be searched has been.
   const settled =
@@ -218,7 +221,9 @@ export function tierSearchView(
         : count("waiting") > 0
           ? "Search waiting"
           : settled
-            ? "Searched"
+            ? incomplete > 0
+              ? "Searched, incomplete"
+              : "Searched"
             : searched + count("failed") > 0
               ? "Search remaining characters"
               : "Search this tier";
@@ -230,6 +235,7 @@ export function tierSearchView(
         ["running", "running"],
         ["queued", "queued"],
         ["waiting", "waiting"],
+        ["incomplete", "incomplete"],
         ["failed", "failed"],
         ["skipped", "skipped"],
         ["unreachable", "with nothing collected yet"],
@@ -256,7 +262,7 @@ export function tierSearchView(
       return at !== null && (soonest === null || at < soonest) ? at : soonest;
     }, null);
     summary = [
-      searched === total && total > 1
+      searched === total && total > 1 && incomplete === 0
         ? `All ${total} ${noun(total)} searched.`
         : `${searched} of ${total} ${noun(total)} searched.`,
       ...(parts.length > 0 ? [`${parts.join(", ")}.`] : []),

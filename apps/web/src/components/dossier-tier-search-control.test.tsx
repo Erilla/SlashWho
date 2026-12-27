@@ -111,13 +111,13 @@ describe("tierSearchView", () => {
 
     expect(view).toMatchObject({ label: "Searching…", disabled: true });
     expect(view.summary).toBe(
-      "2 of 6 characters searched. 1 running, 1 queued, 1 failed, 1 not searched."
+      "2 of 6 characters searched. 1 running, 1 queued, 1 incomplete, 1 failed, 1 not searched."
     );
     expect(view.characters.map((character) => character.status)).toEqual([
       "searching",
       "queued",
       "searched",
-      "searched, stopped at its request cap",
+      "searched, but incomplete",
       "search failed",
       "not searched"
     ]);
@@ -130,6 +130,27 @@ describe("tierSearchView", () => {
         null
       )
     ).toMatchObject({ label: "Search queued", disabled: true });
+  });
+
+  // Break caught (#1063): a search that gave up on a report it could not read
+  // showed the same "Searched" as one that read the whole tier.
+  it("says a settled tier is incomplete when a search did not cover it", () => {
+    const view = tierSearchView(
+      tier("searched", [
+        ["Ryii", "completed"],
+        ["Alt", "partial"]
+      ]),
+      null
+    );
+
+    expect(view).toMatchObject({
+      label: "Searched, incomplete",
+      disabled: true
+    });
+    expect(view.summary).toMatch(
+      /^2 of 2 characters searched\. 1 incomplete\./
+    );
+    expect(view.characters[1]?.status).toBe("searched, but incomplete");
   });
 
   it("says searched only once every character was, and when it may run again", () => {

@@ -8973,6 +8973,81 @@ describe("searching one tier from the dossier", () => {
     expect(collection.rankedBackfill.cursor).toBeUndefined();
   });
 
+  it("keeps what the walk learnt of a failing report when discovery restarts (#1063)", async () => {
+    // Break caught: a walk that starts again each run would count a broken
+    // report's first failure for ever.
+    const evidence = withStoredTier(store(tierRun));
+    const stored = evidence.storedEvidenceTiers.bind(evidence);
+    const learnt = {
+      failingReport: { code: "broken", attempts: 2, unanswered: 1 },
+      skippedReportCodes: ["given-up"],
+      answeredReportCode: "good"
+    };
+    evidence.storedEvidenceTiers = async (characterKey) => ({
+      ...(await stored(characterKey)),
+      rankedBackfillCursor: {
+        journalRaidId: eternalPalace.raidId,
+        zoneIds: [23],
+        partitionIds: [1],
+        acceptedFightKeys: ["missingReport:10"],
+        zonesLoaded: true,
+        zoneIndex: 0,
+        encounterIds: [2299],
+        encountersLoaded: true,
+        encounterIndex: 0,
+        metricIndex: 1,
+        reportIndex: 0,
+        ...learnt
+      }
+    });
+    const getFirstKillReports = vi.fn(evidenceFound);
+
+    await handlerWith(evidence, getFirstKillReports).execute(run.id);
+
+    expect(getFirstKillReports).toHaveBeenCalledWith(
+      key,
+      expect.objectContaining({
+        rankedBackfill: expect.objectContaining({
+          cursor: {
+            journalRaidId: eternalPalace.raidId,
+            zoneIds: [],
+            zonesLoaded: false,
+            zoneIndex: 0,
+            encounterIds: [],
+            encountersLoaded: false,
+            encounterIndex: 0,
+            metricIndex: 0,
+            reportIndex: 0,
+            ...learnt
+          }
+        })
+      })
+    );
+  });
+
+  it("publishes a search that skipped a report as partial, with no retry (#1063)", async () => {
+    const evidence = withStoredTier(store(tierRun));
+    const getFirstKillReports = vi.fn(async () => ({
+      ...(await evidenceFound()),
+      rankedBackfillCursor: null,
+      limitation: {
+        kind: "limitation" as const,
+        code: "unavailable" as const,
+        retryable: false as const
+      }
+    }));
+
+    await handlerWith(evidence, getFirstKillReports).execute(run.id);
+
+    const result = evidence.published.at(-1)?.result;
+    expect(result).toMatchObject({
+      state: "partial",
+      limitationCode: "unavailable",
+      rankedBackfillCursor: null
+    });
+    expect(result?.retryAfterAt ?? null).toBeNull();
+  });
+
   it("searches nothing on an ordinary run", async () => {
     const evidence = withStoredTier(store());
     const getFirstKillReports = vi.fn(evidenceFound);
