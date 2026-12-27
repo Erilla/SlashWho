@@ -276,7 +276,7 @@ second may still be writing its row.
 The rows and the log lines of one run, side by side:
 
 ```bash
-railway logs -e test -s worker --json -n 5000 --since 24h | node -e '
+railway logs -e prod -s worker --json -n 5000 --since 24h | node -e '
 const lines = [];
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }

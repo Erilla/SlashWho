@@ -71,7 +71,7 @@ type WebPool = {
  * with `db_pool_exhausted` (#819). pg's default of 0 waits forever, so a burst
  * of large dossiers would queue every later request behind them with no
  * bound. Five seconds is two orders of magnitude above a 14-character
- * gather (52 ms p50 on test), so it trips on real saturation, not on a slow
+ * gather (52 ms p50 on prod), so it trips on real saturation, not on a slow
  * read.
  */
 export const WEB_POOL_CONNECTION_TIMEOUT_MS = 5_000;
@@ -79,7 +79,7 @@ export const WEB_POOL_CONNECTION_TIMEOUT_MS = 5_000;
 /**
  * Idle clients the web pool keeps however long the site is quiet (#823), so a
  * page's first request does not open a connection: account_session's one
- * query took 23 ms p50 after 15 s idle on test, against 5 ms warm. Two covers
+ * query took 23 ms p50 after 15 s idle on prod, against 5 ms warm. Two covers
  * that request and one beside it. pg-pool opens none ahead of need; `min`
  * only spares that many of the clients already opened from the idle timeout.
  */

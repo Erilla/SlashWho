@@ -1162,7 +1162,7 @@ function timedStartupDependencies(
 }
 
 it("records one web_container_ready with the build, migration and queue start times (#865)", async () => {
-  // Break caught: forty container starts on test left no record of what a
+  // Break caught: forty container starts on prod left no record of what a
   // cold start cost or where the time went.
   vi.mocked(webLogger.info).mockClear();
   const clock = { ms: 10_000 };

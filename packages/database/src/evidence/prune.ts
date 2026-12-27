@@ -270,7 +270,7 @@ export async function pruneSupersededEvidence(
       await client.query(
         `SET LOCAL statement_timeout = ${FIRST_KILL_SEARCH_TIMEOUT_MS}`
       );
-      // Compiling this query took six times as long as running it on test.
+      // Compiling this query took six times as long as running it on prod.
       await client.query("SET LOCAL jit = off");
       return client.query<{ id: string }>(PRUNED_RUNS_WITH_FIRST_KILLS, [
         options.supersededBefore

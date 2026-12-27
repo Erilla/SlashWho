@@ -2,7 +2,7 @@
 
 ## Branch strategy
 
-- `main` is the trunk and deploys to production: the Railway environment named `test`, which serves <https://slashwho.com>. There is no staging environment.
+- `main` is the trunk and deploys to production: the Railway environment named `prod`, which serves <https://slashwho.com>. There is no staging environment.
 - Feature branches use `feat/<short-description>`.
 - Bug fixes use `fix/<short-description>`.
 - Maintenance and documentation use `chore/<short-description>` or `docs/<short-description>`.
@@ -38,7 +38,7 @@ The rule for `when` is not cosmetic. The migrator applies an entry only if its `
 
 ## Production
 
-Merging to `main` is a production release: Railway deploys it to `test`, and `test` is production, despite its name. There is no later step that catches a mistake, so a change must be fully tested before it merges, and `main` must stay releasable.
+Merging to `main` is a production release: Railway deploys it to `prod`. There is no later step that catches a mistake, so a change must be fully tested before it merges, and `main` must stay releasable.
 
 The `prod` branch belongs to an earlier plan for a separate production environment. Nothing deploys from it; leave it alone.
 

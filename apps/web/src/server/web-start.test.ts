@@ -4,7 +4,7 @@ import { createWebLogger } from "./logger";
 import { logWebStart } from "./web-start";
 
 it("marks a web start with one record of the process's age (#865)", () => {
-  // Break caught: forty web starts on test left no structured record, so a
+  // Break caught: forty web starts on prod left no structured record, so a
   // restart could not be told from a quiet spell.
   const logger = { info: vi.fn() };
 

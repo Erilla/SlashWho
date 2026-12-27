@@ -9,7 +9,7 @@ Observation writes remain best effort after the publication commits. A lost reco
 The Manager must have all four records on the implementation PR before merging or deploying phase 2:
 
 1. Run the replay against the exact deployment commit, with the environment's actual `DOSSIER_CHARACTER_CEILING`. Preserve P1–P7, ledger, drift and path coverage output. Rebuild before replay if phase 1 was reverted.
-2. For the seven days immediately preceding deployment, reconcile **every** completed `maintenance-cleanup` job in `pgboss.job` with an `evidence_cache_cleanup` event in Railway's worker logs. Record the UTC interval, job ids and completion times, the matching log events and zero unmatched jobs. A point-in-time connection check cannot replace this reconciliation. The worker's pool uses `application_name=slashwho-worker` and its pg-boss `slashwho-worker-queue` (the web's are `slashwho-web` and `slashwho-web-queue`, the migration command's `slashwho-migrate`, and the operator scripts' `slashwho-script` and `slashwho-script-queue`); use those to identify foreign connections as supporting evidence. Never start a local worker against test or production.
+2. For the seven days immediately preceding deployment, reconcile **every** completed `maintenance-cleanup` job in `pgboss.job` with an `evidence_cache_cleanup` event in Railway's worker logs. Record the UTC interval, job ids and completion times, the matching log events and zero unmatched jobs. A point-in-time connection check cannot replace this reconciliation. The worker's pool uses `application_name=slashwho-worker` and its pg-boss `slashwho-worker-queue` (the web's are `slashwho-web` and `slashwho-web-queue`, the migration command's `slashwho-migrate`, and the operator scripts' `slashwho-script` and `slashwho-script-queue`); use those to identify foreign connections as supporting evidence. Never start a local worker against the live database.
 3. Inspect fingerprint observations from chains started before `2026-09-29T11:33:00Z` (#753). Either record an empty list or show every named root's post-#753 chain rerun and a rebuild after those reruns. Check tournament profiles and use chain/run start time rather than observation time. Keep suppressed keys out of published output.
 4. Record `APPLICANT_LINKING_ENABLED` from the deployed worker. When enabled, the replay's `applicant_link` coverage must be non-zero. When disabled, record that fact; fixture tests still cover applicant-origin labels.
 
@@ -187,7 +187,7 @@ describes for `ops:removals`, they need a `DATABASE_URL` that resolves from outs
 
 ```bash
 railway link
-pg_vars="$(railway variables list --service Postgres --environment test --kv)"
+pg_vars="$(railway variables list --service Postgres --environment prod --kv)"
 pg_var() { printf '%s\n' "$pg_vars" | sed -n "s/^$1=//p"; }
 DATABASE_URL="$(pg_var DATABASE_PUBLIC_URL)"
 if [ -z "$DATABASE_URL" ]; then
@@ -205,7 +205,7 @@ node -e 'const u = new URL(process.env.DATABASE_URL); console.log(`${u.host}${u.
 ```
 
 Not every environment's Postgres service defines `DATABASE_PUBLIC_URL`
-(`test` does not), so the block falls back to building the same URL from
+(`prod` does not), so the block falls back to building the same URL from
 `PGUSER`, `PGPASSWORD`, `PGDATABASE` and the TCP proxy's
 `RAILWAY_TCP_PROXY_DOMAIN` and `RAILWAY_TCP_PROXY_PORT`, URL-encoding the
 user, password and database. It never echoes the URL or the password: its
@@ -216,17 +216,17 @@ port, so check both the host and the port against the intended environment
 before running anything:
 
 ```bash
-railway variables list --service Postgres --environment test --kv | grep -E '^(RAILWAY_ENVIRONMENT_NAME|RAILWAY_TCP_PROXY_DOMAIN|RAILWAY_TCP_PROXY_PORT|PGDATABASE)='
+railway variables list --service Postgres --environment prod --kv | grep -E '^(RAILWAY_ENVIRONMENT_NAME|RAILWAY_TCP_PROXY_DOMAIN|RAILWAY_TCP_PROXY_PORT|PGDATABASE)='
 ```
 
 Run `unset DATABASE_URL` when the operation is finished, and never paste the
 value into a file, an issue, or the operations log.
 
-**Never run a worker against test's or production's database from outside
+**Never run a worker against the live database from outside
 Railway.** Use this `DATABASE_URL` only for the `ops:` commands. A worker
 started with it joins the same pg-boss queues as the Railway worker and takes
 its jobs. Between 10-06
-19:00 and 10-09 00:00 UTC, about 25 hourly maintenance jobs on test were taken
+19:00 and 10-09 00:00 UTC, about 25 hourly maintenance jobs on prod were taken
 by an unknown consumer outside Railway: they completed in `pgboss.job` but
 left no record in the Railway worker's logs. Phase 2 does not ship until such
 a consumer is confirmed gone.
@@ -236,7 +236,7 @@ replay checks pages against the ceiling the web applies, and without the
 variable it uses the default, 50, whatever the web is set to:
 
 ```bash
-ceiling="$(railway variables list --service web --environment test --kv | sed -n 's/^DOSSIER_CHARACTER_CEILING=//p')"
+ceiling="$(railway variables list --service web --environment prod --kv | sed -n 's/^DOSSIER_CHARACTER_CEILING=//p')"
 if [ -n "$ceiling" ]; then export DOSSIER_CHARACTER_CEILING="$ceiling"; else unset DOSSIER_CHARACTER_CEILING; fi
 ```
 
@@ -248,7 +248,7 @@ The replay's pool opens every session with
 
 ## Before the deploy
 
-Check the number of groups on test. Every character has a group of its own,
+Check the number of groups on prod. Every character has a group of its own,
 and each maintenance step recomputes one group in about 15 round trips, so a
 cycle that needs more than one hourly pass lengthens the drift bound (see
 [`drift_pending` versus `drift_stale_pending`](#drift_pending-versus-drift_stale_pending)).
@@ -259,15 +259,15 @@ beside the first replay, so a later cycle length can be read against it.
 ## After the deploy
 
 1. Confirm the worker and web are both on the phase 1 commit
-   (`railway deployment list -s worker -e test`), with no older worker still
+   (`railway deployment list -s worker -e prod`), with no older worker still
    running.
 2. Run `corepack pnpm ops:rebuild-groups --confirm <host:port/database>`
-   once, when test is quiet, where the target is the live (`test`) database's host,
+   once, when the site is quiet, where the target is the live (`prod`) database's host,
    port and database name. Run without `--confirm` first: the script names
    the `host:port/database` that `DATABASE_URL` points at, never the URL or
    its password, and refuses to run. Railway's proxy hosts are shared across
    environments and differ only by port, so check the port as well as the
-   host against the `test` values that the connection check above prints,
+   host against the `prod` values that the connection check above prints,
    then run it again with `--confirm` and that exact target. This step
    is load-bearing, not a convenience: the replay's ledger checks only cover
    the window starting at the newest `backfill`/`rebuild` ledger row. The
@@ -292,7 +292,7 @@ per call, so read each worker deployment's logs by id and page through the
 day with `--since` and `--until`:
 
 ```bash
-railway logs <deployment-id> -s worker -e test --json -n 5000 --since <ISO> --until <ISO>
+railway logs <deployment-id> -s worker -e prod --json -n 5000 --since <ISO> --until <ISO>
 ```
 
 in 30-minute slices, filtering the `--json` lines (one object per line, with
@@ -342,11 +342,11 @@ Each path needs at least one publication in the window, and the replay's
   a newer run holds the observer, while a capped cycle that skipped a guild
   is also `skipped_guild`. Watch the admission logs for
   `fingerprint_admission` records.
-- **A live-sweep completion.** This cannot be triggered on test. The path is
+- **A live-sweep completion.** This cannot be triggered on prod. The path is
   a search made more than `FRESHNESS_HOURS` (24 h) after a capped search,
   while that search's chain is still continuing: the run completes against
   the live snapshot, writing a Raider.IO-only, no-reservation row. A healthy
-  chain on test seals within about 15 minutes, so the path arises only after
+  chain on prod seals within about 15 minutes, so the path arises only after
   a fault such as a stranded chain. It is covered by tests instead (see
   [Exit criteria](#exit-criteria)). If it does occur, coverage shows
   `live_sweep_completion` only — the row carries no `sweepReservationId`, so
@@ -392,7 +392,7 @@ From the spec:
   maintenance cycle and blocks only if the replay then reports
   `drift_stale_pending`;
 - every path above appears in `coverage`, except the live-sweep completion,
-  which chains on test never reach because they seal within minutes. That
+  which chains on prod never reach because they seal within minutes. That
   path is covered by the handler test "only adds Raider.IO observations on a
   live-sweep completion" in
   `packages/application/src/discovery-job-handler.test.ts` and the

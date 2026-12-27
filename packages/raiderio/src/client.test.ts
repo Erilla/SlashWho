@@ -1397,7 +1397,7 @@ describe("Raider.IO logged encounters", () => {
   it("reads a kill Raider.IO gives no Vantus data for, keeping it apart from zero runes", async () => {
     // Break caught (#747): Raider.IO sends `log.vantus: null` for bosses such
     // as Rashok, the Elder and the Jailer. Requiring a count refused every
-    // such kill as schema drift, and 224 first kills on test lost their log.
+    // such kill as schema drift, and 224 first kills on prod lost their log.
     const { client: none } = loggedEncounterClient(
       readRecorded("logged-encounter-guild-kill"),
       (body) => {

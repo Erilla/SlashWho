@@ -392,7 +392,7 @@ export function loadWorkerConfig(
     //
     // A shorter delay buys cadence only while the hourly points allowance has
     // room, because the reserve gate refuses any re-entry that arrives before
-    // it does. Measured on `test` from 2026-09-19 to 2026-09-25, under a
+    // it does. Measured on `prod` from 2026-09-19 to 2026-09-25, under a
     // temporary 20-minute override (#345). On 2026-09-22 and 23 the gate
     // refused 234 of 310 cap retries (75%). Those days spent 262k and 195k
     // points, 61% and 45% of the worker's 432k daily allowance (18,000 an

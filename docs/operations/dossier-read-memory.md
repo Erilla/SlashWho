@@ -44,7 +44,7 @@ One row per service:
 
 ```bash
 for service in web worker; do
-  railway logs -e test -s "$service" --json -n 5000 --since 24h | node -e '
+  railway logs -e prod -s "$service" --json -n 5000 --since 24h | node -e '
 const mb = (bytes) => Math.round(bytes / 1048576), rows = [];
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }
@@ -70,7 +70,7 @@ limit if `highestHeapMB` passes about 700.
 One row per successful read, largest response first:
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 24h | node -e '
+railway logs -e prod -s web --json -n 5000 --since 24h | node -e '
 const mb = (bytes) => bytes === undefined ? "-" : Math.round(bytes / 1048576);
 const rows = [];
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {

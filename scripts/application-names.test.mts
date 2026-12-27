@@ -21,8 +21,8 @@ function scriptSources(directory: string): string[] {
 
 it("names every pool and pg-boss an operator script opens (#897)", () => {
   // Break caught: a script building `new Pool({ connectionString })` shows a
-  // blank application_name in pg_stat_activity, so an ops run against test
-  // or production cannot be told from a foreign client. Since #868 every
+  // blank application_name in pg_stat_activity, so an ops run against the
+  // live database cannot be told from a foreign client. Since #868 every
   // script pool goes through `createScriptPool` and every pg-boss through
   // `createScriptQueue`, which also log their dropped connections.
   const unnamed: string[] = [];

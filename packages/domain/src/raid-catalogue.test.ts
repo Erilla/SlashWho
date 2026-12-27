@@ -321,7 +321,7 @@ it("does not let a Warcraft Logs alias claim a boss in another raid", () => {
 // Break caught: Warcraft Logs ranking zone 53 is named `The Venomous Abyss`
 // but also holds The Tidebound Grotto's only boss. The raid name was known, so
 // the unique boss name was never consulted, and every such kill, wipe and
-// parse was withheld as an unmatched encounter (#729). Stored rows on test show
+// parse was withheld as an unmatched encounter (#729). Stored rows on prod show
 // the reverse too: Venomous Abyss bosses under `The Tidebound Grotto`.
 it.each([
   ["The Venomous Abyss", "Nymrissa Wavecaller", "1317", "2849"],

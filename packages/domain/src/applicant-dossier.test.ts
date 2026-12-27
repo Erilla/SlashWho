@@ -241,7 +241,7 @@ describe("applicant dossier", () => {
 
   it("files One-Armed Bandit evidence under Journal boss 2644 whichever way it is spelled", () => {
     // Break caught: Warcraft Logs drops the Journal's leading "The" and serves
-    // journalID 0, so all 3,741 stored kills and every wipe on test were
+    // journalID 0, so all 3,741 stored kills and every wipe on prod were
     // withheld as unmatched, and the boss read as incomplete (#634).
     const undermine = (bossName: string, fight: number) =>
       kill(root, {
@@ -343,7 +343,7 @@ describe("applicant dossier", () => {
 
   it("places kills from Warcraft Logs' Ny'alotha zone by boss, whichever raid they belong to", () => {
     // Warcraft Logs' `Ny'alotha` names no Journal raid and carries other
-    // raids' kills too. Wrathion and Prophet Skitra, 3,373 kills on test, were
+    // raids' kills too. Wrathion and Prophet Skitra, 3,373 kills on prod, were
     // withheld because neither WCL name is the Journal's; Sivara must stay in
     // The Eternal Palace.
     const nyalotha = (bossName: string, fight: number) =>
