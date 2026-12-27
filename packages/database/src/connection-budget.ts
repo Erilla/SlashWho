@@ -13,14 +13,14 @@
  * budget passing is evidence about test, not production.
  */
 export const POSTGRES_MAX_CONNECTIONS = 100;
-/** `superuser_reserved_connections` on test, read the same day; production unread. */
+/** `superuser_reserved_connections` on prod, read the same day. */
 export const POSTGRES_SUPERUSER_RESERVED_CONNECTIONS = 3;
 
 /**
  * The web's own pool. A dossier read gathers every key concurrently, so a
  * 14-character dossier or a group page asks for more clients than this at
  * once; the rest queue for at most the web's acquisition timeout. Gather was
- * 52 ms p50 for 14 characters on test (#819), so a short queue costs little,
+ * 52 ms p50 for 14 characters on prod (#819), so a short queue costs little,
  * and the budget below is what a larger pool would break. One per web
  * process: the proxy shares the routes' container through the web's
  * `sharedContainerSlot`, so its separate copy of `container.ts` opens no

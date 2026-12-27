@@ -45,7 +45,7 @@ export type SyntheticEvidence = Readonly<{
 }>;
 
 /**
- * Proportions taken from completed evidence on `test` on 2026-09-27 (see
+ * Proportions taken from completed evidence on `prod` on 2026-09-27 (see
  * `docs/research/2026-09-27-issue-666-dossier-db-calls.md`). Aggregates only:
  * about 11 kills per boss killed, about 2.6 kills per report, 81% of kills
  * with all three parses available, 1.3% with a stored world rank.

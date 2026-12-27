@@ -37,7 +37,7 @@ export function isKnownDungeonZone(zoneName: string): boolean {
 
 /**
  * Warcraft Logs' own name for a dungeon's game zone, where the Journal's
- * differs. Read from kills stored on `test` on 2026-12-24 (#847).
+ * differs. Read from kills stored on `prod` on 2026-12-24 (#847).
  */
 const dungeonZoneAliases = new Set(
   ["The Seat of the Triumvirate"].map(normalizedZoneName)
@@ -47,7 +47,7 @@ const dungeonZoneAliases = new Set(
  * Dungeon bosses Warcraft Logs files under the outdoor zone the dungeon stands
  * in. The zone alone proves nothing -- Manaforge Omega stands in K'aresh too --
  * so only the pair is a dungeon, and a boss not listed here stays unplaced:
- * collected, and holding the scan open. Spelled as stored on `test` on
+ * collected, and holding the scan open. Spelled as stored on `prod` on
  * 2026-12-24, every one of them a boss of Tazavesh, the Veiled Market (#847).
  */
 const outdoorZoneDungeonBosses = new Map<string, ReadonlySet<string>>([

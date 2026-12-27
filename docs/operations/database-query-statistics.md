@@ -320,7 +320,7 @@ None of the settings in the issue had to be left out, given the first four.
 ## What it costs
 
 - **Memory: none new.** `pg_stat_statements` reserves its memory when the
-  library is loaded, which it already is on `test`: about 2 MB for 5,000
+  library is loaded, which it already is on `prod`: about 2 MB for 5,000
   statements, measured on PostgreSQL 18 as the difference in
   `shared_memory_size`. Statement texts are kept in a file on disk, not in
   memory. The longest statement in the code is about 9 kB and most are under
@@ -331,7 +331,7 @@ None of the settings in the issue had to be left out, given the first four.
   a second. That depends on the host's clock. Run `pg_test_timing -d 3` in the
   database's container if there is a shell: under 100 ns a loop is fine. If it
   is in the microseconds, leave `track_io_timing` off; nothing else needs it.
-- **Log volume at 250 ms: small, but not measured on `test`.** One connection
+- **Log volume at 250 ms: small, but not measured on `prod`.** One connection
   can log at most four such statements a second, so a dossier read's database
   time bounds it: 3 seconds of it is at most 12 entries, and 1 second at most 4.
   Most entries are under 1 kB and 20 lines, the

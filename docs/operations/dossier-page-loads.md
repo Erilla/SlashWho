@@ -90,7 +90,7 @@ The middle and the slow end of each figure, by how the view began and how large
 its dossier was:
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 24h | node -e '
+railway logs -e prod -s web --json -n 5000 --since 24h | node -e '
 const groups = new Map(), failures = {}; let events = 0, suppressed = 0;
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }

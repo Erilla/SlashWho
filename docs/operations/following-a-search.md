@@ -44,7 +44,7 @@ created it, so it joins a `job` press to its `discovery_run` but never a
 One row per press, with the first poll that saw the run end:
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 24h | node -e '
+railway logs -e prod -s web --json -n 5000 --since 24h | node -e '
 const rows = [], polls = new Map();
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }
@@ -81,8 +81,8 @@ such as a closed page; the run itself may well have finished.
 Take a `runId` from the table and read both services:
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 24h | grep "<runId>"
-railway logs -e test -s worker --json -n 5000 --since 24h | grep "<runId>"
+railway logs -e prod -s web --json -n 5000 --since 24h | grep "<runId>"
+railway logs -e prod -s worker --json -n 5000 --since 24h | grep "<runId>"
 ```
 
 The worker writes one `discovery_run` per attempt or continuation cycle, so a

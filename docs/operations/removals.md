@@ -18,7 +18,7 @@ Instead, enable the PostgreSQL service's TCP proxy once per environment and read
 
 ```bash
 railway link
-pg_vars="$(railway variables list --service Postgres --environment test --kv)"
+pg_vars="$(railway variables list --service Postgres --environment prod --kv)"
 pg_var() { printf '%s\n' "$pg_vars" | sed -n "s/^$1=//p"; }
 DATABASE_URL="$(pg_var DATABASE_PUBLIC_URL)"
 if [ -z "$DATABASE_URL" ]; then
@@ -35,12 +35,12 @@ test -n "$DATABASE_URL" || echo "enable the Postgres TCP proxy for this environm
 node -e 'const u = new URL(process.env.DATABASE_URL); console.log(`${u.host}${u.pathname}`)'
 ```
 
-Not every environment's Postgres service defines `DATABASE_PUBLIC_URL` (`test` does not), so the block falls back to building the same URL from `PGUSER`, `PGPASSWORD`, `PGDATABASE` and the TCP proxy's `RAILWAY_TCP_PROXY_DOMAIN` and `RAILWAY_TCP_PROXY_PORT`, URL-encoding the user, password and database. It never echoes the URL or the password: its last line prints only `host:port/database`.
+Not every environment's Postgres service defines `DATABASE_PUBLIC_URL` (`prod` does not), so the block falls back to building the same URL from `PGUSER`, `PGPASSWORD`, `PGDATABASE` and the TCP proxy's `RAILWAY_TCP_PROXY_DOMAIN` and `RAILWAY_TCP_PROXY_PORT`, URL-encoding the user, password and database. It never echoes the URL or the password: its last line prints only `host:port/database`.
 
 Railway's proxy hosts are shared across environments and differ only by port, so check both the host and the port against the intended environment before running anything:
 
 ```bash
-railway variables list --service Postgres --environment test --kv | grep -E '^(RAILWAY_ENVIRONMENT_NAME|RAILWAY_TCP_PROXY_DOMAIN|RAILWAY_TCP_PROXY_PORT|PGDATABASE)='
+railway variables list --service Postgres --environment prod --kv | grep -E '^(RAILWAY_ENVIRONMENT_NAME|RAILWAY_TCP_PROXY_DOMAIN|RAILWAY_TCP_PROXY_PORT|PGDATABASE)='
 ```
 
 Run `unset DATABASE_URL` when the operation is finished, and never paste the value into a file, an issue, or the operations log.
@@ -49,7 +49,7 @@ Run `unset DATABASE_URL` when the operation is finished, and never paste the val
 
 1. Accept requests through maintainer intake. Ask for private ownership evidence through a private maintainer channel if it is needed; never request it in GitHub comments.
 2. Normalize the submitted Raider.IO URL and record the GitHub issue number as the reason, for example `github-issue-123`.
-3. Export the `test` environment's `DATABASE_URL` as above. `test` is production, and the only environment, so this takes effect on the live site. Check the exact URL and issue reason, then apply and verify the suppression:
+3. Export the `prod` environment's `DATABASE_URL` as above. It is the only environment, so this takes effect on the live site. Check the exact URL and issue reason, then apply and verify the suppression:
 
 ```bash
 corepack pnpm ops:removals -- add "https://raider.io/characters/eu/silvermoon/Ryii" --reason "github-issue-123"

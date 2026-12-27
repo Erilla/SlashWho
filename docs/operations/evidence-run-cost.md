@@ -178,7 +178,7 @@ not a sample of the configuration it is grouped by.
 Before #888 this section said the residual also caught the hourly reset. It
 cannot: the reset moves `pointsSpentThisHour`, and the remaining readings are
 derived from the same counter, so they move with it and the residual stays
-zero. On `test` in the week to 2026-09-30 it read zero on all 976 rows while
+zero. On `prod` in the week to 2026-09-30 it read zero on all 976 rows while
 seven rows held negative spend totalling −52,047 points.
 
 Note what this check does **not** catch either: another run spending against
@@ -230,7 +230,7 @@ run's closing reading and this run's opening one — so a perfectly clean
 handover shows a gap of exactly 1, not 0.
 
 That is the `- 1` in the query below. Measured, not assumed:
-twelve consecutive handovers in `test` on 2026-09-19 were each exactly 1.00,
+twelve consecutive handovers in `prod` on 2026-09-19 were each exactly 1.00,
 on a worker running strictly serially with nothing else holding the
 credentials.
 
@@ -767,7 +767,7 @@ The run does not record that time: it stays `running` with the
 `points_budget_low` limitation, and the time is read from its queue job's
 `start_after`. The retry delay is capped at 30 minutes, so a search can wait
 more than once. [The Railway guide](../deployment/railway.md)
-lists what is waiting on `test`, and until when.
+lists what is waiting on `prod`, and until when.
 
 Refused presses are the `http_request` lines whose `endpoint` is
 `dossier_tier_search` with status 429 or 409, counted by the command in
@@ -1013,7 +1013,7 @@ ORDER BY attempts DESC;
 providers are compared per run on the same sample.
 
 What it showed on 2026-09-26, the first day it counted (37 full runs on
-`test`): Raider.IO `raid-progress` was 17 requests on every run that asked it
+`prod`): Raider.IO `raid-progress` was 17 requests on every run that asked it
 (mean 13.6, as some runs skip it), against 13.3 Warcraft Logs requests, and
 its lookup's median time (`raiderio_historic_ms`) was 4.7 s of a 17.4 s median
 run. Raider.IO rankings averaged 3.4 requests and Blizzard exactly 1; even the

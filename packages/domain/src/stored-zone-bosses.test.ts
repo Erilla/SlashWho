@@ -10,7 +10,7 @@ import {
 } from "./raid-catalogue";
 import { lookupRaiderIoBoss } from "./raiderio-boss";
 
-// Every zone and boss pair stored on `test` on 2026-12-24, with the raid it is
+// Every zone and boss pair stored on `prod` on 2026-12-24, with the raid it is
 // placed in. Pinned by name, so a catalogue change that moves a real kill to
 // another raid, or stops placing it, fails here. `null` is a pair no raid
 // claims: dungeon bosses, and a few the catalogue cannot place yet.

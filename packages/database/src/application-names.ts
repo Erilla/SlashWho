@@ -27,7 +27,7 @@ export const DATABASE_APPLICATION_NAMES = {
 } as const;
 
 /**
- * An operator script's pool settings, so a run against test or production
+ * An operator script's pool settings, so a run against the live database
  * shows as `slashwho-script` in `pg_stat_activity`.
  */
 export function scriptPoolConfig(

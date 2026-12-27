@@ -95,7 +95,7 @@ always carry the metric meaning as well as colour.
 
 This is not a public API, searchable directory, or historical character archive. Dossiers are assembled for the current browser request and may contain incomplete source evidence. The assembled response is always `Cache-Control: no-store`; reusable per-character evidence is separately cached in normalized form only. Maintainers retain the internal snapshot and suppression process in [`docs/operations/removals.md`](docs/operations/removals.md).
 
-Railway setup, variables, health checks, backups, and validation are documented in [`docs/deployment/railway.md`](docs/deployment/railway.md). `main` deploys to the `test` environment, which is production.
+Railway setup, variables, health checks, backups, and validation are documented in [`docs/deployment/railway.md`](docs/deployment/railway.md). `main` deploys to the `prod` environment, which is production.
 
 Accounts, mail, saved keys and the first admin are covered in [the account guide](docs/operations/accounts.md). Finding slow database queries is covered in [database query statistics](docs/operations/database-query-statistics.md).
 

@@ -142,7 +142,7 @@ Treat any of these as a spec review and answer promptly.
 
 ## Merge and deploy holds
 
-The user, or a session speaking for them, may ask to hold merges while a measurement or data run is in progress. Merging redeploys Railway `test`, and watch patterns don't protect the worker, so hold every merge, not just worker changes. Holding is the cautious direction, so honour a session's request. Only the user can override your merge decisions in the other direction.
+The user, or a session speaking for them, may ask to hold merges while a measurement or data run is in progress. Merging redeploys Railway `prod`, and watch patterns don't protect the worker, so hold every merge, not just worker changes. Holding is the cautious direction, so honour a session's request. Only the user can override your merge decisions in the other direction.
 
 - **Placing a hold:**
   - turn off auto-merge on any open PR (`gh pr merge N --disable-auto`);

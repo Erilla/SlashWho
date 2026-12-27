@@ -3326,7 +3326,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
       it("counts an attempt that crossed the reset apart from one never read", async () => {
         // Break caught (#888): a delta across the reset reads as negative or
         // understated spend, and the old residual cannot see it -- 0 of 976
-        // rows on test, against seven negative ones. Since #888 such a row has
+        // rows on prod, against seven negative ones. Since #888 such a row has
         // both readings and the countdown, and no spend.
         const runId = await reserveRun(rootKey, new Date());
         await repositories.evidence.recordRunCost(
@@ -3405,7 +3405,7 @@ describe("PostgreSQL repositories: evidence searches and costs", () => {
         // Break caught: this query flagged every healthy run. Reading the
         // allowance is itself a metered request, so a clean handover leaves a
         // gap of exactly one point, not zero -- twelve of twelve consecutive
-        // handovers in `test` on 2026-09-19. The original threshold of 0.01
+        // handovers in `prod` on 2026-09-19. The original threshold of 0.01
         // called all of them contaminated, which is worse than no check: it
         // invites throwing away the only samples there are.
         const first = await reserveRun(rootKey, new Date());

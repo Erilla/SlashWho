@@ -73,7 +73,7 @@ A pass checks its limits between runs and stops at the first it reaches:
 - 120 seconds.
 
 A pass can go over by one run. Deleting a row writes about 400 bytes of log, so
-the largest on test (15,058 rows on 2026-12-23) adds about 6 MB. Deleting a run
+the largest on prod (15,058 rows on 2026-12-23) adds about 6 MB. Deleting a run
 of that size took under 0.3 s locally.
 
 Each pass logs `evidence_prune` with `prunedRuns`, `prunedKills`, `prunedWipes`,

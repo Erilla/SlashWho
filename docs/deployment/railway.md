@@ -1,6 +1,6 @@
 # Railway deployment
 
-**The environment named `test` is production.** It serves <https://slashwho.com>, deploys `main`, and is the only environment: there is no separate staging or `prod`.
+**The environment named `prod` is production.** It serves <https://slashwho.com>, deploys `main`, and is the only environment: there is no staging. It was named `test` until 2026-12-27, so older issues, comments and records that say "on test" mean this one, and its `*.up.railway.app` addresses still contain `test`.
 
 SlashWho runs as three services in a fresh Railway project: PostgreSQL, an unlisted web dossier service, and a worker whose public surface is limited to operational health endpoints. The web and worker images both run the advisory-locked Drizzle migrations before application startup. The web service is not a public API or searchable directory, and the worker never exposes application or character routes.
 
@@ -10,7 +10,7 @@ The checked-in settings follow Railway's current [config-as-code reference](http
 
 The prior Railway project has been retired. These instructions assume no existing Railway project, database, service, environment, migration, or deployment.
 
-1. Create one new Railway project with one environment, named `test`.
+1. Create one new Railway project with one environment, named `prod`.
 2. In it, add a Railway PostgreSQL service, a web service from this repository, and a worker service from this repository.
 3. Set the web service's config-as-code path to `/railway.web.toml`; set the worker's to `/railway.worker.toml`.
 4. Confirm the web build uses `Dockerfile.web` and the worker build uses `Dockerfile.worker`.
@@ -305,7 +305,7 @@ dossier read whose Raider.IO check failed `raiderIoCharacterFailure`, which an
 ordinary `discovery_not_ready` never carries. To count refusals by cause:
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 24h | node -e '
+railway logs -e prod -s web --json -n 5000 --since 24h | node -e '
 const counts = {};
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }
@@ -344,7 +344,7 @@ has none of them: absent is not zero. Two presses carry counts but no state or
 which counts only the characters answered before it stopped. To list presses:
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 24h --filter "@endpoint:dossier_tier_search" | node -e '
+railway logs -e prod -s web --json -n 5000 --since 24h --filter "@endpoint:dossier_tier_search" | node -e '
 const rows = [];
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }
@@ -369,11 +369,11 @@ sign-in. Calls that overlap are each counted whole, as the monitor's two lists
 are, so `unattributed` can fall below zero.
 
 One row per route. Give a deployment id, as in
-`railway logs <deployment-id> -e test ...`, to read an earlier deployment and
+`railway logs <deployment-id> -e prod ...`, to read an earlier deployment and
 compare the two:
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 24h --filter "@event:http_request" | node -e '
+railway logs -e prod -s web --json -n 5000 --since 24h --filter "@event:http_request" | node -e '
 const routes = {};
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }

@@ -2353,7 +2353,7 @@ describe("applicant evidence job handler", () => {
     }
 
     it("records a run that crossed the reset as unavailable, not negative", async () => {
-      // Break caught: 7 rows on test totalled -52,047 points in a week, and
+      // Break caught: 7 rows on prod totalled -52,047 points in a week, and
       // fed the reserve, cap and retry-ceiling decisions as clean spend.
       const clock = { now: 0 };
       const { record, cost } = await runWith(

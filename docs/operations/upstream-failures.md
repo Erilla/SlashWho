@@ -82,8 +82,8 @@ They count physical requests, so:
 `railway logs` serves one deployment at a time and at most 5,000 lines:
 
 ```bash
-railway logs <deployment-id> -s worker -e test --json -n 5000 --filter "upstream_failure"
-railway logs <deployment-id> -s web -e test --json -n 5000 --filter "upstream_failure"
+railway logs <deployment-id> -s worker -e prod --json -n 5000 --filter "upstream_failure"
+railway logs <deployment-id> -s web -e prod --json -n 5000 --filter "upstream_failure"
 ```
 
 For the totals, filter on `FailedCalls` instead. No line means no failure of

@@ -59,7 +59,7 @@ function failureLimitation(failure: UpstreamFailure): WarcraftLogsLimitation {
 }
 
 /**
- * One GraphQL request's own deadline (#893). Measured on test across 512 runs
+ * One GraphQL request's own deadline (#893). Measured on prod across 512 runs
  * (2026-09-30), the slowest single request per run was p99 33.0 s and at most
  * 51.2 s, nearly all of them history scans. 60 s clears every request seen,
  * so it ends only a hung one, which would otherwise hold the evidence queue's

@@ -439,7 +439,7 @@ test("warm read of a dossier at the character ceiling", async ({
 
 /**
  * Evidence per character for the production-sized scenarios (#686), from the
- * six ten-character dossiers on `test` on 2026-09-27. Each dossier's total was
+ * six ten-character dossiers on `prod` on 2026-09-27. Each dossier's total was
  * spread evenly over its ten characters. Aggregates only; see
  * `docs/research/2026-09-27-issue-666-dossier-db-calls.md`.
  */

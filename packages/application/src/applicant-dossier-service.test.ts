@@ -3845,7 +3845,7 @@ describe("applicant dossier service", () => {
   it("researches and lists every character of the largest real roster by default", async () => {
     // Break caught (#555): the default cap of 12 researched only the first
     // twelve characters and dropped the rest from the dossier, so six of the
-    // test environment's 35 rosters (the largest has 23) hid real characters.
+    // prod environment's 35 rosters (the largest has 23) hid real characters.
     const alts = Array.from({ length: 22 }, (_, index) => {
       const name = `alt${String(index + 1).padStart(2, "0")}`;
       return {

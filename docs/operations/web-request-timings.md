@@ -225,7 +225,7 @@ ORDER BY bucket_start, endpoint, status, read_kind;
 ```
 
 ```bash
-railway logs -e test -s web --json -n 5000 --since 6h | node -e '
+railway logs -e prod -s web --json -n 5000 --since 6h | node -e '
 const groups = new Map(); let lines = 0;
 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
   let r; try { r = JSON.parse(line); } catch { continue; }

@@ -25,7 +25,7 @@ it("gives every pool and queue its own application_name (#897)", () => {
 });
 
 it("names the operator scripts' pools and queues (#897)", () => {
-  // Break caught: an ops run against test or production showed a blank
+  // Break caught: an ops run against the live database showed a blank
   // application_name, indistinguishable from a foreign client.
   expect(scriptPoolConfig("postgres://db")).toEqual({
     connectionString: "postgres://db",
