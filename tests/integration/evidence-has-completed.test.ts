@@ -243,6 +243,21 @@ describe("evidence.hasCompleted (#820)", () => {
       }
     ];
 
+    it.each(reads)(
+      "hides a removed character's evidence on the $read read until that ends",
+      async (row) => {
+        await publish([1]);
+        const remove = (expiresAt: Date | null) =>
+          repositories.suppressions.suppress(root, "removal", expiresAt);
+
+        await remove(null);
+        expect(await row.open(dossiers())).toEqual({ kind: "not_ready" });
+
+        await remove(new Date(Date.now() - 1_000));
+        expect(await row.open(dossiers())).toMatchObject({ kind: "ready" });
+      }
+    );
+
     it.each(reads)("loads the evidence once on the $read read", async (row) => {
       // Break caught: the whole load running first only to learn it is there.
       await publish([1]);

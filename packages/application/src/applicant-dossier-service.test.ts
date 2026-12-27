@@ -1511,6 +1511,34 @@ describe("applicant dossier service", () => {
     expect(raiderio.getCharacter).not.toHaveBeenCalled();
   });
 
+  it("shows and collects nothing for a removed character's own page", async () => {
+    // Break caught: with no group to show, a removed character's page fell back
+    // to its own stored evidence, and Refresh and tier search still collected.
+    const { dossiers, repositories, enqueueCharacterEvidence } = fixture({
+      snapshot: null
+    });
+    vi.mocked(repositories.suppressions.isActive).mockResolvedValue(true);
+
+    await expect(dossiers.read(root)).resolves.toEqual({ kind: "not_ready" });
+    await expect(dossiers.readInitial(root)).resolves.toEqual({
+      kind: "not_ready"
+    });
+    await expect(dossiers.refreshCharacter(root)).resolves.toEqual({
+      mode: "light",
+      lastCollectedAt: null,
+      clearedTiers: 0,
+      queued: false,
+      removed: true
+    });
+    await expect(dossiers.searchTier(root, "1179")).resolves.toEqual({
+      kind: "searched",
+      characters: []
+    });
+    expect(repositories.evidence.getCompleted).not.toHaveBeenCalled();
+    expect(repositories.evidence.reserve).not.toHaveBeenCalled();
+    expect(enqueueCharacterEvidence).not.toHaveBeenCalled();
+  });
+
   it("collects initial evidence for a character whose search is running", async () => {
     // The only case the web client sends `?scope=initial` in: straight after a
     // search, while its discovery run is queued or running.
