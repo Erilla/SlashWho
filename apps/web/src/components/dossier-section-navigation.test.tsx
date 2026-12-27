@@ -451,3 +451,31 @@ it("leaves the fragment to the browser when the sections were in the server's HT
   render(<DossierSectionNavigation hasLimitations={false} raids={lateRaids} />);
   expect(scrollTo).not.toHaveBeenCalled();
 });
+
+it("lands on a raid that arrives after the first sections, and only once", () => {
+  // Break caught (#1068): the server sends the top first, so the raid the
+  // address names is not on the page when the navigation mounts.
+  window.history.replaceState(null, "", "/#dossier-raid-named");
+  const scrollTo = mockPageScroll();
+  const untouched = { current: true };
+  const page = (raids: Raid[]) => (
+    <>
+      <DossierSectionNavigation
+        hasLimitations={false}
+        landOnFragment={raids.length > 0 ? untouched : undefined}
+        raids={raids}
+      />
+      {raids.map(({ raidId }) => (
+        <section key={raidId} id={`dossier-raid-${raidId}`} />
+      ))}
+    </>
+  );
+  const { rerender } = render(page([]));
+  expect(scrollTo).not.toHaveBeenCalled();
+  rerender(page(lateRaids));
+  expect(scrollTo).toHaveBeenCalledOnce();
+  window.scrollTo({ top: 0, behavior: "instant" });
+  scrollTo.mockClear();
+  rerender(page([...lateRaids]));
+  expect(scrollTo).not.toHaveBeenCalled();
+});

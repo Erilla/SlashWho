@@ -3,9 +3,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearStoredCredentials,
+  clearStoredProvider,
+  credentialStorageKey,
   credentialHeaders,
   credentialHeadersForRequest,
   readStoredCredentials,
+  syncSavedKeysCookie,
   writeStoredCredentials
 } from "./api-credentials";
 
@@ -60,6 +63,36 @@ describe("api-credentials", () => {
       wclClientId: "wid",
       wclClientSecret: "wsecret"
     });
+  });
+
+  it("tells the server only that keys are saved, for as long as they are", () => {
+    // Break caught (#1068): a key in a cookie would reach every request, and
+    // a cookie left behind would keep a visitor from the faster page.
+    const cookies = () => document.cookie;
+    const keys = {
+      blizzardClientId: "",
+      blizzardClientSecret: "",
+      raiderIoAccessKey: "invented-key",
+      wclClientId: "",
+      wclClientSecret: ""
+    };
+    expect(cookies()).toBe("");
+    writeStoredCredentials(keys);
+    expect(cookies()).toBe("slashwho-browser-keys=1");
+    clearStoredProvider("raiderio");
+    expect(cookies()).toBe("");
+
+    writeStoredCredentials(keys);
+    clearStoredCredentials();
+    expect(cookies()).toBe("");
+
+    // Saved before the cookie existed, or since it expired.
+    localStorage.setItem(credentialStorageKey, JSON.stringify(keys));
+    syncSavedKeysCookie();
+    expect(cookies()).toBe("slashwho-browser-keys=1");
+    localStorage.removeItem(credentialStorageKey);
+    syncSavedKeysCookie();
+    expect(cookies()).toBe("");
   });
 
   it("omits headers for empty fields and includes headers for filled ones", () => {

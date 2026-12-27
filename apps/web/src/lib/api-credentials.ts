@@ -1,3 +1,5 @@
+import { savedKeysCookie } from "./server-read";
+
 export const credentialStorageKey = "slashwho:api-credentials";
 
 export type StoredApiCredentials = {
@@ -33,6 +35,16 @@ export function readStoredCredentials(): StoredApiCredentials {
   }
 }
 
+/**
+ * Keeps the cookie that says only whether this browser has saved keys in step
+ * with them, so that the server leaves such a visitor to the browser's own
+ * read (#1068). Any saved value counts, as it does for the early read.
+ */
+export function syncSavedKeysCookie(): void {
+  const saved = Object.values(readStoredCredentials()).some(Boolean);
+  document.cookie = `${savedKeysCookie}=1; path=/; samesite=lax; max-age=${saved ? 31_536_000 : 0}`;
+}
+
 export function writeStoredCredentials(value: StoredApiCredentials): void {
   try {
     window.localStorage.setItem(credentialStorageKey, JSON.stringify(value));
@@ -40,6 +52,7 @@ export function writeStoredCredentials(value: StoredApiCredentials): void {
     // Storage unavailable (private browsing, quota). Credentials simply
     // won't persist across reloads; nothing else depends on this write.
   }
+  syncSavedKeysCookie();
 }
 
 export function clearStoredCredentials(): void {
@@ -48,6 +61,7 @@ export function clearStoredCredentials(): void {
   } catch {
     // See writeStoredCredentials.
   }
+  syncSavedKeysCookie();
 }
 
 export type BrowserCredentialProvider =

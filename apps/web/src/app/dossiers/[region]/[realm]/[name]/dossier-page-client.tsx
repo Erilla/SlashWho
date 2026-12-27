@@ -15,6 +15,7 @@ import {
 import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 import {
+  startTransition,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -52,6 +53,7 @@ import {
 } from "../../../../../lib/dossier-read-trigger";
 import { fetchFirstDossierRead } from "../../../../../lib/early-dossier-read";
 import { frozenBossEvidenceSchema } from "../../../../../lib/frozen-boss-evidence";
+import type { DossierTop } from "../../../../../lib/server-read";
 import { evidenceFilter } from "../../../../../lib/character-visibility";
 import { dossierTitle } from "../../../../../lib/dossier-title";
 import {
@@ -104,6 +106,11 @@ type DossierPageClientProps = Readonly<{
   frozenEvidencePath?: string;
   /** The demo dossier is read-only, so it offers no way to link characters. */
   canAddCharacters?: boolean;
+  /**
+   * What the server rendered of a finished dossier (#1068). It is shown until
+   * the page's first read, which the server also made, brings the raids.
+   */
+  top?: DossierTop | null;
 }>;
 
 const activeJobStates = new Set(["queued", "running", "retrying"]);
@@ -279,9 +286,13 @@ function DossierPageState({
   initialDossier,
   jobId,
   frozenEvidencePath,
-  canAddCharacters = true
+  canAddCharacters = true,
+  top = null
 }: DossierPageClientProps) {
-  const [dossier, setDossier] = useState(initialDossier);
+  const [dossier, setDossier] = useState(
+    initialDossier ?? top?.dossier ?? null
+  );
+  const topOnly = top !== null && dossier === top.dossier;
   const pageUntouched = usePageUntouched();
   const characters = dossier?.characters;
   const visibility = useCharacterVisibility(identity, characters ?? []);
@@ -303,13 +314,16 @@ function DossierPageState({
   const [pollStopped, setPollStopped] = useState(false);
   // Advanced only when some partial evidence reaches its retry time, which is
   // the one moment evidence that is otherwise final can change (#663).
-  const [evidenceClock, setEvidenceClock] = useState(() => Date.now());
+  const [evidenceClock, setEvidenceClock] = useState(
+    () => top?.renderedAt ?? Date.now()
+  );
   const terminalPollError = useRef(unexpectedDossierMessage);
   const [researchFailed, setResearchFailed] = useState(false);
   const silentGroupStart = useRef(false);
   const identityRef = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState(
-    initialDossier
+  // Nothing to say beside a top, and saying nothing later costs no render.
+  const [status, setStatus] = useState<string | null>(
+    top || initialDossier
       ? null
       : jobId
         ? researchingStatus
@@ -584,6 +598,8 @@ function DossierPageState({
     }
 
     async function readCurrentOrStartResearch() {
+      // The top's controls can bring in a newer dossier than this read's.
+      const sequence = ++requestSequence.current;
       try {
         const result = await fetchFirstDossierRead(dossierApi, dossierCheck, {
           cache: "no-store",
@@ -591,6 +607,7 @@ function DossierPageState({
           signal: controller.signal
         });
         if (controller.signal.aborted) return;
+        if (top && sequence < appliedSequence.current) return;
         if (result.kind === "unexpected") {
           setError(unexpectedDossierMessage);
           setStatus(null);
@@ -612,7 +629,10 @@ function DossierPageState({
         }
         const current = result.data;
         const rootOnly = isRootOnly(current);
-        showDossier(current, { expanded: !rootOnly });
+        const show = () => showDossier(current, { expanded: !rootOnly });
+        // Behind the top, so that its controls answer while the raids render.
+        if (top) startTransition(show);
+        else show();
         if (
           canonicalCharacterId(current.root) !== canonicalCharacterId(identity)
         ) {
@@ -646,7 +666,8 @@ function DossierPageState({
     identity,
     initialDossier,
     showDossier,
-    readFullDossier
+    readFullDossier,
+    top
   ]);
 
   useEffect(() => {
@@ -1043,6 +1064,7 @@ function DossierPageState({
   useAuthoritativePoll({
     active:
       canAddCharacters &&
+      !topOnly &&
       !pollStopped &&
       (liveEvidence ||
         hasLiveTierSearch(dossier) ||
@@ -1228,6 +1250,7 @@ function DossierPageState({
               limitation.retryAt ? (
                 <DossierRateLimitCountdown
                   key={`${limitation.source}-${limitation.code}-${index}`}
+                  renderedAt={top?.renderedAt}
                   retryAt={limitation.retryAt}
                   source={limitation.source}
                 />
@@ -1242,6 +1265,7 @@ function DossierPageState({
               <DossierRefreshControl
                 busy={liveEvidence && !pollUnavailable}
                 lastCollectedAt={dossier?.lastCollectedAt ?? null}
+                renderedAt={top?.renderedAt}
                 onRefresh={async () => {
                   announcer.current?.clear();
                   const result = await fetchDossierApi(
@@ -1292,7 +1316,9 @@ function DossierPageState({
               raids={dossier.raids}
               hasGuildHistory={dossier.guildHistory !== undefined}
               hasLimitations={dossier.limitations.length > 0}
-              landOnFragment={initialDossier ? undefined : pageUntouched}
+              landOnFragment={
+                initialDossier || topOnly ? undefined : pageUntouched
+              }
             />
             <div className="dossier-layout">
               <DossierCharacterList
@@ -1319,27 +1345,37 @@ function DossierPageState({
                 cuttingEdges={dossier.cuttingEdges}
                 limitations={dossier.limitations}
               />
-              {dossier.guildHistory ? (
-                <DossierGuildHistory
-                  characters={dossier.characters}
-                  filter={filter}
-                  guildHistory={dossier.guildHistory}
-                  {...(dossier.killedWith
-                    ? { killedWith: dossier.killedWith }
-                    : {})}
-                />
-              ) : null}
-              <DossierRaidList
-                filter={filter}
-                onShowAllCharacters={visibility.showAll}
-                raids={dossier.raids}
-                evidence={evidenceStore}
-                loading={liveEvidence}
-                limitations={dossier.limitations}
-                {...(canAddCharacters
-                  ? { tierSearchContext, onSearchTier: searchTier }
-                  : {})}
-              />
+              {topOnly ? (
+                visibleError ? null : (
+                  <p className="dossier-status" role="status">
+                    Loading the rest of the dossier…
+                  </p>
+                )
+              ) : (
+                <>
+                  {dossier.guildHistory ? (
+                    <DossierGuildHistory
+                      characters={dossier.characters}
+                      filter={filter}
+                      guildHistory={dossier.guildHistory}
+                      {...(dossier.killedWith
+                        ? { killedWith: dossier.killedWith }
+                        : {})}
+                    />
+                  ) : null}
+                  <DossierRaidList
+                    filter={filter}
+                    onShowAllCharacters={visibility.showAll}
+                    raids={dossier.raids}
+                    evidence={evidenceStore}
+                    loading={liveEvidence}
+                    limitations={dossier.limitations}
+                    {...(canAddCharacters
+                      ? { tierSearchContext, onSearchTier: searchTier }
+                      : {})}
+                  />
+                </>
+              )}
               <DossierLimitations limitations={dossier.limitations} />
             </div>
           </div>

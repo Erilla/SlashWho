@@ -157,7 +157,8 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
   hasLimitations: boolean;
   /**
    * Set where the sections arrive after the page, too late for the browser to
-   * find the one the address names: jump there on mount if this still holds.
+   * find the one the address names: jump there if this still holds. Left out
+   * until every section has arrived.
    */
   landOnFragment?: RefObject<boolean> | undefined;
 }>) {
@@ -393,17 +394,17 @@ export const DossierSectionNavigation = memo(function DossierSectionNavigation({
     };
   }, [sectionIds]);
 
-  // Once, on mount, so a later refresh never moves the page. A page already
-  // scrolled was put there by the visitor or by the browser, and one loaded
-  // from the history may be about to be: the browser can still be restoring it.
-  const landRef = useRef(() => {
+  // Once, when the sections are all there, so a later refresh never moves the
+  // page. A page already scrolled was put there by the visitor or by the
+  // browser, and one loaded from the history may be about to be: the browser
+  // can still be restoring it.
+  useEffect(() => {
     if (!landOnFragment?.current) return;
     const id = window.location.hash.slice(1);
     if (!sections.some((section) => section.id === id)) return;
     // Last, because reading the scroll position can force a layout.
     if (!loadedFromHistory() && window.scrollY === 0) navigateTo(id, false);
-  });
-  useEffect(() => landRef.current(), []);
+  }, [landOnFragment]);
 
   return (
     <nav

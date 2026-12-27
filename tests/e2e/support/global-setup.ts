@@ -4,6 +4,7 @@ import {
 } from "@testcontainers/postgresql";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -124,6 +125,16 @@ async function waitForReady(
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`readiness_timeout:${url}\n${processHandle.output()}`);
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve())
+  );
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
 }
 
 async function stopProcess(processHandle: ManagedProcess): Promise<void> {
@@ -272,26 +283,46 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     // It listens on 0.0.0.0, as the production image does. Next makes a
     // redirect to its own listening address relative, so on 127.0.0.1 it would
     // rewrite the www redirect (#1013) into one that production never sends.
-    const web = startPnpm(
-      [
-        "--filter",
-        "@slashwho/web",
-        "exec",
-        "next",
-        "start",
-        "--hostname",
-        "0.0.0.0",
-        "--port",
-        `${webPort}`
-      ],
-      { ...environment, DATABASE_URL: webDatabaseUrl },
-      "web"
+    const startWeb = (
+      port: number,
+      settings: Record<string, string>,
+      log: string
+    ) =>
+      startPnpm(
+        [
+          "--filter",
+          "@slashwho/web",
+          "exec",
+          "next",
+          "start",
+          "--hostname",
+          "0.0.0.0",
+          "--port",
+          `${port}`
+        ],
+        { ...environment, DATABASE_URL: webDatabaseUrl, ...settings },
+        log
+      );
+    const web = startWeb(webPort, {}, "web");
+    // The same build with the server-rendered top on (#1068). The suite's own
+    // server leaves it off, as production does by default.
+    const serverRenderedPort = await freePort();
+    const serverRenderedUrl = `http://127.0.0.1:${serverRenderedPort}`;
+    process.env.E2E_SERVER_RENDERED_URL = serverRenderedUrl;
+    const serverRendered = startWeb(
+      serverRenderedPort,
+      {
+        OPERATOR_ORIGIN: serverRenderedUrl,
+        SERVER_RENDERED_DOSSIER_ENABLED: "true"
+      },
+      "web-server-rendered"
     );
-    processes.push(worker, web);
+    processes.push(worker, web, serverRendered);
 
     await Promise.all([
       waitForReady(`${workerBaseUrl}/ready`, worker, '"event":"worker_ready"'),
-      waitForReady(`${webBaseUrl}/ready`, web, "Ready in")
+      waitForReady(`${webBaseUrl}/ready`, web, "Ready in"),
+      waitForReady(`${serverRenderedUrl}/ready`, serverRendered, "Ready in")
     ]);
 
     return async () => {

@@ -90,6 +90,17 @@ function operatorSessionSecret(value: string | undefined): string {
   return value;
 }
 
+/**
+ * Whether the server reads and renders the top of a finished dossier (#1068).
+ * Off unless SERVER_RENDERED_DOSSIER_ENABLED is exactly "true". Read on each
+ * visit, so changing it needs a restart but no release.
+ */
+export function serverRenderedDossierEnabled(
+  environment: Environment = process.env
+): boolean {
+  return environment.SERVER_RENDERED_DOSSIER_ENABLED === "true";
+}
+
 export function loadWebConfig(
   environment: Environment = process.env
 ): WebConfig {

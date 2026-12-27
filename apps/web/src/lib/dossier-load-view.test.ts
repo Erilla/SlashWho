@@ -12,8 +12,10 @@ import {
   reportDossierVital,
   reportEarlyRead,
   reportResearchFollowed,
+  reportServerRead,
   resetDossierLoadViews
 } from "./dossier-load-view";
+import { topShownSlot } from "./server-read";
 
 const page = "/dossiers/eu/inventedrealm/inventedname";
 const schema = {
@@ -125,6 +127,29 @@ describe("a dossier view's load report (#795)", () => {
         pollUnavailable: 0
       }
     ]);
+  });
+
+  it("times a server-rendered top from when it was on show, for its load alone", async () => {
+    // Break caught (#1068): the page's own code runs a second or more after
+    // the top can be read, which hid the whole gain.
+    vi.stubGlobal(topShownSlot, 480);
+    const close = open();
+    reportServerRead();
+    now = 2_100;
+    reportDossierShown(3, false);
+    close();
+    now = 9_000;
+    open();
+    now = 9_300;
+    reportDossierShown(1, false);
+    leave();
+    vi.unstubAllGlobals();
+    const reports = await sent();
+    expect(reports).toMatchObject([
+      { serverRead: true, dossierShownMs: 480, charactersShownMs: 480 },
+      { viewStart: "navigation", dossierShownMs: 300 }
+    ]);
+    expect(reports[1]).not.toHaveProperty("serverRead");
   });
 
   it("waits for the vitals the browser finalises after pagehide", async () => {

@@ -52,6 +52,19 @@ export function earlyDossierReadScript(path: string): string {
   return `(function(path,key,slot,headers){if(window[slot]!==undefined)return;try{var raw=window.localStorage.getItem(key);if(raw){var saved=JSON.parse(raw);for(var field in saved){if(typeof saved[field]==="string"&&saved[field])return;}}}catch(e){}try{var response=fetch(path,{cache:"no-store",headers:headers});response.catch(function(){});window[slot]={path:path,response:response};}catch(e){}})(${scriptLiteral(path)},${scriptLiteral(credentialStorageKey)},${scriptLiteral(earlyReadSlot)},${scriptLiteral(dossierReadHeaders(firstReadTrigger))});`;
 }
 
+/** Leaves a read made for the page where its first read looks for one. */
+export function leaveEarlyDossierRead(
+  path: string,
+  response: Promise<Response>
+): void {
+  // A page that never takes it, or that fails first, leaves nothing unhandled.
+  response.catch(() => {});
+  (window as unknown as Record<string, EarlyReadSlot>)[earlyReadSlot] = {
+    path,
+    response
+  };
+}
+
 /**
  * The response to the read the shell started for `path`, at most once. The
  * slot is closed whatever it held, so a later read, or a read of another page
