@@ -33,6 +33,15 @@ export type EvidenceVolume = Readonly<{
   cuttingEdges: number;
   raiderIoFirstKills?: number;
   rosterMembers?: number;
+  /** PROTOTYPE (#1030): fewer kills on each boss spread over more raids. */
+  killsPerBoss?: number;
+  /** PROTOTYPE (#1030): use one catalogued boss in this many, in all raids. */
+  bossStride?: number;
+  /**
+   * PROTOTYPE (#1030): report codes and times as varied as real ones, so the
+   * dossier compresses about as well as a real one does.
+   */
+  varied?: boolean;
 }>;
 
 export type SyntheticEvidence = Readonly<{
@@ -50,7 +59,7 @@ export type SyntheticEvidence = Readonly<{
  * about 11 kills per boss killed, about 2.6 kills per report, 81% of kills
  * with all three parses available, 1.3% with a stored world rank.
  */
-const killsPerBoss = 11;
+const defaultKillsPerBoss = 11;
 const killsPerReport = 3;
 const parsedEvery = 5; // one kill in five has no parse
 const rankedEvery = 77; // one kill in 77 has a world rank
@@ -119,7 +128,12 @@ export function syntheticEvidence(
   label: string,
   volume: EvidenceVolume
 ): SyntheticEvidence {
-  const bosses = encounters();
+  const bosses = encounters().filter(
+    (_, index) => index % (volume.bossStride ?? 1) === 0
+  );
+  const digest = (value: string) =>
+    createHash("sha256").update(`${label}:${value}`).digest();
+  const killsPerBoss = volume.killsPerBoss ?? defaultKillsPerBoss;
   const hourMs = 3_600_000;
   const weekMs = 7 * 24 * hourMs;
   // The guild changes every two raids, so a character carries about
@@ -142,10 +156,18 @@ export function syntheticEvidence(
       unitMs,
       (encounter.latestMs - encounter.baseMs) / slots
     );
-    return new Date(encounter.baseMs + slot * stepMs).toISOString();
+    const jitterMs = volume.varied
+      ? digest(`${encounter.bossId}:${slot}`).readUInt32BE(0) %
+        Math.max(1, Math.floor(stepMs / 2))
+      : 0;
+    return new Date(encounter.baseMs + slot * stepMs + jitterMs).toISOString();
   };
   const report = (index: number) =>
-    `https://www.warcraftlogs.com/reports/profile${label}${index}`;
+    `https://www.warcraftlogs.com/reports/${
+      volume.varied
+        ? digest(`${index}`).toString("hex").slice(0, 16)
+        : `profile${label}${index}`
+    }`;
 
   const kills = Array.from({ length: volume.kills }, (_, index) => {
     const encounter = bosses[Math.floor(index / killsPerBoss) % bosses.length]!;

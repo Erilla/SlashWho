@@ -78,6 +78,9 @@ export function DossierRefreshControl({
       <p
         className="dossier-refresh-age"
         role={outcome || busy ? "status" : undefined}
+        // PROTOTYPE (#1030): the age can tick over between the server's render
+        // and the browser's, which would make React rebuild the whole page.
+        suppressHydrationWarning
       >
         {busy
           ? "Collecting…"

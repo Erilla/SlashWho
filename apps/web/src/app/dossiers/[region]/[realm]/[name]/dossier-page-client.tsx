@@ -15,6 +15,9 @@ import {
 import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 import {
+  Fragment,
+  startTransition,
+  Suspense,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -40,6 +43,7 @@ import {
   type BossEvidenceAnswer,
   type BossEvidenceRead
 } from "../../../../../lib/boss-evidence-store";
+import { syncSavedKeysCookie } from "../../../../../lib/api-credentials";
 import { createConnectionsWatch } from "../../../../../lib/connections-watch";
 import { createDiscoveryJobPollSchedule } from "../../../../../lib/discovery-job-poll-schedule";
 import { dossierCheck } from "../../../../../lib/dossier-check";
@@ -104,6 +108,15 @@ type DossierPageClientProps = Readonly<{
   frozenEvidencePath?: string;
   /** The demo dossier is read-only, so it offers no way to link characters. */
   canAddCharacters?: boolean;
+  /** PROTOTYPE (#1030): leave the long sections out of the first render. */
+  topFirst?: boolean;
+  /**
+   * PROTOTYPE (#1030): put the long sections in a boundary of their own, so
+   * the top is shown, and answers, before they have arrived.
+   */
+  splitSections?: boolean;
+  /** PROTOTYPE (#1030): tell the server whether this browser has saved keys. */
+  noteSavedKeys?: boolean;
 }>;
 
 const activeJobStates = new Set(["queued", "running", "retrying"]);
@@ -279,8 +292,18 @@ function DossierPageState({
   initialDossier,
   jobId,
   frozenEvidencePath,
-  canAddCharacters = true
+  canAddCharacters = true,
+  topFirst = false,
+  splitSections = false,
+  noteSavedKeys = false
 }: DossierPageClientProps) {
+  const LongSections = splitSections ? Suspense : Fragment;
+  const [topOnly, setTopOnly] = useState(topFirst);
+  // A transition, so that the controls already on show answer meanwhile.
+  useEffect(() => startTransition(() => setTopOnly(false)), []);
+  useEffect(() => {
+    if (noteSavedKeys) syncSavedKeysCookie();
+  }, [noteSavedKeys]);
   const [dossier, setDossier] = useState(initialDossier);
   const pageUntouched = usePageUntouched();
   const characters = dossier?.characters;
@@ -1319,27 +1342,36 @@ function DossierPageState({
                 cuttingEdges={dossier.cuttingEdges}
                 limitations={dossier.limitations}
               />
-              {dossier.guildHistory ? (
-                <DossierGuildHistory
-                  characters={dossier.characters}
-                  filter={filter}
-                  guildHistory={dossier.guildHistory}
-                  {...(dossier.killedWith
-                    ? { killedWith: dossier.killedWith }
-                    : {})}
-                />
+              {topOnly ? (
+                <p className="dossier-status" role="status">
+                  Loading the rest of the dossier…
+                </p>
               ) : null}
-              <DossierRaidList
-                filter={filter}
-                onShowAllCharacters={visibility.showAll}
-                raids={dossier.raids}
-                evidence={evidenceStore}
-                loading={liveEvidence}
-                limitations={dossier.limitations}
-                {...(canAddCharacters
-                  ? { tierSearchContext, onSearchTier: searchTier }
-                  : {})}
-              />
+              <LongSections>
+                {dossier.guildHistory && !topOnly ? (
+                  <DossierGuildHistory
+                    characters={dossier.characters}
+                    filter={filter}
+                    guildHistory={dossier.guildHistory}
+                    {...(dossier.killedWith
+                      ? { killedWith: dossier.killedWith }
+                      : {})}
+                  />
+                ) : null}
+                {topOnly ? null : (
+                  <DossierRaidList
+                    filter={filter}
+                    onShowAllCharacters={visibility.showAll}
+                    raids={dossier.raids}
+                    evidence={evidenceStore}
+                    loading={liveEvidence}
+                    limitations={dossier.limitations}
+                    {...(canAddCharacters
+                      ? { tierSearchContext, onSearchTier: searchTier }
+                      : {})}
+                  />
+                )}
+              </LongSections>
               <DossierLimitations limitations={dossier.limitations} />
             </div>
           </div>

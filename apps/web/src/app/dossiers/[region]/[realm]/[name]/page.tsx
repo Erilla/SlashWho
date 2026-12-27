@@ -1,12 +1,21 @@
+import type { CharacterKey } from "@slashwho/contracts";
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
+import { Suspense } from "react";
 
 import { PageViewBeacon } from "../../../../../components/page-view-beacon";
 import { EarlyDossierReadScript } from "../../../../../components/early-dossier-read-script";
 import { parseCharacterRoute } from "../../../../../lib/character-route";
 import { dossierApiPath } from "../../../../../lib/dossier-api";
 import { dossierTitle } from "../../../../../lib/dossier-title";
+import {
+  readDossierForPage,
+  serverDossierMode,
+  serverReadApplies
+} from "../../../../../server/server-dossier-prototype";
+import type { ServerDossierMode } from "../../../../../lib/server-dossier-prototype";
 import { DossierPageClient } from "./dossier-page-client";
+import { ServerReadDossier } from "./server-read-dossier";
 
 type DossierPageProps = Readonly<{
   params: Promise<{ region: string; realm: string; name: string }>;
@@ -34,6 +43,20 @@ export async function generateMetadata({
   return { title: dossierTitle(parsed.key, null) };
 }
 
+/** PROTOTYPE (#1030): streamed in once the server's read has answered. */
+async function ServerDossier({
+  identity,
+  mode
+}: Readonly<{ identity: CharacterKey; mode: ServerDossierMode }>) {
+  return (
+    <ServerReadDossier
+      identity={identity}
+      read={await readDossierForPage(identity)}
+      mode={mode}
+    />
+  );
+}
+
 export default async function DossierPage({
   params,
   searchParams
@@ -49,6 +72,28 @@ export default async function DossierPage({
     permanentRedirect(jobId ? `${canonicalPath}?job=${jobId}` : canonicalPath);
   }
 
+  const mode = serverDossierMode();
+  if (mode !== "off" && !jobId && (await serverReadApplies())) {
+    return (
+      <>
+        {/* The fallback is today's loading view. React never hydrates the
+            fallback of a boundary still streaming, so it sends no read. */}
+        <Suspense
+          fallback={
+            <DossierPageClient
+              identity={identity}
+              initialDossier={null}
+              jobId={null}
+            />
+          }
+        >
+          <ServerDossier identity={identity} mode={mode} />
+        </Suspense>
+        <PageViewBeacon page="dossier" />
+      </>
+    );
+  }
+
   // The read starts from the HTML rather than waiting for the client (#667).
   // It goes out from the browser, not from here, so it carries the visitor's
   // own session and passes the read route's credentials and rate limit.
@@ -59,6 +104,7 @@ export default async function DossierPage({
         identity={identity}
         initialDossier={null}
         jobId={jobId}
+        noteSavedKeys={mode !== "off"}
       />
       <PageViewBeacon page="dossier" />
     </>

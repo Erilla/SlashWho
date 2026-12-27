@@ -1,3 +1,5 @@
+import { savedKeysCookie } from "./server-dossier-prototype";
+
 export const credentialStorageKey = "slashwho:api-credentials";
 
 export type StoredApiCredentials = {
@@ -15,6 +17,16 @@ const empty: StoredApiCredentials = {
   wclClientId: "",
   wclClientSecret: ""
 };
+
+/**
+ * PROTOTYPE (#1030): keeps the cookie that says only whether this browser has
+ * saved keys in step with them, so a server render can stand aside.
+ */
+export function syncSavedKeysCookie(): void {
+  const saved = Object.values(readStoredCredentials()).some(Boolean);
+  if (saved === document.cookie.includes(`${savedKeysCookie}=1`)) return;
+  document.cookie = `${savedKeysCookie}=${saved ? "1" : ""}; path=/; samesite=lax; max-age=${saved ? 31_536_000 : 0}`;
+}
 
 export function readStoredCredentials(): StoredApiCredentials {
   try {
