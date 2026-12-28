@@ -90,6 +90,7 @@ import {
   mergeLimitations,
   retryAfterAt
 } from "./dossier-limitations";
+import { yieldToEventLoop } from "./event-loop-yield";
 import { fullEvidencePhasePlan } from "./evidence-phase-ledger";
 import { isTimeout } from "./rankings-failure-counts";
 import {
@@ -1656,6 +1657,17 @@ async function assembleDossier(options: {
             work((read) => inner(() => excluded(read)))
           )
         : Promise.resolve().then(() => work(excluded));
+    // A large dossier's stages would otherwise run as one block, holding every
+    // other request on this process (#788). What runs meanwhile is not this
+    // read's work, so the wait has its own bucket and leaves the enclosing
+    // ones. Nothing is re-read after a turn: every stage works on the evidence
+    // gathered above, so no other publication can mix in.
+    const letOthersRun = (outside: ExcludeFromBucket) =>
+      outside(() =>
+        options.scope
+          ? options.scope.time("loopYield", yieldToEventLoop)
+          : yieldToEventLoop()
+      );
     // How much evidence was assembled, as counts only, so a slower stage can
     // be read against the volume it worked through.
     options.scope?.increment("assembledKills", ranked.kills.length);
@@ -1670,6 +1682,7 @@ async function assembleDossier(options: {
         0
       )
     );
+    await letOthersRun(excluded);
     const { dossier, collectedTimes, characters } = await stage(
       "assembleBuild",
       () => {
@@ -1742,6 +1755,7 @@ async function assembleDossier(options: {
         return { dossier, collectedTimes, characters };
       }
     );
+    await letOthersRun(excluded);
     const { tierSearches, evidenceRunIds } = await stage(
       "assembleTierSearch",
       async (stageExcluded) => {
@@ -1798,10 +1812,16 @@ async function assembleDossier(options: {
         )
       })
     );
-    const contractDossier = await stage("assembleValidate", () => {
-      // The dossier's only validation, so everything sent must go in here.
+    await letOthersRun(excluded);
+    const contractDossier = await stage("assembleValidate", async (outside) => {
       // Summarised first: the reports, rosters and wiped nights are read per
       // boss, so they are neither validated nor sent (#827, #828).
+      const raids = summariseDossierRaids(dossier).map((raid) => {
+        const tierSearch = tierSearches.get(raid.raidId);
+        return tierSearch ? { ...raid, tierSearch } : raid;
+      });
+      await letOthersRun(outside);
+      // The dossier's only validation, so everything sent must go in here.
       return parseApplicantDossier({
         ...dossier,
         ...options.pageFields,
@@ -1812,10 +1832,7 @@ async function assembleDossier(options: {
             snapshots: evidence[index]!.snapshots
           }))
         ),
-        raids: summariseDossierRaids(dossier).map((raid) => {
-          const tierSearch = tierSearches.get(raid.raidId);
-          return tierSearch ? { ...raid, tierSearch } : raid;
-        }),
+        raids,
         guildHistory,
         killedWith,
         lastCollectedAt:
@@ -1845,6 +1862,8 @@ async function assembleDossier(options: {
         limitations: dossier.limitations.map(contractLimitation)
       });
     });
+    // Serialising is the caller's next step, and another block of its own.
+    await letOthersRun(excluded);
     return { dossier: contractDossier, evidence, rankedKills: ranked.kills };
   };
   return options.scope

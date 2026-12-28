@@ -174,6 +174,11 @@ const allowlist = new Set([
   "assembleValidateMs",
   "assembleValidateCalls",
   "assembleValidateMaxCallMs",
+  // Time a dossier read let other requests run between its stages (#788), left
+  // out of every assembly field above.
+  "loopYieldMs",
+  "loopYieldCalls",
+  "loopYieldMaxCallMs",
   "assembledKills",
   "assembledWipes",
   "assembledFirstKills",
