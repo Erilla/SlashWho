@@ -4403,6 +4403,55 @@ describe("PostgreSQL repositories: character evidence", () => {
       expect(active[0]?.createdAt).toBeInstanceOf(Date);
     });
 
+    it("records the job of a run its worker has already started or finished", async () => {
+      // Break caught: a worker can claim a run before the read that queued it
+      // records the job, which failed that dossier read with a 500.
+      const at = new Date("2026-09-18T13:25:00.000Z");
+      const runId = await reserveRun(rootKey, at);
+      await repositories.evidence.claim(runId, 1);
+
+      await repositories.evidence.markEnqueued(runId, "job-1");
+
+      expect(await repositories.evidence.listActive(25)).toEqual([
+        expect.objectContaining({ runId, queueJobId: "job-1" })
+      ]);
+      // Two reads that queue one run are given the same job.
+      await repositories.evidence.markEnqueued(runId, "job-1");
+
+      await repositories.evidence.publish(runId, {
+        state: "complete",
+        limitationCode: null,
+        parseLimitationCode: null,
+        kills: [],
+        wipes: [],
+        tierBests: [],
+        completedAt: at
+      });
+      await repositories.evidence.markEnqueued(runId, "job-1");
+      await expect(repositories.evidence.find(runId)).resolves.toMatchObject({
+        status: "complete",
+        queueJobId: "job-1"
+      });
+    });
+
+    it("refuses a second job for a run, or a job for a run that is not there", async () => {
+      const runId = await reserveRun(
+        rootKey,
+        new Date("2026-09-18T13:25:00.000Z")
+      );
+      await repositories.evidence.markEnqueued(runId, "job-1");
+
+      await expect(
+        repositories.evidence.markEnqueued(runId, "job-2")
+      ).rejects.toThrow("character_evidence_run_not_enqueuable");
+      await expect(
+        repositories.evidence.markEnqueued(
+          "00000000-0000-4000-8000-000000000099",
+          "job-1"
+        )
+      ).rejects.toThrow("character_evidence_run_not_enqueuable");
+    });
+
     it("lists a reserved run that has not been enqueued yet, with no job id", async () => {
       // The run recovery must never ask the queue about: `reserve` inserts the
       // row before `enqueue` returns an id.
