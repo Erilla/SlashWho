@@ -286,10 +286,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     const startWeb = (
       port: number,
       settings: Record<string, string>,
-      log: string
+      log: string,
+      prefix: string[] = []
     ) =>
       startPnpm(
         [
+          ...prefix,
           "--filter",
           "@slashwho/web",
           "exec",
@@ -318,6 +320,19 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       "web-server-rendered"
     );
     processes.push(worker, web, serverRendered);
+    const before = ["-C", "/home/user/SlashWho/.claude/worktrees/bench-before"];
+    const oldPort = await freePort();
+    const oldOnPort = await freePort();
+    process.env.BENCH_OLD = `http://127.0.0.1:${oldPort}`;
+    process.env.BENCH_OLD_ON = `http://127.0.0.1:${oldOnPort}`;
+    const old = startWeb(oldPort, { OPERATOR_ORIGIN: process.env.BENCH_OLD }, "old", before);
+    processes.push(old);
+    const oldOn = startWeb(oldOnPort, { OPERATOR_ORIGIN: process.env.BENCH_OLD_ON, SERVER_RENDERED_DOSSIER_ENABLED: "true" }, "old-on", before);
+    processes.push(oldOn);
+    await Promise.all([
+      waitForReady(`${process.env.BENCH_OLD}/ready`, old, "Ready in"),
+      waitForReady(`${process.env.BENCH_OLD_ON}/ready`, oldOn, "Ready in")
+    ]);
 
     await Promise.all([
       waitForReady(`${workerBaseUrl}/ready`, worker, '"event":"worker_ready"'),
