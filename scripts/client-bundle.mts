@@ -19,13 +19,18 @@ export const dossierPages: readonly string[] = [
   "/dossiers/[region]/[realm]/[name]/page"
 ];
 
+/** Read by operators alone, and the only page that runs a full schema. */
+const operatorPages: readonly string[] = [
+  "/operations/collection-monitor/page"
+];
+
 /**
  * The most JavaScript a dossier page may load before it is shown, in bytes of
  * gzip (#1030). On a phone the page waits for all of it, at about 5 ms a
  * kilobyte, so growth past this should be a decision rather than an accident:
  * find what was added, and raise it only if the page needs that at once.
  */
-export const dossierScriptLimit = 222_000;
+export const dossierScriptLimit = 191_000;
 
 type ExcludedModule = Readonly<{
   name: string;
@@ -74,6 +79,18 @@ export const excludedModules: readonly ExcludedModule[] = [
     name: "Cutting Edge catalogue",
     marker: "blizzard-achievement-category",
     allowedPages: dossierPages
+  },
+  // zod's classic entry (#830), by two of the parts no page here uses. Client
+  // modules check responses with @slashwho/contracts/client instead.
+  {
+    name: "zod JSON Schema writer",
+    marker: "toJSONSchema",
+    allowedPages: operatorPages
+  },
+  {
+    name: "zod string formats",
+    marker: "cuid2",
+    allowedPages: operatorPages
   }
 ];
 

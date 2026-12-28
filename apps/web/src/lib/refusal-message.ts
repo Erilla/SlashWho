@@ -1,4 +1,4 @@
-import { safeApiErrorSchema } from "@slashwho/contracts";
+import { safeApiErrorCheck } from "@slashwho/contracts/client";
 
 /**
  * What to tell the visitor when an API route refused a request: a rate limit
@@ -17,6 +17,6 @@ export function refusalMessage(
       ? `Too many ${subject}. Try again in ${retryAfter} seconds.`
       : `Too many ${subject}. Please try again shortly.`;
   }
-  const parsed = safeApiErrorSchema.safeParse(body);
+  const parsed = safeApiErrorCheck.safeParse(body);
   return parsed.success ? parsed.data.error.message : fallback;
 }

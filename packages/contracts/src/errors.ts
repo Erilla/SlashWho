@@ -1,25 +1,7 @@
 import { z } from "zod";
+import { publicErrorCodes } from "./values";
 
-export const publicErrorCodeSchema = z.enum([
-  "invalid_character_url",
-  "character_not_found",
-  "connection_not_found",
-  "connection_rejected",
-  "connection_rejection_unavailable",
-  "historic_alias_duplicate",
-  "historic_alias_self",
-  "historic_alias_not_found",
-  "tier_not_found",
-  "discovery_not_ready",
-  "dossier_version_stale",
-  "boss_evidence_not_found",
-  "rate_limited",
-  "upstream_unavailable",
-  "search_failed",
-  "suppressed_character",
-  "unauthorized",
-  "trusted_client_ip_unavailable"
-]);
+export const publicErrorCodeSchema = z.enum(publicErrorCodes);
 
 export type PublicErrorCode = z.infer<typeof publicErrorCodeSchema>;
 

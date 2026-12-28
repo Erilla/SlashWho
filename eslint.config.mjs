@@ -89,6 +89,17 @@ export default tseslint.config(
               message:
                 "Import from a subpath, such as @slashwho/domain/display-name: the barrel puts every catalogue on the page.",
               allowTypeImports: true
+            },
+            {
+              name: "@slashwho/contracts",
+              message:
+                "Import values from @slashwho/contracts/client: this entry puts zod on the page (#830).",
+              allowTypeImports: true
+            },
+            {
+              name: "zod",
+              message:
+                "Check responses with @slashwho/contracts/client: zod was a seventh of a page's JavaScript (#830)."
             }
           ]
         }

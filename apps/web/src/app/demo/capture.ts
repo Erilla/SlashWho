@@ -1,13 +1,13 @@
 import {
   applicantDossierSchema,
   dossierBossEvidenceSchema,
-  type ApplicantDossier
+  type ApplicantDossier,
+  type FrozenBossEvidence
 } from "@slashwho/contracts";
 import { createHash } from "node:crypto";
 
 import { characterId } from "../../lib/character-visibility";
 import { killsInOrder } from "../../lib/dossier-kills";
-import type { FrozenBossEvidence } from "../../lib/frozen-boss-evidence";
 import capturedEvidence from "./ryii-boss-evidence.json";
 import capturedDossier from "./ryii-dossier.json";
 

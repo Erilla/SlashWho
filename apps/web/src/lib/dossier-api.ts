@@ -1,3 +1,4 @@
+import type { ResponseCheck } from "@slashwho/contracts/client";
 import type { CharacterKey } from "@slashwho/domain/character-key";
 
 import { credentialHeadersForRequest } from "./api-credentials";
@@ -59,15 +60,9 @@ export async function dossierFetch(
   });
 }
 
-export type DossierSchema<T> = {
-  safeParse(
-    value: unknown
-  ): { success: true; data: T } | { success: false; data?: undefined };
-};
-
 /**
  * What a dossier API call answered. `refused` is any non-2xx status, with the
- * body kept for its error; `unexpected` is a 2xx whose body the schema
+ * body kept for its error; `unexpected` is a 2xx whose body the check
  * rejected, which callers report rather than render.
  */
 export type DossierApiResult<T> =
@@ -76,24 +71,24 @@ export type DossierApiResult<T> =
   | Readonly<{ kind: "unexpected"; response: Response }>;
 
 export type DossierReadOptions = Readonly<{
-  /** Statuses parsed as a success is, for a refusal with the schema's body. */
+  /** Statuses parsed as a success is, for a refusal with a success's body. */
   answers?: readonly number[];
   /** The request's name in the page's load report (#795); absent, unreported. */
   endpoint?: DossierLoadEndpoint;
 }>;
 
 /**
- * `dossierFetch`, then the body parsed against `schema`. It throws only when
+ * `dossierFetch`, then the body read through `check`. It throws only when
  * the request itself does, an abort included, so a caller handles every
  * answer the server gave in one place.
  */
 export function fetchDossierApi<T>(
   path: string,
-  schema: DossierSchema<T>,
+  check: ResponseCheck<T>,
   init: DossierRequestInit = {},
   options: DossierReadOptions = {}
 ): Promise<DossierApiResult<T>> {
-  return parseDossierResponse(dossierFetch(path, init), schema, options);
+  return parseDossierResponse(dossierFetch(path, init), check, options);
 }
 
 /**
@@ -103,7 +98,7 @@ export function fetchDossierApi<T>(
  */
 export async function parseDossierResponse<T>(
   request: Promise<Response>,
-  schema: DossierSchema<T>,
+  check: ResponseCheck<T>,
   { answers = [], endpoint }: DossierReadOptions = {}
 ): Promise<DossierApiResult<T>> {
   const report = reportDossierRead(endpoint);
@@ -126,7 +121,7 @@ export async function parseDossierResponse<T>(
   try {
     if (text !== null) body = JSON.parse(text);
   } catch {
-    // Not JSON: the schema, or the caller reading the refusal, says so.
+    // Not JSON: the check, or the caller reading the refusal, says so.
   }
   if (!response.ok && !answers.includes(response.status)) {
     // 409 tells the page to do something else first, such as research.
@@ -134,7 +129,7 @@ export async function parseDossierResponse<T>(
     return { kind: "refused", response, body };
   }
   const parsedAt = performance.now();
-  const parsed = schema.safeParse(body);
+  const parsed = check.safeParse(body);
   if (!parsed.success) {
     if (text !== null) report.failed("unexpected");
     return { kind: "unexpected", response };

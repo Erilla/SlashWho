@@ -1,6 +1,6 @@
 "use client";
 
-import { dossierStartResponseSchema } from "@slashwho/contracts";
+import { dossierStartResponseCheck } from "@slashwho/contracts/client";
 import {
   parseApplicantCharacterUrl,
   type CharacterKey
@@ -157,7 +157,7 @@ export function AddConnectedCharacterDialog({
         });
         return;
       }
-      const parsed = dossierStartResponseSchema.safeParse(body);
+      const parsed = dossierStartResponseCheck.safeParse(body);
       if (!parsed.success) {
         setStatus({
           kind: "error",

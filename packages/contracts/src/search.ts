@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { characterResourceSchema } from "./character";
 import { safeErrorDetailSchema } from "./errors";
+import { discoveryRunStatuses } from "./values";
 
 export const createSearchRequestSchema = z
   .object({
@@ -8,13 +9,7 @@ export const createSearchRequestSchema = z
   })
   .strict();
 
-export const discoveryRunStatusSchema = z.enum([
-  "queued",
-  "running",
-  "retrying",
-  "complete",
-  "failed"
-]);
+export const discoveryRunStatusSchema = z.enum(discoveryRunStatuses);
 
 export const createSearchResponseSchema = z.discriminatedUnion("kind", [
   z

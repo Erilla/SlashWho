@@ -1,5 +1,7 @@
 "use client";
 
+// Only operators load this page, so it keeps the full schema.
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import {
   collectionMonitorCompletedLimitMax,
   collectionMonitorCompletedPageSize,

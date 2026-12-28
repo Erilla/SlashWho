@@ -1,6 +1,6 @@
 "use client";
 
-import { dossierStartResponseSchema } from "@slashwho/contracts";
+import { dossierStartResponseCheck } from "@slashwho/contracts/client";
 import { parseApplicantCharacterUrl } from "@slashwho/domain/character-key";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
@@ -71,7 +71,7 @@ export function SearchForm() {
         );
         return;
       }
-      const parsed = dossierStartResponseSchema.safeParse(body);
+      const parsed = dossierStartResponseCheck.safeParse(body);
       if (!parsed.success) {
         setError(
           "The search returned an unexpected response. Please try again."
