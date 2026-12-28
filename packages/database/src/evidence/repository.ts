@@ -840,7 +840,6 @@ export function createEvidenceRepositories(
           `UPDATE character_evidence_runs
            SET queue_job_id = $2
            WHERE id = $1
-             AND status = 'queued'
              AND (queue_job_id IS NULL OR queue_job_id = $2)`,
           [id, queueJobId]
         );

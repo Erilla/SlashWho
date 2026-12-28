@@ -4742,10 +4742,10 @@ describe("worker runtime", () => {
   });
 
   it("holds a claimed run whose job id was never recorded to the long backstop", async () => {
-    // `markEnqueued` requires status `queued`, so a worker claiming before the
-    // enqueuing process writes the id leaves a running run with no job id. The
-    // orphan cutoff must not reach it: the claim guard would stop the next
-    // claim, but the attempt already collecting would lose its whole scan.
+    // An enqueuing process that stops before it writes the id leaves a running
+    // run with no job id. The orphan cutoff must not reach it: the claim guard
+    // would stop the next claim, but the attempt already collecting would lose
+    // its whole scan.
     const fakes = runtimeFakes();
     fakes.activeEvidenceRuns.push(
       {

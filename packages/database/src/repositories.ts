@@ -1622,6 +1622,11 @@ export interface EvidenceRepository {
   }): Promise<TierSearchReservationResult>;
   find(id: string): Promise<CharacterEvidenceRun | null>;
   claim(id: string, attempt: number): Promise<CharacterEvidenceRun | null>;
+  /**
+   * Records the job a run was sent to, whatever state the run has reached: its
+   * worker can claim it before the caller that queued it gets here. Throws for
+   * a missing run, or one already holding a different job.
+   */
   markEnqueued(id: string, queueJobId: string): Promise<void>;
   /**
    * Records a still-queued run as a light refresh, for a caller that can only
