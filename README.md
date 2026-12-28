@@ -101,7 +101,7 @@ Accounts, mail, saved keys and the first admin are covered in [the account guide
 
 ## Repository guidance
 
-- Agent instructions: [`AGENTS.md`](AGENTS.md), imported by [`CLAUDE.md`](CLAUDE.md)
+- Agent instructions: [`AGENTS.md`](AGENTS.md), imported by [`CLAUDE.md`](CLAUDE.md) and [`GEMINI.md`](GEMINI.md)
 - Contribution and branch workflow: [`docs/contributing.md`](docs/contributing.md)
 - Implementation and worktree workflow: [`docs/agents/implementation-workflow.md`](docs/agents/implementation-workflow.md)
 - Issue-tracker conventions: [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md)
