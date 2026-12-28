@@ -1,6 +1,7 @@
 "use client";
 
-import { safeApiErrorSchema, type DossierCharacter } from "@slashwho/contracts";
+import type { DossierCharacter } from "@slashwho/contracts";
+import { safeApiErrorCheck } from "@slashwho/contracts/client";
 import type { CharacterKey } from "@slashwho/domain/character-key";
 import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import { useEffect, useRef, useState } from "react";
@@ -116,7 +117,7 @@ export function DossierCharacterMenu({
         })
       });
       if (!response.ok) {
-        const parsed = safeApiErrorSchema.safeParse(
+        const parsed = safeApiErrorCheck.safeParse(
           await response.json().catch(() => null)
         );
         setStatus({

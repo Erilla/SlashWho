@@ -1,6 +1,6 @@
 "use client";
 
-import { warcraftLogsCharacterResolutionSchema } from "@slashwho/contracts";
+import { warcraftLogsCharacterResolutionCheck } from "@slashwho/contracts/client";
 import {
   parseApplicantCharacterUrl,
   parseWarcraftLogsCharacterIdUrl,
@@ -97,7 +97,7 @@ async function lookUpCharacterId(
     return lookupFailure(0);
   }
   if (!response.ok) return lookupFailure(response.status);
-  const parsed = warcraftLogsCharacterResolutionSchema.safeParse(
+  const parsed = warcraftLogsCharacterResolutionCheck.safeParse(
     await response.json().catch(() => null)
   );
   if (!parsed.success) return lookupFailure(0);

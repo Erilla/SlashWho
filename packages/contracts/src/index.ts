@@ -17,7 +17,6 @@ export type {
 export {
   applicantDossierSchema,
   parseApplicantDossier,
-  evidenceRunProgressMaxIds,
   evidenceRunProgressResponseSchema,
   characterKeySchema,
   collectionPhaseSchema,
@@ -32,6 +31,7 @@ export {
   dossierStartResponseSchema,
   recentDossierSearchesResponseSchema,
   dossierBossEvidenceSchema,
+  frozenBossEvidenceSchema,
   dossierPublishedVersionSchema,
   dossierBossSchema,
   dossierCharacterSchema,
@@ -69,6 +69,7 @@ export type {
   DossierEvidenceState,
   DossierCuttingEdge,
   DossierBossEvidence,
+  FrozenBossEvidence,
   DossierKillRoster,
   DossierWipe,
   DossierLimitation,
@@ -168,3 +169,4 @@ export type {
   BotDossierStatus,
   BotDossierSummary
 } from "./bot-dossier";
+export { evidenceRunProgressMaxIds } from "./values";

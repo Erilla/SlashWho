@@ -1,17 +1,22 @@
 "use client";
 
-import {
-  dossierBossEvidenceSchema,
-  dossierRefreshResponseSchema,
-  dossierResearchStatusSchema,
-  dossierStartResponseSchema,
-  dossierTierSearchResponseSchema,
-  evidenceRunProgressResponseSchema,
-  safeApiErrorSchema,
-  type ApplicantDossier,
-  type CharacterKey,
-  type EvidenceRunProgressResponse
+import type {
+  ApplicantDossier,
+  CharacterKey,
+  EvidenceRunProgressResponse
 } from "@slashwho/contracts";
+import {
+  dossierBossEvidenceCheck,
+  dossierCheck,
+  dossierRefreshResponseCheck,
+  dossierResearchStatusCheck,
+  dossierStartResponseCheck,
+  dossierTierSearchResponseCheck,
+  evidenceRunProgressResponseCheck,
+  frozenBossEvidenceCheck,
+  safeApiErrorCheck,
+  type ResponseCheck
+} from "@slashwho/contracts/client";
 import { canonicalCharacterId } from "@slashwho/domain/deduplicate";
 import { formatCharacterDisplayName } from "@slashwho/domain/display-name";
 import {
@@ -33,8 +38,7 @@ import {
   fetchDossierApi,
   parseDossierResponse,
   type DossierApiResult,
-  type DossierRequestInit,
-  type DossierSchema
+  type DossierRequestInit
 } from "../../../../../lib/dossier-api";
 import {
   createBossEvidenceStore,
@@ -43,7 +47,6 @@ import {
 } from "../../../../../lib/boss-evidence-store";
 import { createConnectionsWatch } from "../../../../../lib/connections-watch";
 import { createDiscoveryJobPollSchedule } from "../../../../../lib/discovery-job-poll-schedule";
-import { dossierCheck } from "../../../../../lib/dossier-check";
 import { createEvidenceRunWatch } from "../../../../../lib/evidence-run-watch";
 import { patchEvidenceProgress } from "../../../../../lib/evidence-progress-patch";
 import { raiderIoCharacterUrl } from "../../../../../lib/dossier-path";
@@ -52,7 +55,6 @@ import {
   type DossierReadTrigger
 } from "../../../../../lib/dossier-read-trigger";
 import { fetchFirstDossierRead } from "../../../../../lib/early-dossier-read";
-import { frozenBossEvidenceSchema } from "../../../../../lib/frozen-boss-evidence";
 import type { DossierTop } from "../../../../../lib/server-read";
 import { evidenceFilter } from "../../../../../lib/character-visibility";
 import { dossierTitle } from "../../../../../lib/dossier-title";
@@ -223,7 +225,7 @@ function isRootOnly(value: ApplicantDossier | null): boolean {
  */
 function isTransientRefusal(response: Response, body: unknown): boolean {
   if (response.status !== 429 && response.status < 500) return false;
-  const parsed = safeApiErrorSchema.safeParse(body);
+  const parsed = safeApiErrorCheck.safeParse(body);
   return !(
     parsed.success && parsed.data.error.code === "trusted_client_ip_unavailable"
   );
@@ -238,7 +240,7 @@ function isAbortError(caught: unknown): boolean {
 }
 
 function apiError(response: Response, body: unknown): string {
-  const parsed = safeApiErrorSchema.safeParse(body);
+  const parsed = safeApiErrorCheck.safeParse(body);
   if (parsed.success && parsed.data.error.code === "character_not_found") {
     return parsed.data.error.message;
   }
@@ -257,10 +259,10 @@ function apiError(response: Response, body: unknown): string {
  */
 async function readBossEvidence(
   path: string,
-  schema: DossierSchema<BossEvidenceRead>,
+  check: ResponseCheck<BossEvidenceRead>,
   init: RequestInit
 ): Promise<BossEvidenceAnswer> {
-  const result = await parseDossierResponse(fetch(path, init), schema, {
+  const result = await parseDossierResponse(fetch(path, init), check, {
     endpoint: "dossier_boss_evidence"
   });
   if (result.kind === "ok") return { kind: "ready", evidence: result.data };
@@ -438,12 +440,12 @@ function DossierPageState({
         frozenEvidencePath
           ? readBossEvidence(
               [frozenEvidencePath, raidId, bossId].join("/"),
-              frozenBossEvidenceSchema,
+              frozenBossEvidenceCheck,
               { signal }
             )
           : readBossEvidence(
               `${dossierApiPath(identity, "raids", raidId, "bosses", bossId)}?version=${encodeURIComponent(version)}`,
-              dossierBossEvidenceSchema,
+              dossierBossEvidenceCheck,
               { cache: "no-store", signal }
             ),
       () =>
@@ -551,7 +553,7 @@ function DossierPageState({
       try {
         const result = await fetchDossierApi(
           dossierStartApiPath,
-          dossierStartResponseSchema,
+          dossierStartResponseCheck,
           {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -614,7 +616,7 @@ function DossierPageState({
           return;
         }
         if (result.kind === "refused") {
-          const parsedError = safeApiErrorSchema.safeParse(result.body);
+          const parsedError = safeApiErrorCheck.safeParse(result.body);
           if (
             result.response.status !== 409 ||
             !parsedError.success ||
@@ -801,7 +803,7 @@ function DossierPageState({
       try {
         const result = await fetchDossierApi(
           jobApi,
-          dossierResearchStatusSchema,
+          dossierResearchStatusCheck,
           { cache: "no-store", signal: controller.signal },
           { endpoint: "dossier_research_status" }
         );
@@ -913,7 +915,7 @@ function DossierPageState({
                 signal
               }
             ),
-            evidenceRunProgressResponseSchema,
+            evidenceRunProgressResponseCheck,
             { endpoint: "dossier_evidence_runs" }
           );
         } catch (caught) {
@@ -1115,7 +1117,7 @@ function DossierPageState({
       // unexpected is not.
       const result = await fetchDossierApi(
         dossierApiPath(identity, "tiers", raidId, "search"),
-        dossierTierSearchResponseSchema,
+        dossierTierSearchResponseCheck,
         { method: "POST" },
         { answers: [409, 503], endpoint: "dossier_tier_search" }
       );
@@ -1270,7 +1272,7 @@ function DossierPageState({
                   announcer.current?.clear();
                   const result = await fetchDossierApi(
                     dossierApiPath(identity, "refresh"),
-                    dossierRefreshResponseSchema,
+                    dossierRefreshResponseCheck,
                     { method: "POST" },
                     { endpoint: "dossier_refresh" }
                   );

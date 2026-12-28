@@ -1,28 +1,44 @@
 import { z } from "zod";
 
 import { regionSchema } from "./character";
+import {
+  activeRunStatuses,
+  characterResearchStates,
+  collectionPhaseIds,
+  collectionPhaseStates,
+  dossierEvidenceStates,
+  dossierLimitationAreas,
+  dossierLimitationCodes,
+  dossierLimitationSources,
+  dossierRefreshModes,
+  dossierResearchStates,
+  dossierSourceLabels,
+  evidenceRunProgressStates,
+  limitationRecoveries,
+  publishedVersionPattern,
+  raidRoles,
+  raiderIoLogStates,
+  realmSlugPattern,
+  recentSearchStates,
+  reportSources,
+  rosterUnavailableReasons,
+  tierSearchCharacterStates,
+  tierSearchOutcomes,
+  tierSearchResponseStates,
+  tierSearchStates
+} from "./values";
 
 export const characterKeySchema = z
   .object({
     region: regionSchema,
-    realm: z.string().regex(/^[a-z0-9-]+$/),
+    realm: z.string().regex(realmSlugPattern),
     name: z.string().min(1)
   })
   .strict();
 
-export const dossierSourceLabelSchema = z.enum([
-  "submitted",
-  "raiderio_declared",
-  "fingerprint_derived",
-  "manually_added"
-]);
+export const dossierSourceLabelSchema = z.enum(dossierSourceLabels);
 
-export const dossierEvidenceStateSchema = z.enum([
-  "waiting",
-  "scanning",
-  "complete",
-  "partial"
-]);
+export const dossierEvidenceStateSchema = z.enum(dossierEvidenceStates);
 
 export const dossierGuildSchema = z
   .object({
@@ -35,33 +51,13 @@ export const dossierGuildSchema = z
 export const dossierReportSchema = z
   .object({
     reportUrl: z.url(),
-    source: z.enum(["guild_log", "personal_log"]),
+    source: z.enum(reportSources),
     uploader: z.string().min(1).nullable(),
     guild: dossierGuildSchema.nullable().optional()
   })
   .strict();
 
-export const dossierLimitationCodeSchema = z.enum([
-  "not_found",
-  "private",
-  "rate_limited",
-  "points_budget_low",
-  "collection_failed",
-  "request_cap",
-  "history_limit",
-  "unavailable",
-  "schema_changed",
-  "invalid_fight_timestamp",
-  "parse_private",
-  "parse_rate_limited",
-  "parse_request_cap",
-  "parse_unavailable",
-  "parse_schema_drift",
-  "parse_identity_unmatched",
-  "current_content_window_unknown",
-  "current_content_evidence_withheld",
-  "unmatched_encounter"
-]);
+export const dossierLimitationCodeSchema = z.enum(dossierLimitationCodes);
 
 /**
  * One step of the evidence run collecting a character right now, in run order.
@@ -70,26 +66,8 @@ export const dossierLimitationCodeSchema = z.enum([
  */
 export const collectionPhaseSchema = z
   .object({
-    id: z.enum([
-      "warcraft_logs_identity_resolution",
-      "warcraft_logs_history",
-      "warcraft_logs_tier_bests",
-      "warcraft_logs_fight_parses",
-      "warcraft_logs_ranking_identities",
-      "raiderio_rankings",
-      "raiderio_logged_encounters",
-      "blizzard_achievements",
-      "publication"
-    ]),
-    state: z.enum([
-      "pending",
-      "active",
-      "completed",
-      "skipped",
-      "limited",
-      "failed",
-      "cancelled"
-    ]),
+    id: z.enum(collectionPhaseIds),
+    state: z.enum(collectionPhaseStates),
     /** The limitation this step raised, on the step that raised it. */
     limitationCode: dossierLimitationCodeSchema.optional()
   })
@@ -135,7 +113,7 @@ export const dossierCharacterSchema = z
     /** The in-flight run's steps; absent when nothing is collecting. */
     collectionProgress: z.array(collectionPhaseSchema).min(1).optional(),
     /** @deprecated Use evidenceState for the precise scan state. */
-    researchState: z.enum(["complete", "gathering"]).optional()
+    researchState: z.enum(characterResearchStates).optional()
   })
   .strict();
 
@@ -179,7 +157,7 @@ export const dossierRosterMemberSchema = z
     region: z.string().min(1),
     className: z.string().min(1),
     specName: z.string().min(1),
-    role: z.enum(["tank", "healer", "dps"]),
+    role: z.enum(raidRoles),
     /** Null when Raider.IO did not say; never zero. */
     itemLevel: z.number().nonnegative().nullable(),
     isDossierCharacter: z.boolean()
@@ -223,7 +201,7 @@ export const dossierKillRosterSchema = z.discriminatedUnion("state", [
   z
     .object({
       state: z.literal("unavailable"),
-      reason: z.enum(["private", "no_logged_encounter", "not_read"])
+      reason: z.enum(rosterUnavailableReasons)
     })
     .strict()
 ]);
@@ -259,7 +237,7 @@ const dossierWipeSchema = z
   .object({
     attemptedAt: z.iso.datetime(),
     reportUrl: z.url(),
-    source: z.enum(["guild_log", "personal_log"]).optional(),
+    source: z.enum(reportSources).optional(),
     uploader: z.string().min(1).nullable().optional(),
     guild: dossierGuildSchema.nullable().optional(),
     characters: z.array(characterKeySchema).min(1)
@@ -307,7 +285,7 @@ export const dossierBossSchema = z.discriminatedUnion("state", [
  */
 export const dossierPublishedVersionSchema = z
   .string()
-  .regex(/^[A-Za-z0-9._-]{1,64}$/);
+  .regex(publishedVersionPattern);
 
 /**
  * What a boss's evidence panel shows that the dossier read leaves out (#827):
@@ -334,6 +312,15 @@ export const dossierBossEvidenceSchema = z
   .strict();
 
 /**
+ * One boss's evidence as a frozen dossier's own files hold it (#837). Such a
+ * dossier is sent with only the kills its closed cards can lead with, so the
+ * file carries all of them, in the order its evidence is listed.
+ */
+export const frozenBossEvidenceSchema = dossierBossEvidenceSchema.extend({
+  firstKills: z.array(dossierFirstKillSchema)
+});
+
+/**
  * Where one dossier character's search of a tier stands. `completed`,
  * `partial` and `failed` are how a search in the rate limit's window ended;
  * `partial` did not search the whole tier. `not_searched` means no search of the
@@ -346,16 +333,7 @@ export const dossierTierSearchCharacterSchema = z
   .object({
     key: characterKeySchema,
     displayName: z.string().min(1),
-    state: z.enum([
-      "queued",
-      "running",
-      "waiting",
-      "completed",
-      "partial",
-      "failed",
-      "not_searched",
-      "no_evidence"
-    ]),
+    state: z.enum(tierSearchCharacterStates),
     /**
      * When a `waiting` search may next start; absent when that is not known.
      * It is the next try, not a promise: the allowance may still be spent.
@@ -381,7 +359,7 @@ export const dossierTierSearchCharacterSchema = z
  */
 export const dossierTierSearchSchema = z
   .object({
-    state: z.enum(["queued", "running", "searched", "partly_searched"]),
+    state: z.enum(tierSearchStates),
     searchedAt: z.iso.datetime(),
     searchableAgainAt: z.iso.datetime(),
     characters: z.array(dossierTierSearchCharacterSchema).min(1)
@@ -409,13 +387,7 @@ export const dossierCuttingEdgeSchema = z
   })
   .strict();
 
-export const dossierLimitationAffectsSchema = z.enum([
-  "kill_history",
-  "parses",
-  "world_ranks",
-  "cutting_edge",
-  "hidden_kills"
-]);
+export const dossierLimitationAffectsSchema = z.enum(dossierLimitationAreas);
 
 export const dossierLimitationEncounterSchema = z
   .object({
@@ -428,7 +400,7 @@ export const dossierLimitationEncounterSchema = z
 
 export const dossierLimitationSchema = z
   .object({
-    source: z.enum(["raiderio", "warcraft_logs", "blizzard"]),
+    source: z.enum(dossierLimitationSources),
     character: characterKeySchema.nullable(),
     code: dossierLimitationCodeSchema,
     message: z.string().min(1),
@@ -438,7 +410,7 @@ export const dossierLimitationSchema = z
      * Whether collection clears this on its own (`automatic`, at `retryAt`
      * when one is known) or waiting changes nothing (`none`).
      */
-    recovery: z.enum(["automatic", "none"]),
+    recovery: z.enum(limitationRecoveries),
     /** The raids and bosses affected, when the shortfall can name them. */
     encounters: z.array(dossierLimitationEncounterSchema).optional(),
     observedAt: z.iso.datetime(),
@@ -448,13 +420,7 @@ export const dossierLimitationSchema = z
 
 export const dossierResearchSchema = z
   .object({
-    state: z.enum([
-      "initial",
-      "provisional",
-      "gathering",
-      "complete",
-      "partial"
-    ]),
+    state: z.enum(dossierResearchStates),
     message: z.string().min(1)
   })
   .strict();
@@ -472,7 +438,7 @@ export const warcraftLogsCharacterResolutionSchema = z
   .object({
     characterId: z.number().int().positive(),
     region: regionSchema,
-    realm: z.string().regex(/^[a-z0-9-]+$/),
+    realm: z.string().regex(realmSlugPattern),
     name: z.string().min(1)
   })
   .strict();
@@ -488,7 +454,7 @@ export const dossierStartResponseSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("job"),
       jobId: z.uuid(),
-      status: z.enum(["queued", "running", "retrying"])
+      status: z.enum(activeRunStatuses)
     })
     .strict()
 ]);
@@ -505,7 +471,7 @@ export const recentDossierSearchesResponseSchema = z
           character: characterKeySchema,
           displayName: z.string().min(1),
           searchedAt: z.iso.datetime(),
-          state: z.enum(["in_progress", "complete"])
+          state: z.enum(recentSearchStates)
         })
         .strict()
     )
@@ -562,7 +528,7 @@ export const dossierKilledWithMarkSchema = z
                 })
                 .strict()
             ),
-            log: z.enum(["read", "not_read", "none"]),
+            log: z.enum(raiderIoLogStates),
             /**
              * Raider.IO's public page for its log of the kill (#926), only
              * where that log was read, its roster can be shown, and the
@@ -648,9 +614,6 @@ export const applicantDossierSchema = z
   })
   .strict();
 
-/** The most runs one progress read accepts: a dossier's worth, with room. */
-export const evidenceRunProgressMaxIds = 64;
-
 /**
  * Where each watched evidence run has got to (#690). `version` changes
  * whenever the run's status or any of its steps does, and says nothing else;
@@ -663,7 +626,7 @@ export const evidenceRunProgressResponseSchema = z
         .object({
           id: z.uuid(),
           key: characterKeySchema,
-          state: z.enum(["queued", "running", "settled"]),
+          state: z.enum(evidenceRunProgressStates),
           version: z.string().min(1),
           /**
            * Present only while the run waits for the hourly Warcraft Logs
@@ -684,6 +647,7 @@ export type DossierEvidenceState = z.infer<typeof dossierEvidenceStateSchema>;
 export type DossierCharacter = z.infer<typeof dossierCharacterSchema>;
 export type DossierCuttingEdge = z.infer<typeof dossierCuttingEdgeSchema>;
 export type DossierBossEvidence = z.infer<typeof dossierBossEvidenceSchema>;
+export type FrozenBossEvidence = z.infer<typeof frozenBossEvidenceSchema>;
 export type DossierWipe = z.infer<typeof dossierWipeSchema>;
 export type DossierKillRoster = z.infer<typeof dossierKillRosterSchema>;
 export type DossierLimitation = z.infer<typeof dossierLimitationSchema>;
@@ -719,7 +683,7 @@ export const dossierRefreshResponseSchema = z
      * recent reports, which is what a refresh inside its cooldown does, so the
      * control can say which happened rather than pretending they are the same.
      */
-    mode: z.enum(["full", "light"]),
+    mode: z.enum(dossierRefreshModes),
     lastCollectedAt: z.string().datetime().nullable()
   })
   .strict();
@@ -744,17 +708,7 @@ export const dossierTierSearchOutcomeSchema = z
   .object({
     key: characterKeySchema,
     displayName: z.string().min(1),
-    outcome: z.enum([
-      "queued",
-      "already_queued",
-      "running",
-      "searched",
-      "busy",
-      "no_evidence",
-      "over_limit",
-      "failed",
-      "settled"
-    ]),
+    outcome: z.enum(tierSearchOutcomes),
     /** When a `settled` character was searched; absent for the rest. */
     searchedAt: z.iso.datetime().optional(),
     searchableAgainAt: z.iso.datetime().nullable()
@@ -771,14 +725,7 @@ export const dossierTierSearchOutcomeSchema = z
  */
 export const dossierTierSearchResponseSchema = z
   .object({
-    state: z.enum([
-      "queued",
-      "running",
-      "searched",
-      "busy",
-      "failed",
-      "no_evidence"
-    ]),
+    state: z.enum(tierSearchResponseStates),
     searchableAgainAt: z.iso.datetime().nullable(),
     characters: z.array(dossierTierSearchOutcomeSchema)
   })

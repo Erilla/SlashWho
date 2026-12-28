@@ -1,9 +1,7 @@
 "use client";
 
-import {
-  recentDossierSearchesResponseSchema,
-  type RecentDossierSearchesResponse
-} from "@slashwho/contracts";
+import type { RecentDossierSearchesResponse } from "@slashwho/contracts";
+import { recentDossierSearchesResponseCheck } from "@slashwho/contracts/client";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
@@ -41,7 +39,7 @@ async function readRecentSearches(
   }
 
   const body: unknown = await response.json().catch(() => null);
-  const parsed = recentDossierSearchesResponseSchema.safeParse(body);
+  const parsed = recentDossierSearchesResponseCheck.safeParse(body);
   return parsed.success
     ? { kind: "snapshot", value: parsed.data.searches }
     : { kind: "terminal", response };

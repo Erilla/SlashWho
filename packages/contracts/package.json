@@ -1,7 +1,10 @@
 {
   "name": "@slashwho/contracts",
   "private": true,
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts"
+  },
   "dependencies": {
     "zod": "^4.6.6"
   },

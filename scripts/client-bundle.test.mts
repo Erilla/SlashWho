@@ -44,7 +44,7 @@ function bundle(
 describe("clientBundleProblems", () => {
   it("accepts a build with Cutting Edge on the dossier pages alone", () => {
     const dossierData = excludedModules
-      .filter((item) => item.allowedPages.length > 0)
+      .filter((item) => item.allowedPages.includes(dossierPage))
       .map((item) => item.marker)
       .join();
     expect(clientBundleProblems(bundle({ dossier: dossierData }))).toEqual([]);
@@ -73,6 +73,25 @@ describe("clientBundleProblems", () => {
       `The ${name}, in shared.js, is loaded by: /page.`
     ]);
   });
+
+  it.each(["zod JSON Schema writer", "zod string formats"])(
+    "refuses the %s on any page but the collection monitor's",
+    (name) => {
+      expect(clientBundleProblems(bundle({ dossier: marker(name) }))).toEqual([
+        `The ${name}, in dossier.js, is loaded by: ${dossierPages.join(", ")}.`
+      ]);
+      const operatorBuild = bundle({ unlisted: marker(name) });
+      expect(
+        clientBundleProblems({
+          ...operatorBuild,
+          pages: new Map([
+            ...operatorBuild.pages,
+            ["/operations/collection-monitor/page", ["unlisted.js"]]
+          ])
+        })
+      ).toEqual([]);
+    }
+  );
 
   it("refuses a dossier page whose scripts have grown past the limit", () => {
     // Hex of random bytes halves under gzip, so this is about the limit over.

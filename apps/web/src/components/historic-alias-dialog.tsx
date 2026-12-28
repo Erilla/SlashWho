@@ -1,6 +1,7 @@
 "use client";
 
-import { safeApiErrorSchema, type DossierCharacter } from "@slashwho/contracts";
+import type { DossierCharacter } from "@slashwho/contracts";
+import { safeApiErrorCheck } from "@slashwho/contracts/client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { dossierApiPath } from "../lib/dossier-api";
@@ -86,7 +87,7 @@ export function HistoricAliasDialog({
         })
       });
       if (!response.ok) {
-        const parsed = safeApiErrorSchema.safeParse(
+        const parsed = safeApiErrorCheck.safeParse(
           await response.json().catch(() => null)
         );
         setError(

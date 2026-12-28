@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { activeRunStatuses, realmSlugPattern, regions } from "./values";
 
-export const regionSchema = z.enum(["us", "eu", "kr", "tw"]);
+export const regionSchema = z.enum(regions);
 
 export const characterSchema = z
   .object({
     region: regionSchema,
-    realm: z.string().regex(/^[a-z0-9-]+$/),
+    realm: z.string().regex(realmSlugPattern),
     name: z.string().min(1),
     className: z.string().min(1),
     // Raider.IO reports 0 for characters it has seen but not yet levelled. The
@@ -21,7 +22,7 @@ export const snapshotStateSchema = z.enum(["complete", "partial"]);
 export const activeJobSchema = z
   .object({
     jobId: z.uuid(),
-    status: z.enum(["queued", "running", "retrying"]),
+    status: z.enum(activeRunStatuses),
     statusUrl: z.string().startsWith("/api/v1/searches/")
   })
   .strict();
