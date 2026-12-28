@@ -125,15 +125,15 @@ export async function killTiersAreSettled(options: {
   )
     return false;
 
-  const [hydrated, collectedZones] = await Promise.all([
-    options.evidence.hydratedFightUrls(options.key, options.settledBefore),
-    options.evidence.collectedTierZones(options.key)
-  ]);
-  const hydratedUrls = new Set(hydrated);
+  // One read at a time: `evidence` may be bound to one transaction's client,
+  // which runs a single query at once (#1074).
+  const hydratedUrls = new Set(
+    await options.evidence.hydratedFightUrls(options.key, options.settledBefore)
+  );
   if (!askedKills.every((kill) => hydratedUrls.has(kill.fightUrl)))
     return false;
 
-  const zones = new Map(collectedZones);
+  const zones = new Map(await options.evidence.collectedTierZones(options.key));
   return askedKills.every((kill) =>
     tierBestKeys(kill.raidId).every((key) => {
       const collectedAt = zones.get(key);
@@ -201,11 +201,13 @@ export async function staleReadNeedsOnlyNewestPage(options: {
   )
     return false;
 
-  const [stored, terminal, recoveredAt] = await Promise.all([
-    options.evidence.storedEvidenceTiers(options.key),
-    options.evidence.terminalTiers(options.key),
-    options.evidence.lastRaiderIoRecoveryAt(options.key)
-  ]);
+  // One at a time, as in `killTiersAreSettled`: the reservation's reads share
+  // its transaction's client (#1074).
+  const stored = await options.evidence.storedEvidenceTiers(options.key);
+  const terminal = await options.evidence.terminalTiers(options.key);
+  const recoveredAt = await options.evidence.lastRaiderIoRecoveryAt(
+    options.key
+  );
   const terminalKillRaids = new Set(
     terminal
       .filter((tier) => tier.domain === "kills")
