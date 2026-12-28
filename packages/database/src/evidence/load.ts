@@ -540,19 +540,40 @@ export async function loadPositiveEvidenceForPartial(
      ORDER BY killed_at, source_fight_key`,
     [runIds]
   );
+  // The same rule for wipes, which are far more numerous, so the winner of each
+  // fight is found from the `(evidence_run_id, fight_url)` index alone and only
+  // winning rows are fetched (#899). Sorting every run's full copy of every
+  // wipe spilled to disk while the publish held the run's lock. The newest
+  // run's rows all win, so they are read in one scan; only fights it lacks are
+  // looked up one at a time.
   const wipes = await client.query<CharacterMythicWipeRow>(
-    `SELECT id, raid_id, raid_name, boss_id, boss_name, journal_boss_id,
-            boss_order, attempted_at, report_url, fight_url, guild_name, guild_realm, uploader
-     FROM (
-       SELECT DISTINCT ON (w.fight_url)
-              w.id, w.raid_id, w.raid_name, w.boss_id, w.boss_name,
-              w.journal_boss_id, w.boss_order, w.attempted_at, w.report_url,
-              w.fight_url, w.guild_name, w.guild_realm, w.uploader
-         FROM character_mythic_wipes w
-         JOIN character_evidence_runs r ON r.id = w.evidence_run_id
-        WHERE w.evidence_run_id = ANY($1::uuid[])
-        ORDER BY w.fight_url, r.completed_at DESC NULLS LAST, r.id DESC
-     ) w
+    `WITH run AS MATERIALIZED (
+       SELECT id, row_number() OVER (
+                ORDER BY completed_at DESC NULLS LAST, id DESC
+              ) AS recency
+         FROM character_evidence_runs
+        WHERE id = ANY($1::uuid[])
+     ), older AS (
+       SELECT w.fight_url, min(run.recency) AS recency
+         FROM run
+         JOIN character_mythic_wipes w ON w.evidence_run_id = run.id
+        GROUP BY w.fight_url
+       HAVING min(run.recency) > 1
+     )
+     SELECT w.id, w.raid_id, w.raid_name, w.boss_id, w.boss_name,
+            w.journal_boss_id, w.boss_order, w.attempted_at, w.report_url,
+            w.fight_url, w.guild_name, w.guild_realm, w.uploader
+       FROM run
+       JOIN character_mythic_wipes w ON w.evidence_run_id = run.id
+      WHERE run.recency = 1
+     UNION ALL
+     SELECT w.id, w.raid_id, w.raid_name, w.boss_id, w.boss_name,
+            w.journal_boss_id, w.boss_order, w.attempted_at, w.report_url,
+            w.fight_url, w.guild_name, w.guild_realm, w.uploader
+       FROM older
+       JOIN run ON run.recency = older.recency
+       JOIN character_mythic_wipes w
+         ON w.evidence_run_id = run.id AND w.fight_url = older.fight_url
      ORDER BY raid_id, boss_order, attempted_at DESC, fight_url`,
     [runIds]
   );
