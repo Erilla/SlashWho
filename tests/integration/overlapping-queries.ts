@@ -26,16 +26,18 @@ export function takeOverlappingQueries(): readonly Error[] {
   return overlaps.splice(0);
 }
 
-const query = Client.prototype.query as (...args: unknown[]) => unknown;
+const prototype = Client.prototype as unknown as {
+  query: (this: ClientState, ...args: unknown[]) => unknown;
+};
+const query = prototype.query;
 
-Client.prototype.query = function (this: Client, ...args: unknown[]) {
-  const { _activeQuery, _queryQueue } = this as unknown as ClientState;
-  if (_activeQuery || _queryQueue.length > 0)
+prototype.query = function (...args) {
+  if (this._activeQuery || this._queryQueue.length > 0)
     overlaps.push(
       new Error("client.query() was called while its client was still busy")
     );
   return query.apply(this, args);
-} as typeof Client.prototype.query;
+};
 
 function failOnOverlap(): void {
   const found = takeOverlappingQueries();
