@@ -1720,7 +1720,8 @@ describe("applicant dossier service", () => {
   });
 
   it("expires achievements and reports a failed refresh without stale Cutting Edge claims", async () => {
-    vi.useFakeTimers();
+    // Only the clock: a read lets the real event loop turn (#788).
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const { dossiers, blizzard } = fixture();
       await dossiers.read(root);
@@ -2430,11 +2431,137 @@ describe("applicant dossier service", () => {
     );
     // Every clock read is a tick, so the gap is the reads `assemble` makes
     // around its stages: their own start and end. No tier search is in
-    // flight, so no stage reads the database. Never a whole stage.
+    // flight, so no stage reads the database. Giving the loop a turn costs one
+    // more read each time (#788). Never a whole stage.
     expect(stageMs).toBeLessThanOrEqual(totals.assembleMs as number);
     expect((totals.assembleMs as number) - stageMs).toBeLessThanOrEqual(
-      stages.length * 2
+      stages.length * 2 + (totals.loopYieldCalls as number)
     );
+  });
+
+  /** Kills and wipes on every catalogued boss, enough to be a large read. */
+  function largeEvidence(nights: number) {
+    const bosses = supportedRaidCatalogue().flatMap((raid) =>
+      raid.encounters.map((encounter) => ({
+        raidId: raid.raidId,
+        raidName: raid.raidName,
+        bossId: encounter.bossId,
+        bossName: encounter.bossName,
+        journalBossId: encounter.bossId,
+        bossOrder: encounter.bossOrder
+      }))
+    );
+    const pull = (kind: string, boss: number, night: number) => {
+      const reportUrl = `https://www.warcraftlogs.com/reports/${kind}${boss}n${night}`;
+      return {
+        ...bosses[boss]!,
+        id: `${kind}-${boss}-${night}`,
+        reportUrl,
+        fightUrl: `${reportUrl}#fight=1`,
+        guild: { name: "Example Guild", realm: "silvermoon" }
+      };
+    };
+    const at = (night: number) =>
+      new Date(Date.UTC(2024, 9, 1 + night, 20)).toISOString();
+    const indexes = bosses.flatMap((_, boss) =>
+      Array.from({ length: nights }, (_, night) => ({ boss, night }))
+    );
+    return {
+      additionalKills: indexes.map(({ boss, night }) => ({
+        ...pull("kill", boss, night),
+        killedAt: at(night),
+        historicWorldRank: 1,
+        historicRankCheckedAt: at(night),
+        parsesReadAt: null,
+        performance: {
+          damage: { state: "available" as const, percentile: 0 },
+          healing: { state: "not_applicable" as const },
+          bossDamage: { state: "unavailable" as const }
+        }
+      })) satisfies StoredCharacterMythicKill[],
+      wipes: indexes.map(({ boss, night }) => ({
+        ...pull("wipe", boss, night),
+        attemptedAt: at(night)
+      })) satisfies StoredCharacterMythicWipe[]
+    };
+  }
+
+  it("lets the event loop turn between the stages of a large assembly (#788)", async () => {
+    // Break caught: the stages were separated only by `await`s of resolved
+    // promises, which never leave the microtask queue, so the whole assembly
+    // held every other request on the process. Counts turns, not time.
+    const { dossiers } = fixture(largeEvidence(3));
+    let turns = 0;
+    let counting = true;
+    const count = () => {
+      turns += 1;
+      if (counting) setImmediate(count);
+    };
+    setImmediate(count);
+    const measured = createMeasurementScope();
+    const spans = new Map<string, { from: number; to: number }>();
+    const scope: typeof measured = {
+      ...measured,
+      time: (prefix, work, label) =>
+        measured.time(
+          prefix,
+          async (excluded) => {
+            const from = turns;
+            try {
+              return await work(excluded);
+            } finally {
+              spans.set(prefix, { from, to: turns });
+            }
+          },
+          label
+        )
+    };
+
+    const result = await dossiers.read(root, undefined, undefined, scope);
+    const finished = turns;
+    counting = false;
+
+    expect(result.kind).toBe("ready");
+    expect(measured.totals().assembledKills).toBeGreaterThan(500);
+    const build = spans.get("assembleBuild")!;
+    const guildHistory = spans.get("assembleGuildHistory")!;
+    const validate = spans.get("assembleValidate")!;
+    // Other work runs before the build, and between it and the next stages.
+    expect(build.from).toBeGreaterThan(spans.get("assemble")!.from);
+    expect(guildHistory.from).toBeGreaterThan(build.to);
+    expect(validate.from).toBeGreaterThan(guildHistory.to);
+    // Between summarising the raids and parsing the whole dossier.
+    expect(validate.to).toBeGreaterThan(validate.from);
+    // And before the caller serialises it.
+    expect(finished).toBeGreaterThan(validate.to);
+  });
+
+  it("charges the time it gives away to its own bucket, not assembly's (#788)", async () => {
+    // Break caught: other requests' work, run while a read waits its turn,
+    // reading as slower assembly on a busy process.
+    const { dossiers } = fixture();
+    let now = 0;
+    let running = true;
+    const others = () => {
+      now += 1_000;
+      if (running) setImmediate(others);
+    };
+    const scope = createMeasurementScope(() => now);
+    setImmediate(others);
+
+    await dossiers.read(root, undefined, undefined, scope);
+    running = false;
+
+    const totals = scope.totals();
+    expect(totals).toMatchObject({
+      assembleMs: 0,
+      assembleBuildMs: 0,
+      assembleTierSearchMs: 0,
+      assembleGuildHistoryMs: 0,
+      assembleValidateMs: 0
+    });
+    expect(totals.loopYieldMs).toBeGreaterThanOrEqual(5_000);
+    expect(totals.loopYieldCalls).toBe(5);
   });
 
   it("counts the evidence assembled as integers alone (#863)", async () => {

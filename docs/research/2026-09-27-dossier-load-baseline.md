@@ -134,6 +134,11 @@ contract, less the two database reads it makes on the way, which stay in `db`.
 plus `withHttpRequest` reading the body back to count it. Both are serial, so
 read them against `total` directly rather than against the summed `db`.
 
+Since #788 the read lets the event loop turn between its assembly stages and
+before `respond`. That wait is in neither bucket: it is `loopYield`, and it
+grows with whatever else the process is doing, while `assemble` stays this
+read's own work and comparable with older figures.
+
 The gate exists because even durations say too much in production. On the
 dossier read, `limiterWait` shows any visitor how close the shared provider
 allowances are to running out, and whether `blizzard` or `raiderIoRankings`
