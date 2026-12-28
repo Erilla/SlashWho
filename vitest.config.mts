@@ -40,6 +40,8 @@ export default defineConfig({
           // is deliberate: the runner is CPU-bound with each file's PostgreSQL
           // alongside, and four workers measured 10s slower (#649).
           include: ["tests/integration/**/*.test.ts"],
+          // Fails a test whose client is given overlapping queries.
+          setupFiles: ["tests/integration/overlapping-queries.ts"],
           name: "integration",
           testTimeout: 30_000,
           hookTimeout: 60_000
