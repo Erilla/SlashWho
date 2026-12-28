@@ -165,13 +165,13 @@ asking the queue about it would find nothing and release a run a reader is
 still starting.
 
 The orphan cutoff is gated on never having been claimed, not merely on having
-no job id, because those are different populations. `markEnqueued` requires
-status `queued`, so a worker that claims the job before the enqueuing process
-records its id leaves a genuinely running run with no job id for its whole
-life. `claim` stamps `started_at`, so that run is excluded from the orphan
-arm and keeps the eight-hour backstop. The claim guard alone would not save
-it: that guard refuses the _next_ claim, while the attempt already collecting
-would carry on and discard its entire scan at `publish`.
+no job id, because those are different populations. `markEnqueued` records the
+job even when a worker has already claimed the run, but a process that stops
+between enqueueing and `markEnqueued` leaves a genuinely running run with no
+job id for its whole life. `claim` stamps `started_at`, so that run is excluded
+from the orphan arm and keeps the eight-hour backstop. The claim guard alone
+would not save it: that guard refuses the _next_ claim, while the attempt
+already collecting would carry on and discard its entire scan at `publish`.
 
 Released runs become `failed` with the code `abandoned`, which is in neither
 the active set nor `loadCompletedEvidence`. The character falls back to its

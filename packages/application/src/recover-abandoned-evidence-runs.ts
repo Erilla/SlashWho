@@ -18,8 +18,8 @@ export type ActiveEvidenceRun = Readonly<{
   key: CharacterKey;
   /**
    * Null until `markEnqueued` records the job this run was sent to -- so
-   * either a run not yet enqueued, or one whose `markEnqueued` was refused
-   * because the worker had already claimed it out of `queued`.
+   * either a run not yet enqueued, or one whose caller stopped between
+   * enqueueing it and recording the job.
    */
   queueJobId: string | null;
   /** Null until a worker claims the run. */
@@ -120,8 +120,8 @@ export type RecoveredEvidenceRuns = Readonly<{
  *   `enqueue` returned. It cannot be deferred or mid-collection, so it is
  *   released after minutes rather than hours.
  * - The age arm is the far backstop for anything else that slips past both,
- *   including a run whose `markEnqueued` lost a race to the worker's own
- *   claim and so carries no job id while genuinely running.
+ *   including a run whose caller stopped after enqueueing it but before
+ *   `markEnqueued`, and so carries no job id while genuinely running.
  *
  * A run that has not been enqueued *yet* is deliberately exempt from the queue
  * arm: `reserve` inserts the row before `enqueue` returns an id, so asking the
@@ -131,10 +131,10 @@ export type RecoveredEvidenceRuns = Readonly<{
  * The orphan arm is gated on `startedAt` being null rather than merely on the
  * job id, because those are not the same population. `claim` sets
  * `started_at = COALESCE(started_at, now())`, so a claim is recorded even when
- * `markEnqueued` was refused for being too late -- and that run is being
- * collected right now. Releasing it would not be caught by the claim guard:
- * the guard stops the *next* claim, while the attempt already in flight
- * carries on and discards its whole scan at `publish`.
+ * `markEnqueued` never ran -- and that run is being collected right now.
+ * Releasing it would not be caught by the claim guard: the guard stops the
+ * *next* claim, while the attempt already in flight carries on and discards its
+ * whole scan at `publish`.
  *
  * An abandoned run holding a staged collection is completed rather than
  * released. The stage exists precisely so a publication that failed on its way

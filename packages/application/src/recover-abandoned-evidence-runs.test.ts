@@ -195,11 +195,10 @@ describe("recoverAbandonedEvidenceRuns", () => {
   });
 
   it("holds a claimed run with no job id to the long backstop", async () => {
-    // `markEnqueued` requires status `queued`, so a worker that claims the job
-    // before the enqueuing process records its id leaves a genuinely running
-    // run with no job id for its whole life. The short cutoff must not reach
-    // it: the worker is collecting right now, and releasing it would throw
-    // that scan away at `publish` and pay for it again.
+    // An enqueuing process that stops before `markEnqueued` leaves a genuinely
+    // running run with no job id for its whole life. The short cutoff must not
+    // reach it: the worker is collecting right now, and releasing it would
+    // throw that scan away at `publish` and pay for it again.
     const evidence = evidenceFor([
       {
         runId: "run-claimed-unrecorded",
