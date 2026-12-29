@@ -53,6 +53,13 @@ behind the top, and for 15 seconds ahead of it, when the server may still be
 reading. Such a visit makes a second read, and counts one `dossier_network`
 failure if it already had the top.
 
+The page's own code cannot do that if the connection drops before the code can
+start, which happens when only the loading view has arrived. A small script sent
+ahead of the loading view watches for this. After 15 seconds with no more HTML
+and no more files, it loads the page again, once. If the second load is cut off
+too, it puts today's error message in place of the loading text. It never loads
+the page again once the top has arrived.
+
 ## Known costs
 
 - For a second or two on a phone, the dossier can be read but its buttons do
