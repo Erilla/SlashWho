@@ -77,7 +77,10 @@ test("progress patches and coalesced poll reads never start research", async ({
               state: stage === "final" ? "settled" : "running",
               version: stage,
               evidenceState: stage === "final" ? "complete" : "scanning",
-              collectionProgress: []
+              collectionProgress:
+                stage === "steps"
+                  ? []
+                  : [{ id: "raiderio_rankings", state: "active" }]
             }
           ]
         }
@@ -106,6 +109,12 @@ test("progress patches and coalesced poll reads never start research", async ({
   const before = progressReads;
   await page.clock.runFor(500);
   await expect.poll(() => progressReads).toBeGreaterThan(before);
+  // The page sets its re-read deadline when it handles this answer, not when it
+  // asks. Moving the clock before the answer shows would put that deadline
+  // beyond the jump.
+  await expect(page.locator(".collection-progress-summary")).toContainText(
+    "Reading Raider.IO rankings"
+  );
   expect(fullReads).toBe(1);
   await page.clock.runFor(11_000);
   await expect.poll(() => fullReads).toBe(2);
