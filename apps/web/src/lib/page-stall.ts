@@ -38,3 +38,25 @@ export function onPageStall(ms: number, stalled: () => void): () => void {
   }, ms / 10);
   return () => clearInterval(timer);
 }
+
+/**
+ * How long the page may stand still ahead of the server's part of it. The
+ * server may still be reading, so this is a long wait.
+ */
+export const topStallMs = 15_000;
+
+/** Where the page says that its own code has started and watches from here. */
+export const pageStartedSlot = "__slashwhoPageStarted";
+
+/**
+ * An inline script for a page cut off so early that its own code can never
+ * start, which leaves the loading view up with nothing behind it to call
+ * `onPageStall`. It loads the page again, once: if that load is cut off too,
+ * it says so in the loading view.
+ *
+ * A file that finishes downloading counts as the page still arriving, because
+ * on a slow connection the page's code can take longer than its HTML.
+ */
+export function unstartedPageScript(ms: number, message: string): string {
+  return `(function(ms,slot,message){var last,still=0,timer=setInterval(function(){if(window[slot]||document.readyState!=="loading"){clearInterval(timer);return}var scripts=document.scripts,script=scripts[scripts.length-1],now=[document.getElementsByTagName("*").length,script?script.textContent.length:0,performance.getEntriesByType("resource").length].join();still=now===last?still+1:0;last=now;if(still<10)return;clearInterval(timer);var visit=performance.getEntriesByType("navigation")[0];if(visit&&visit.type!=="reload"){location.reload();return}var status=document.querySelector(".dossier-status");if(status)status.textContent=message},ms/10)})(${ms},${JSON.stringify(pageStartedSlot)},${JSON.stringify(message).replace(/</g, "\\u003c")});`;
+}

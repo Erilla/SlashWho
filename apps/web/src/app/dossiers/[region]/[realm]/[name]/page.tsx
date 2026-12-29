@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { PageViewBeacon } from "../../../../../components/page-view-beacon";
 import { EarlyDossierReadScript } from "../../../../../components/early-dossier-read-script";
 import { SavedKeysNote } from "../../../../../components/saved-keys-note";
+import { UnstartedPageScript } from "../../../../../components/unstarted-page-script";
 import { parseCharacterRoute } from "../../../../../lib/character-route";
 import { dossierApiPath } from "../../../../../lib/dossier-api";
 import { dossierTitle } from "../../../../../lib/dossier-title";
@@ -58,6 +59,7 @@ export default async function DossierPage({
   if (serverRendered && !jobId && (await serverReadsThisVisit()))
     return (
       <>
+        <UnstartedPageScript />
         <ServerReadBoundary identity={identity}>
           {/* The fallback is the usual loading view, sent at once. React never
               hydrates the fallback of a boundary that is still streaming, so

@@ -10,7 +10,11 @@ import {
 } from "../../../../../lib/dossier-load-view";
 import { dossierReadHeaders } from "../../../../../lib/dossier-read-trigger";
 import { leaveEarlyDossierRead } from "../../../../../lib/early-dossier-read";
-import { onPageStall } from "../../../../../lib/page-stall";
+import {
+  onPageStall,
+  pageStartedSlot,
+  topStallMs
+} from "../../../../../lib/page-stall";
 import {
   topShownSlot,
   type DossierTop,
@@ -25,12 +29,11 @@ import { DossierPageClient } from "./dossier-page-client";
 let taken = false;
 
 /**
- * How long the page may stand still before the browser reads for itself. The
- * raids' data leaves the server with the top, so behind it a short wait is
- * enough. Ahead of it the server may still be reading.
+ * How long the page may stand still behind the top before the browser reads
+ * for itself. The raids' data leaves the server with the top, so it is shorter
+ * than `topStallMs`, the wait ahead of the top.
  */
 const restStallMs = 3_000;
-const topStallMs = 15_000;
 
 /** For tests: a new document. */
 export function resetServerRead(): void {
@@ -137,6 +140,8 @@ export class ServerReadBoundary extends Component<
   }
   stop = () => {};
   override componentDidMount() {
+    // From here on this watches, rather than `UnstartedPageScript`.
+    (window as unknown as Record<string, unknown>)[pageStartedSlot] = true;
     this.stop = onPageStall(topStallMs, () => {
       if (!taken) this.setState({ failed: true });
     });

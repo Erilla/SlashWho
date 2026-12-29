@@ -17,6 +17,8 @@ const serverLog = "e2e-logs/web-server-rendered.log";
 /** What a browser sends when it opens a page. */
 const opening = { "sec-fetch-dest": "document" };
 const earlyScript = "__slashwhoEarlyDossierRead";
+/** `pageStartedSlot`, which the page sets once its own code has started. */
+const pageStarted = "__slashwhoPageStarted";
 /** Only the raids' data holds this; the top is sent without any raid. */
 const raidData = "Queen Ansurek";
 
@@ -247,12 +249,23 @@ test("a browser with another clock keeps the server's HTML", async ({
   expect(errors).toEqual([]);
 });
 
-for (const [when, name, cutBefore, noticedMs] of [
-  ["after the top has arrived", "servercutafter", raidData, 10_000],
+/** The page's own code has taken over, and watches for the cut itself. */
+const started = (page: Page) =>
+  page.waitForFunction((slot) => slot in window, pageStarted);
+
+for (const [when, name, cutBefore, arrived, noticedMs] of [
+  [
+    "after the top has arrived",
+    "servercutafter",
+    raidData,
+    (page: Page) => expect(characters(page)).toBeVisible(),
+    10_000
+  ],
   [
     "before the top has arrived",
     "servercutbefore",
     'id="dossier-characters-heading"',
+    started,
     25_000
   ]
 ] as const) {
@@ -263,6 +276,8 @@ for (const [when, name, cutBefore, noticedMs] of [
       const { reads } = watch(page, name);
       // A page cut off never finishes loading, so nothing may wait for that.
       await page.goto(`${relay.origin}${path(name)}`, { waitUntil: "commit" });
+      await arrived(page);
+      relay.cut();
       await expect(raids(page)).toBeVisible({ timeout: noticedMs });
       await expect(loadingRest(page)).toHaveCount(0);
       expect(reads).toHaveLength(1);
@@ -280,12 +295,34 @@ test("a page cut off with no way to read again says so", async ({ page }) => {
     await page.goto(`${relay.origin}${path("servercutlost")}`, {
       waitUntil: "commit"
     });
+    await expect(characters(page)).toBeVisible();
+    relay.cut();
     await expect(
       page.getByText(
         "The dossier could not be loaded. Please check your connection."
       )
     ).toBeVisible({ timeout: 10_000 });
     await expect(characters(page)).toBeVisible();
+    await expect(loadingRest(page)).toHaveCount(0);
+  } finally {
+    await relay.close();
+  }
+});
+
+test("a page cut off before its code can start is loaded again", async ({
+  page
+}) => {
+  await seedFinished("servercutearly");
+  // Next's first script, right behind the loading view.
+  const relay = await startCuttingRelay(on, 'id="_R_"');
+  try {
+    await page.goto(`${relay.origin}${path("servercutearly")}`, {
+      waitUntil: "commit"
+    });
+    await expect(page.getByText("Loading applicant dossier…")).toBeVisible();
+    relay.cut();
+    relay.mend();
+    await expect(raids(page)).toBeVisible({ timeout: 25_000 });
     await expect(loadingRest(page)).toHaveCount(0);
   } finally {
     await relay.close();
