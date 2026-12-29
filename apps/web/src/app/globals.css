@@ -2602,7 +2602,7 @@ td > .collection-progress {
   font-style: italic;
 }
 
-.dossier-rate-limit-countdown {
+.dossier-wait-countdown {
   color: var(--muted);
   font-size: 0.9rem;
   margin: 0.25rem 0 0;

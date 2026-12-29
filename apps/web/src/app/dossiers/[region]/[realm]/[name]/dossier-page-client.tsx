@@ -87,13 +87,13 @@ import { DossierHeaderIdentity } from "../../../../../components/dossier-header-
 import { DossierLimitations } from "../../../../../components/dossier-limitations";
 import { DossierLoadReporter } from "../../../../../components/dossier-load-reporter";
 import { DossierRaidList } from "../../../../../components/dossier-raid-list";
-import { DossierRateLimitCountdown } from "../../../../../components/dossier-rate-limit-countdown";
 import { DossierRefreshControl } from "../../../../../components/dossier-refresh-control";
 import { DossierResearchState } from "../../../../../components/dossier-research-state";
 import {
   DossierSectionNavigation,
   usePageUntouched
 } from "../../../../../components/dossier-section-navigation";
+import { DossierWaitCountdowns } from "../../../../../components/dossier-wait-countdowns";
 import { CharacterProfileLinks } from "../../../../../components/profile-links";
 
 type DossierPageClientProps = Readonly<{
@@ -1248,16 +1248,12 @@ function DossierPageState({
             <p className="identity-meta">
               {identity.region.toUpperCase()} · {identity.realm}
             </p>
-            {dossier?.limitations.map((limitation, index) =>
-              limitation.retryAt ? (
-                <DossierRateLimitCountdown
-                  key={`${limitation.source}-${limitation.code}-${index}`}
-                  renderedAt={top?.renderedAt}
-                  retryAt={limitation.retryAt}
-                  source={limitation.source}
-                />
-              ) : null
-            )}
+            {dossier ? (
+              <DossierWaitCountdowns
+                limitations={dossier.limitations}
+                renderedAt={top?.renderedAt}
+              />
+            ) : null}
           </div>
           <div className="dossier-heading-actions">
             <CharacterProfileLinks

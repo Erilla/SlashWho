@@ -1548,6 +1548,40 @@ describe("DossierPageClient staged research", () => {
     expect(heading).toHaveTextContent("Raider.IO limit resets in 2m 5s");
   });
 
+  it("shows one wait, and no limit, for several capped characters", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-15T12:00:00.000Z"));
+
+    render(
+      <DossierPageClient
+        identity={identity}
+        initialDossier={{
+          ...expanded,
+          limitations: [25, 21, 23, 22, 24].map((minutes) => ({
+            source: "warcraft_logs" as const,
+            character: { ...identity, name: `invented${minutes}` },
+            code: "request_cap" as const,
+            message: "History is incomplete.",
+            affects: "kill_history" as const,
+            recovery: "automatic" as const,
+            observedAt: "2026-09-15T11:55:00.000Z",
+            retryAt: `2026-09-15T12:${minutes}:00.000Z`
+          }))
+        }}
+        jobId={null}
+      />
+    );
+
+    const heading = screen
+      .getByRole("heading", { name: "Ryii" })
+      .closest("header")!;
+    expect(
+      within(heading).getAllByText(/^More Warcraft Logs history .* in \d+m$/)
+    ).toHaveLength(1);
+    expect(heading).toHaveTextContent("More Warcraft Logs history due in 21m");
+    expect(heading).not.toHaveTextContent(/limit/i);
+  });
+
   it("moves the identity into the centered header after the heading scrolls away", async () => {
     // The badge is portalled into the slot the site header owns, so the header
     // grid keeps it clear of the search controls.
