@@ -12,6 +12,7 @@ import {
   type DossierRequestInit
 } from "./dossier-api";
 import { reportEarlyRead } from "./dossier-load-view";
+import { scriptLiteral } from "./script-literal";
 
 /**
  * Where the shell's script leaves the read it started, for the client. The
@@ -29,11 +30,6 @@ type EarlyReadSlot = EarlyRead | null | undefined;
 
 /** What the client's own first read sends, so the two log alike (#863). */
 const firstReadTrigger: DossierReadTrigger = "first";
-
-/** A value as a script literal that cannot close the `<script>` it is in. */
-function scriptLiteral(value: string | Record<string, string>): string {
-  return JSON.stringify(value).replace(/</g, "\\u003c");
-}
 
 /**
  * The shell's inline script, which starts a dossier's first read while the
