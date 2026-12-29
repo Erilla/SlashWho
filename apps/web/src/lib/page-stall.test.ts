@@ -115,6 +115,13 @@ describe("a page whose own code never starts", () => {
     expect(status()).toBe("Loading");
   });
 
+  it("never takes away a top that has arrived", () => {
+    watch("navigate");
+    document.body.innerHTML += `<h2 id="dossier-characters-heading"></h2>`;
+    vi.advanceTimersByTime(1_000);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it("cannot close the script element it is in", () => {
     expect(unstartedPageScript(100, "</script>")).not.toContain("</script");
   });

@@ -57,7 +57,8 @@ The page's own code cannot do that if the connection drops before the code can
 start, which happens when only the loading view has arrived. A small script sent
 ahead of the loading view watches for this. After 15 seconds with no more HTML
 and no more files, it loads the page again, once. If the second load is cut off
-too, it puts today's error message in place of the loading text.
+too, it puts today's error message in place of the loading text. It never loads
+the page again once the top has arrived.
 
 ## Known costs
 
