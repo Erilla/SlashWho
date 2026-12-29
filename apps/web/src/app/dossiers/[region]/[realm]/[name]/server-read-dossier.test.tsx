@@ -177,6 +177,50 @@ it.each([0, 1_000, 6_000, 60_000, 7_200_000, -7_200_000])(
   }
 );
 
+it("shows the same waits in the server's top as in the full page", async () => {
+  const waits = (container: Element) =>
+    [...container.querySelectorAll(".dossier-wait-countdown")].map(
+      (line) => line.textContent
+    );
+  // The full page's answer is checked against the contract, so it needs a character.
+  const limited = { ...whole.limitations[0]!, character: null };
+  const waitingMore: ApplicantDossier = {
+    ...settled,
+    limitations: [
+      { ...limited, retryAt: at(600_000) },
+      ...[1_260_000, 1_320_000, -5_000].map((later) => ({
+        ...limited,
+        code: "request_cap" as const,
+        retryAt: at(later)
+      }))
+    ]
+  };
+  vi.useFakeTimers({ now: renderedAt, toFake: ["Date"] });
+  let send!: (read: ServerRead) => void;
+  const page = (
+    <ServerReadDossier
+      identity={identity}
+      read={new Promise((resolve) => (send = resolve))}
+      top={topOf(waitingMore)}
+    />
+  );
+  const expected = [
+    "Warcraft Logs limit resets in 10m",
+    "More Warcraft Logs history due in 21m"
+  ];
+  const served = document.createElement("div");
+  served.innerHTML = renderToString(page);
+  expect(waits(served)).toEqual(expected);
+
+  const { container } = render(page);
+  expect(waits(container)).toEqual(expected);
+  await act(async () => send(answer(waitingMore)));
+  expect(
+    await screen.findByRole("heading", { name: "Invented Raid" })
+  ).toBeVisible();
+  expect(waits(container)).toEqual(expected);
+});
+
 it("shows the top, then the raids, without asking for the dossier", async () => {
   let send!: (read: ServerRead) => void;
   render(
