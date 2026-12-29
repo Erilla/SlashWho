@@ -29,6 +29,13 @@ import { DossierPageClient } from "./dossier-page-client";
 let taken = false;
 
 /**
+ * The path whose server read has been left for the page. React can drop a
+ * render it has not finished and begin again, and each start would otherwise
+ * watch for a stall, and read the dossier, on its own.
+ */
+let leftFor: string | null = null;
+
+/**
  * How long the page may stand still behind the top before the browser reads
  * for itself. The raids' data leaves the server with the top, so it is shorter
  * than `topStallMs`, the wait ahead of the top.
@@ -38,6 +45,7 @@ const restStallMs = 3_000;
 /** For tests: a new document. */
 export function resetServerRead(): void {
   taken = false;
+  leftFor = null;
 }
 
 /**
@@ -98,7 +106,10 @@ export function ServerReadDossier({
     if (taken) return false;
     if (typeof window !== "undefined") {
       const path = dossierApiPath(identity);
-      leaveEarlyDossierRead(path, serverResponse(path, read));
+      if (leftFor !== path) {
+        leftFor = path;
+        leaveEarlyDossierRead(path, serverResponse(path, read));
+      }
     }
     return true;
   });

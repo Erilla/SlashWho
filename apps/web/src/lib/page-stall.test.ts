@@ -65,6 +65,7 @@ describe("a page whose own code never starts", () => {
   function watch(type: "navigate" | "reload") {
     resources = [];
     document.body.innerHTML = `<p class="dossier-status">Loading</p>`;
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the page runs this text as an inline script
     new Function(
       "location",
       "performance",

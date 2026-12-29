@@ -10,6 +10,7 @@ import {
   screen,
   waitFor
 } from "@testing-library/react";
+import { Suspense, use } from "react";
 import { hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -232,6 +233,35 @@ it("reads the dossier itself when the page stops arriving, and not before", asyn
   await act(() => vi.advanceTimersByTimeAsync(6_000));
   expect(reads()).toHaveLength(1);
   expect(screen.getByRole("heading", { name: "Invented Raid" })).toBeVisible();
+});
+
+it("reads once when React starts the page's first render over", async () => {
+  // Suspending beside it makes React drop that render and begin again.
+  let ready!: () => void;
+  const waiting = new Promise<void>((resolve) => (ready = resolve));
+  let waited = false;
+  void waiting.then(() => (waited = true));
+  function Beside() {
+    if (!waited) use(waiting);
+    return null;
+  }
+  await act(async () => {
+    render(
+      <Suspense>
+        <ServerReadDossier
+          identity={identity}
+          read={Promise.reject(new Error("Connection closed."))}
+          top={topOf(settled)}
+        />
+        <Beside />
+      </Suspense>
+    );
+  });
+  await act(async () => ready());
+  expect(
+    await screen.findByRole("heading", { name: "Invented Raid" })
+  ).toBeVisible();
+  expect(reads()).toHaveLength(1);
 });
 
 it("says today's error, beside the top, when that read fails too", async () => {
