@@ -615,12 +615,18 @@ a {
   color: var(--muted);
 }
 
-/* Never shrinks: the source pill is the evidence the row exists to show, so
-   when the row is short of width the name block gives way, not this. */
+/* Never shrinks beside the name: the source pill is the evidence the row
+   exists to show. When the name leaves too little room the whole group drops to
+   a line below it, still against the right edge, and only wraps within itself
+   once it is wider than the row. */
 .dossier-character-actions {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-left: auto;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
 }
 
@@ -1365,12 +1371,15 @@ a {
   display: none;
 }
 
+/* Wraps only when the name and the actions cannot share a line. It answers to
+   the row's own width, so no breakpoint has to guess the panel's. */
 .dossier-character-row {
   display: flex;
   min-height: 4.25rem;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.35rem 1rem;
   border-top: 1px solid var(--border);
 }
 
@@ -1470,10 +1479,19 @@ a {
    the dossier has changed. */
 .dossier-character-lead {
   display: flex;
+  flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
   align-items: center;
   gap: 0.6rem;
+}
+
+/* The row wraps on the width the lead asks for, and the lead asks only for the
+   eye and the name. The location and a run's steps fit whatever width that
+   leaves, so neither can push the actions onto a second line. */
+.dossier-character-identity > .dossier-location,
+.dossier-character-identity > .collection-progress {
+  contain: inline-size;
 }
 
 /* On a narrow screen the eye beside an unbroken long name would push the row
@@ -1488,11 +1506,16 @@ a {
   white-space: normal;
 }
 
-/* The guild still gives way first; the name breaks only once it alone is
-   wider than the row. */
-.dossier-character-lead .dossier-character-name-line > :first-child {
-  flex-shrink: 0;
-  max-width: 100%;
+/* The guild gives way first: it asks for no width and takes only what the name
+   leaves, up to its own length. The name breaks only once it alone is wider
+   than the row. The indent stands in for the line's gap, which would otherwise
+   still ask for room once the guild has none. */
+.dossier-character-lead .dossier-character-guild {
+  width: 0;
+  max-width: max-content;
+  flex: 1 1 0;
+  margin-left: -0.45rem;
+  text-indent: 0.45rem;
 }
 
 .dossier-character-visibility {
@@ -3540,16 +3563,11 @@ td > .collection-progress {
     width: auto;
   }
 
-  /* The row stays one line across the panel, as it is at wider widths, rather
-     than stacking its actions under the name: a stacked row was twice the
-     height, and the name block, not the actions, is what gives way. */
+  /* The row stays one line across the panel wherever its name fits, as it does
+     at wider widths, because a stacked row is twice the height. */
   .dossier-character-row {
-    gap: 0.75rem;
+    column-gap: 0.75rem;
     padding: 0.6rem 0;
-  }
-
-  .dossier-character-lead {
-    flex: 1 1 auto;
   }
 
   .dossier-character-row .dossier-location {
@@ -3618,6 +3636,12 @@ td > .collection-progress {
 
 .dossier-identity-hint-tooltip[data-open="true"] {
   visibility: visible;
+}
+
+/* A row's icon can sit near the panel's right edge, where even an invisible
+   tooltip would let the page scroll sideways. */
+.dossier-character-lead .dossier-identity-hint-tooltip[data-open="false"] {
+  display: none;
 }
 
 .dossier-identity-hint-tooltip::before {

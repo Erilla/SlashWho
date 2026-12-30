@@ -831,11 +831,12 @@ test("keeps the dossier heading below the header in every search form state on m
     .toBe(0);
 });
 
-test("keeps connected character rows on one line and scrolls Cutting Edge within its panel on mobile", async ({
+test("stacks only connected character rows short of room and scrolls Cutting Edge within its panel on mobile", async ({
   page
 }) => {
-  // Break caught: phone rows stacked their actions under the name, doubling
-  // each row, and a long Cutting Edge history ran uncapped down the page.
+  // Break caught: phone rows stacked their actions under a name that had room
+  // beside them, doubling each row, and a long Cutting Edge history ran
+  // uncapped down the page.
   // Also caught: the scanning spinner's rotated box spilled past the row's
   // right edge, overflowing by up to 3px depending on the frame measured.
   await page.setViewportSize({ width: 375, height: 812 });
@@ -860,15 +861,29 @@ test("keeps connected character rows on one line and scrolls Cutting Edge within
       const actions = element
         .querySelector(".dossier-character-actions")!
         .getBoundingClientRect();
+      const name = element.querySelector(".dossier-character-name")!;
+      const text = document.createRange();
+      text.selectNodeContents(name);
+      const nameLeft = name.getBoundingClientRect().left - lead.left;
+      const gap = Number.parseFloat(getComputedStyle(element).columnGap);
+      const needed =
+        nameLeft + text.getBoundingClientRect().width + gap + actions.width;
       return {
         overflow: element.scrollWidth - element.clientWidth,
-        besideLead: actions.left >= lead.right && actions.top < lead.bottom
+        nameLines: text.getClientRects().length,
+        besideLead: actions.left >= lead.right && actions.top < lead.bottom,
+        hasRoom: needed <= element.clientWidth
       };
     })
   );
-  expect(rowLayout.length).toBeGreaterThan(1);
+  expect(rowLayout.filter((row) => row.hasRoom).length).toBeGreaterThan(1);
   for (const row of rowLayout) {
-    expect(row).toEqual({ overflow: 0, besideLead: true });
+    expect(row).toEqual({
+      overflow: 0,
+      nameLines: 1,
+      besideLead: row.hasRoom,
+      hasRoom: row.hasRoom
+    });
   }
 
   const cuttingEdges = page.getByRole("list", {
