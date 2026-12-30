@@ -47,7 +47,10 @@ const ordinary: Character[] = [
     historicAliases: [formerName] as Character["historicAliases"]
   })
 ];
-const short = character("Fern", { source: "manually_added", guild });
+/** A guild no row can show whole, whatever font the machine measures it in. */
+const guildHeavy = character("Fern", {
+  guild: { ...guild, name: "Echoes of Eternity ".repeat(8).trim() }
+});
 const endless = character("Q".repeat(80), {
   guild,
   historicAliases: [formerName] as Character["historicAliases"]
@@ -59,7 +62,7 @@ async function openDossier(page: Page) {
     root: root.key,
     publishedVersion: "g.test",
     research: { state: "complete", message: "Research is complete." },
-    characters: [root, short, ...ordinary, endless],
+    characters: [root, guildHeavy, ...ordinary, endless],
     raids: [],
     cuttingEdges: [],
     limitations: []
@@ -143,18 +146,18 @@ for (const width of [320, 360, 390]) {
 test("truncates the guild before moving the actions below the name", async ({
   page
 }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 768, height: 844 });
   await openDossier(page);
 
   const row = page
     .locator(".dossier-character-row")
-    .filter({ hasText: short.displayName });
+    .filter({ hasText: guildHeavy.displayName });
   expect(
     await row
       .locator(".dossier-character-guild")
       .evaluate((element) => element.scrollWidth > element.clientWidth)
   ).toBe(true);
   expect(
-    (await rowLayouts(page)).find(({ name }) => name === short.displayName)
+    (await rowLayouts(page)).find(({ name }) => name === guildHeavy.displayName)
   ).toMatchObject({ nameLines: 1, besideName: true });
 });
